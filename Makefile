@@ -1,0 +1,108 @@
+.DEFAULT_GOAL := help
+
+ifeq ($(OS),Windows_NT)
+SHELL := powershell.exe
+.SHELLFLAGS := -NoProfile -Command
+INIT_ENV := if (-not (Test-Path -LiteralPath '.env')) { Copy-Item -LiteralPath '.env.example' -Destination '.env' }
+HEALTH_CMD := Invoke-RestMethod -Uri 'http://localhost:8000/api/health' | ConvertTo-Json -Depth 5
+NPM := npm.cmd
+else
+INIT_ENV := test -f .env || cp .env.example .env
+HEALTH_CMD := curl --fail --silent http://localhost:8000/api/health && echo
+NPM := npm
+endif
+
+DOCKER ?= docker
+COMPOSE := $(DOCKER) compose
+
+.PHONY: help init setup run up build rebuild stop down clean restart ps logs smtp-check \
+	logs-backend logs-frontend health shell-backend shell-frontend db redis config
+
+help: ## Show available commands
+	@echo "ELEC5623 Group 5 - development commands"
+	@echo ""
+	@echo "  make init           Create .env if it does not exist"
+	@echo "  make setup          Install frontend dependencies for the local IDE"
+	@echo "  make run            Build (if needed) and start the whole project"
+	@echo "  make stop           Stop and remove containers (keeps data)"
+	@echo ""
+	@echo "Other useful commands:"
+	@echo "  make up             Start without forcing a rebuild"
+	@echo "  make build          Build images"
+	@echo "  make rebuild        Rebuild and start all services"
+	@echo "  make down           Alias for make stop"
+	@echo "  make clean          Remove containers and locally built images (keeps data)"
+	@echo "  make restart        Restart all services"
+	@echo "  make ps             Show service status"
+	@echo "  make logs           Follow logs for all services"
+	@echo "  make logs-backend   Follow backend logs"
+	@echo "  make logs-frontend  Follow frontend logs"
+	@echo "  make health         Check backend health endpoint"
+	@echo "  make smtp-check     Verify Gmail SMTP authentication without sending email"
+	@echo "  make shell-backend  Open a shell in the backend container"
+	@echo "  make shell-frontend Open a shell in the frontend container"
+	@echo "  make db             Open PostgreSQL psql"
+	@echo "  make redis          Open Redis CLI"
+	@echo "  make config         Validate and print Compose configuration"
+
+init: ## Create the local environment file
+	@$(INIT_ENV)
+
+setup: init ## Install frontend dependencies for local editor type checking
+	cd frontend; $(NPM) ci
+
+up: init ## Start all services
+	$(COMPOSE) up --detach
+
+run: init ## Build if needed and start all services
+	$(COMPOSE) up --detach --build
+
+build: ## Build all images
+	$(COMPOSE) build
+
+rebuild: init ## Rebuild and start all services
+	$(COMPOSE) up --detach --build
+
+stop: ## Stop and remove containers while keeping persistent data
+	$(COMPOSE) down --remove-orphans
+
+down: stop ## Alias for stop
+
+clean: ## Remove containers and locally built images while keeping volumes
+	$(COMPOSE) down --remove-orphans --rmi local
+
+restart: ## Restart all services
+	$(COMPOSE) restart
+
+ps: ## Show service status
+	$(COMPOSE) ps
+
+logs: ## Follow logs for all services
+	$(COMPOSE) logs --follow --tail=200
+
+logs-backend: ## Follow backend logs
+	$(COMPOSE) logs --follow --tail=200 backend
+
+logs-frontend: ## Follow frontend logs
+	$(COMPOSE) logs --follow --tail=200 frontend
+
+health: ## Check the backend health endpoint
+	@$(HEALTH_CMD)
+
+smtp-check: ## Verify Gmail SMTP authentication without sending email
+	$(COMPOSE) exec backend python -m app.email_service
+
+shell-backend: ## Open a shell in the backend container
+	$(COMPOSE) exec backend /bin/sh
+
+shell-frontend: ## Open a shell in the frontend container
+	$(COMPOSE) exec frontend /bin/sh
+
+db: ## Open PostgreSQL psql
+	$(COMPOSE) exec db sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
+
+redis: ## Open Redis CLI
+	$(COMPOSE) exec redis redis-cli
+
+config: ## Validate and print the resolved Compose configuration
+	$(COMPOSE) config

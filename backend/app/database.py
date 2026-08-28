@@ -1,0 +1,136 @@
+import os
+
+import psycopg
+from psycopg.rows import dict_row
+
+
+def connect() -> psycopg.Connection:
+    return psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row)
+
+
+def initialize_database() -> None:
+    with connect() as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                username TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_username_key")
+        connection.execute("ALTER TABLE users ALTER COLUMN username TYPE TEXT")
+        connection.execute("ALTER TABLE users DROP COLUMN IF EXISTS display_name")
+        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(320)")
+        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (lower(email)) WHERE email IS NOT NULL")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auth_tokens (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                token_hash CHAR(64) NOT NULL UNIQUE,
+                purpose VARCHAR(30) NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL,
+                used_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                name TEXT PRIMARY KEY,
+                applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        migration = connection.execute(
+            """INSERT INTO schema_migrations (name) VALUES ('remove_default_test_user_v1')
+               ON CONFLICT (name) DO NOTHING RETURNING name"""
+        ).fetchone()
+        if migration:
+            connection.execute("DELETE FROM users WHERE lower(email) = 'user1@example.com'")
+
+
+def find_user_by_id(user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT id, username, email, is_active, is_verified
+               FROM users WHERE id = %s""",
+            (user_id,),
+        ).fetchone()
+
+
+def find_user_by_email(email: str) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT id, username, email, password_hash, is_active, is_verified
+               FROM users WHERE lower(email) = lower(%s)""",
+            (email,),
+        ).fetchone()
+
+
+def create_user(username: str, email: str, password_hash: str) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """INSERT INTO users (username, email, password_hash, is_verified)
+               VALUES (%s, lower(%s), %s, FALSE)
+               RETURNING id, username, email, is_active, is_verified""",
+            (username, email, password_hash),
+        ).fetchone()
+
+
+def refresh_unverified_user(user_id: int, username: str, password_hash: str) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """UPDATE users SET username = %s, password_hash = %s, updated_at = CURRENT_TIMESTAMP
+               WHERE id = %s AND is_verified = FALSE
+               RETURNING id, username, email, is_active, is_verified""",
+            (username, password_hash, user_id),
+        ).fetchone()
+
+
+def store_token(user_id: int, token_hash: str, purpose: str, expires_at) -> None:
+    with connect() as connection:
+        connection.execute(
+            "UPDATE auth_tokens SET used_at = CURRENT_TIMESTAMP WHERE user_id = %s AND purpose = %s AND used_at IS NULL",
+            (user_id, purpose),
+        )
+        connection.execute(
+            "INSERT INTO auth_tokens (user_id, token_hash, purpose, expires_at) VALUES (%s, %s, %s, %s)",
+            (user_id, token_hash, purpose, expires_at),
+        )
+
+
+def consume_token(token_hash: str, purpose: str) -> dict | None:
+    with connect() as connection:
+        token = connection.execute(
+            """UPDATE auth_tokens SET used_at = CURRENT_TIMESTAMP
+               WHERE token_hash = %s AND purpose = %s AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP
+               RETURNING user_id""",
+            (token_hash, purpose),
+        ).fetchone()
+        return token
+
+
+def verify_user(user_id: int) -> None:
+    with connect() as connection:
+        connection.execute("UPDATE users SET is_verified = TRUE, updated_at = CURRENT_TIMESTAMP WHERE id = %s", (user_id,))
+
+
+def update_password(user_id: int, password_hash: str) -> None:
+    with connect() as connection:
+        connection.execute(
+            "UPDATE users SET password_hash = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+            (password_hash, user_id),
+        )
+
+
+def delete_unverified_user(user_id: int) -> None:
+    with connect() as connection:
+        connection.execute("DELETE FROM users WHERE id = %s AND is_verified = FALSE", (user_id,))
