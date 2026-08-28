@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from .auth import COOKIE_NAME, create_access_token, create_verification_code, decode_access_token, hash_one_time_token, hash_password, verify_password
-from .database import consume_token, create_user, delete_unverified_user, find_user_by_email, find_user_by_id, initialize_database, refresh_unverified_user, store_token, update_password, verify_user
+from .database import consume_token, create_project, create_user, delete_project, delete_unverified_user, find_project_by_id, find_user_by_email, find_user_by_id, initialize_database, list_projects, refresh_unverified_user, store_token, update_password, update_project, verify_user
 from .email_service import send_email
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,39 @@ class UserResponse(BaseModel):
     id: int
     username: str
     email: str
+
+
+class ProjectCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+    @field_validator("title")
+    @classmethod
+    def title_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Project title cannot be blank")
+        return value.strip()
+
+
+class ProjectUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    is_pinned: bool | None = None
+
+    @field_validator("title")
+    @classmethod
+    def title_must_not_be_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip():
+            raise ValueError("Project title cannot be blank")
+        return value.strip()
+
+
+class ProjectResponse(BaseModel):
+    id: int
+    title: str
+    is_pinned: bool
+    created_at: datetime
+    updated_at: datetime
 
 
 class RegisterRequest(BaseModel):
@@ -101,7 +134,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Content-Type"],
 )
 
@@ -193,6 +226,40 @@ def me(user: dict = Depends(current_user)) -> UserResponse:
 @app.post("/api/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(response: Response) -> None:
     response.delete_cookie(COOKIE_NAME, path="/", samesite="lax")
+
+
+@app.get("/api/projects", response_model=list[ProjectResponse])
+def get_projects(user: dict = Depends(current_user)) -> list[dict]:
+    return list_projects(user["id"])
+
+
+@app.post("/api/projects", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+def post_project(payload: ProjectCreateRequest, user: dict = Depends(current_user)) -> dict:
+    return create_project(user["id"], payload.title)
+
+
+@app.get("/api/projects/{project_id}", response_model=ProjectResponse)
+def get_project(project_id: int, user: dict = Depends(current_user)) -> dict:
+    project = find_project_by_id(project_id, user["id"])
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    return project
+
+
+@app.patch("/api/projects/{project_id}", response_model=ProjectResponse)
+def patch_project(project_id: int, payload: ProjectUpdateRequest, user: dict = Depends(current_user)) -> dict:
+    if payload.title is None and payload.is_pinned is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide a title or pinned state to update")
+    project = update_project(project_id, user["id"], payload.title, payload.is_pinned)
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    return project
+
+
+@app.delete("/api/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_project(project_id: int, user: dict = Depends(current_user)) -> None:
+    if not delete_project(project_id, user["id"]):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
 
 
 @app.get("/api/health")
