@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from .auth import COOKIE_NAME, create_access_token, create_verification_code, decode_access_token, hash_one_time_token, hash_password, verify_password
-from .database import consume_token, create_project, create_user, delete_project, delete_unverified_user, find_project_by_id, find_user_by_email, find_user_by_id, initialize_database, list_projects, refresh_unverified_user, store_token, update_password, update_project, verify_user
+from .database import add_project_to_collection, consume_token, create_collection, create_project, create_user, delete_collection, delete_project, delete_unverified_user, find_collection_by_id, find_project_by_id, find_user_by_email, find_user_by_id, initialize_database, list_collections, list_projects, refresh_unverified_user, remove_project_from_collection, store_token, update_collection, update_password, update_project, verify_user
 from .email_service import send_email
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,7 @@ class ProjectCreateRequest(BaseModel):
 class ProjectUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     is_pinned: bool | None = None
+    is_archived: bool | None = None
 
     @field_validator("title")
     @classmethod
@@ -58,6 +59,43 @@ class ProjectResponse(BaseModel):
     id: int
     title: str
     is_pinned: bool
+    is_archived: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class CollectionCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+    @field_validator("title")
+    @classmethod
+    def title_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Collection title cannot be blank")
+        return value.strip()
+
+
+class CollectionUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @field_validator("title")
+    @classmethod
+    def title_must_not_be_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip():
+            raise ValueError("Collection title cannot be blank")
+        return value.strip()
+
+
+class CollectionProjectRequest(BaseModel):
+    project_id: int
+
+
+class CollectionResponse(BaseModel):
+    id: int
+    title: str
+    project_ids: list[int]
     created_at: datetime
     updated_at: datetime
 
@@ -248,9 +286,9 @@ def get_project(project_id: int, user: dict = Depends(current_user)) -> dict:
 
 @app.patch("/api/projects/{project_id}", response_model=ProjectResponse)
 def patch_project(project_id: int, payload: ProjectUpdateRequest, user: dict = Depends(current_user)) -> dict:
-    if payload.title is None and payload.is_pinned is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide a title or pinned state to update")
-    project = update_project(project_id, user["id"], payload.title, payload.is_pinned)
+    if payload.title is None and payload.is_pinned is None and payload.is_archived is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide a title, pinned state or archived state to update")
+    project = update_project(project_id, user["id"], payload.title, payload.is_pinned, payload.is_archived)
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     return project
@@ -260,6 +298,44 @@ def patch_project(project_id: int, payload: ProjectUpdateRequest, user: dict = D
 def remove_project(project_id: int, user: dict = Depends(current_user)) -> None:
     if not delete_project(project_id, user["id"]):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+
+
+@app.get("/api/collections", response_model=list[CollectionResponse])
+def get_collections(user: dict = Depends(current_user)) -> list[dict]:
+    return list_collections(user["id"])
+
+
+@app.post("/api/collections", response_model=CollectionResponse, status_code=status.HTTP_201_CREATED)
+def post_collection(payload: CollectionCreateRequest, user: dict = Depends(current_user)) -> dict:
+    return create_collection(user["id"], payload.title)
+
+
+@app.patch("/api/collections/{collection_id}", response_model=CollectionResponse)
+def patch_collection(collection_id: int, payload: CollectionUpdateRequest, user: dict = Depends(current_user)) -> dict:
+    collection = update_collection(collection_id, user["id"], payload.title)
+    if not collection:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
+    return collection
+
+
+@app.delete("/api/collections/{collection_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_collection(collection_id: int, user: dict = Depends(current_user)) -> None:
+    if not delete_collection(collection_id, user["id"]):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
+
+
+@app.post("/api/collections/{collection_id}/projects", response_model=CollectionResponse)
+def post_collection_project(collection_id: int, payload: CollectionProjectRequest, user: dict = Depends(current_user)) -> dict:
+    if not add_project_to_collection(collection_id, payload.project_id, user["id"]):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection or project not found")
+    return find_collection_by_id(collection_id, user["id"])
+
+
+@app.delete("/api/collections/{collection_id}/projects/{project_id}", response_model=CollectionResponse)
+def delete_collection_project(collection_id: int, project_id: int, user: dict = Depends(current_user)) -> dict:
+    if not remove_project_from_collection(collection_id, project_id, user["id"]):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
+    return find_collection_by_id(collection_id, user["id"])
 
 
 @app.get("/api/health")
