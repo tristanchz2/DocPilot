@@ -446,3 +446,21 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .project-page{--studio-empty-offset:58px}
 .project-page .studio-empty{transform:translateY(var(--studio-empty-offset))}
 @media(max-width:960px){.project-page{--studio-empty-offset:0px}}
+
+@keyframes lp-pop-in{from{opacity:0;transform:scale(.6)}to{opacity:1;transform:scale(1)}}
+
+.dashboard .dashboard-search{display:flex;align-items:center;border:1px solid transparent;border-radius:999px;background:transparent;transition:border-color .3s ease,background .3s ease,box-shadow .3s ease}
+.dashboard .dashboard-search.open{border-color:#dde2eb;background:#fff}
+.dashboard .dashboard-search.open:focus-within{border-color:#8ea8f5;box-shadow:0 0 0 3px #315ee91c}
+.dashboard .dashboard-search input{width:0;height:44px;min-width:0;padding:0;border:0;outline:0;opacity:0;color:#263047;background:transparent;font-size:.86rem;pointer-events:none;transition:width .34s cubic-bezier(.22,.8,.3,1),padding .34s cubic-bezier(.22,.8,.3,1),opacity .2s ease}
+.dashboard .dashboard-search input::placeholder{color:#98a1b3}
+.dashboard .dashboard-search.open input{width:clamp(150px,20vw,240px);padding:0 6px 0 2px;opacity:1;pointer-events:auto}
+.dashboard .dashboard-search.open .icon-button{border-color:transparent;background:transparent}
+.dashboard .dashboard-search.open .icon-button:hover{border-color:transparent;background:transparent;transform:scale(1.06) rotate(-10deg)}
+.dashboard .search-clear{width:27px;height:27px;flex:none;margin-right:9px;border:0;border-radius:50%;color:#6b7488;background:#f0f2f7;font-size:1rem;cursor:pointer;animation:lp-pop-in .2s cubic-bezier(.22,.8,.3,1);transition:color .2s ease,background .2s ease,transform .24s cubic-bezier(.22,.8,.3,1)}
+.dashboard .search-clear:hover{transform:rotate(90deg);color:#1f2942;background:#e1e6ef}
+.dashboard .search-clear:active{transform:rotate(90deg) scale(.88)}
+
+.dashboard .search-empty{display:flex;align-items:center;justify-content:center;flex-direction:column;min-height:180px;margin-top:20px;border:1px dashed #dfe4ed;border-radius:16px;color:#818ba1;background:#fbfcfe;animation:lp-rise-sm .42s cubic-bezier(.22,.8,.3,1) backwards}
+.dashboard .search-empty>span{width:52px;height:52px;display:grid;place-items:center;margin-bottom:14px;border-radius:50%;color:#4268dc;background:#eef2ff;font-size:1.5rem}
+.dashboard .search-empty p{margin:0;font-size:.88rem}

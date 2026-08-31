@@ -229,9 +229,21 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [selectedProject, setSelectedProject] = React.useState<Project | null>(null);
   const [projectsLoading, setProjectsLoading] = React.useState(true);
   const [projectError, setProjectError] = React.useState("");
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const searchInput = React.useRef<HTMLInputElement>(null);
   const tabs = ["All", "Collections", "Archive"];
-  const pinnedProjects = projects.filter((project) => project.is_pinned);
-  const recentProjects = projects.filter((project) => !project.is_pinned);
+  const searchTerm = searchQuery.trim().toLowerCase();
+  const visibleProjects = searchTerm ? projects.filter((project) => project.title.toLowerCase().includes(searchTerm)) : projects;
+  const pinnedProjects = visibleProjects.filter((project) => project.is_pinned);
+  const recentProjects = visibleProjects.filter((project) => !project.is_pinned);
+
+  React.useEffect(() => { if (searchOpen) searchInput.current?.focus(); }, [searchOpen]);
+
+  function closeSearch() {
+    setSearchQuery("");
+    setSearchOpen(false);
+  }
 
   React.useEffect(() => {
     let cancelled = false;
@@ -304,16 +316,17 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     <div className="dashboard-shell">
       <div className="dashboard-toolbar">
         <div className="dashboard-tabs">{tabs.map((tab) => <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>{tab === "Archive" && <span>{"\u25a3"}</span>}{tab}</button>)}</div>
-        <div className="view-tools"><button className="icon-button" aria-label="Search">{"\u2315"}</button><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><button className="sort-button">Most recent <span>{"\u25be"}</span></button><RippleButton className="create-button" onClick={createNewProject}><span>+</span> Create new</RippleButton></div>
+        <div className="view-tools"><div className={`dashboard-search ${searchOpen ? "open" : ""}`}><button className="icon-button" aria-label={searchOpen ? "Close search" : "Search projects"} aria-expanded={searchOpen} onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}>{"\u2315"}</button><input ref={searchInput} value={searchQuery} tabIndex={searchOpen ? 0 : -1} aria-label="Search projects" placeholder="Search projects" onChange={(event) => setSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") closeSearch(); }} onBlur={() => { if (!searchQuery.trim()) setSearchOpen(false); }} />{searchQuery && <button className="search-clear" aria-label="Clear search" onClick={() => { setSearchQuery(""); searchInput.current?.focus(); }}>{"\u00d7"}</button>}</div><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><button className="sort-button">Most recent <span>{"\u25be"}</span></button><RippleButton className="create-button" onClick={createNewProject}><span>+</span> Create new</RippleButton></div>
       </div>
 
       {activeTab === "All" ? <><section className="dashboard-section priority-section"><div className="section-heading"><h2>Pinned &amp; Priority</h2></div>{pinnedProjects.length ? <div className="priority-grid">{pinnedProjects.map(projectCard)}</div> : <div className="priority-empty"><span>{"\u2605"}</span><p>No pinned projects</p></div>}</section><section className="dashboard-section recent-section">
         <div className="section-heading"><h2>Recent projects</h2></div>
         {projectError && <p className="project-error" role="alert">{projectError}</p>}
         <div className={`recent-grid ${gridView ? "" : "project-list-view"}`}>
-          <button className="new-space" onClick={createNewProject}><span>+</span><strong>Create new project</strong><small>Upload sources and ask your experts</small></button>
+          {!searchTerm && <button className="new-space" onClick={createNewProject}><span>+</span><strong>Create new project</strong><small>Upload sources and ask your experts</small></button>}
           {projectsLoading ? <div className="projects-loading">Loading projects...</div> : recentProjects.map(projectCard)}
         </div>
+        {searchTerm && !projectsLoading && !visibleProjects.length && <div className="search-empty"><span>{"\u2315"}</span><p>No projects match “{searchQuery.trim()}”</p></div>}
       </section><section className="dashboard-section inactive-section"><div className="section-heading"><h2>Not opened for more than a week</h2></div><div className="inactive-empty"><span>{"\u231b"}</span><p>No inactive workspaces</p></div></section></> : <section className="empty-library"><span>{activeTab === "Collections" ? "\u25a6" : "\u25a3"}</span><h2>No {activeTab.toLowerCase()} yet</h2><p>{activeTab === "Collections" ? "Your workspace collections will appear here." : "Archived workspaces will appear here."}</p></section>}
     </div>
   </main>;
