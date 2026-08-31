@@ -11,8 +11,9 @@ ExpertAgent is a multi-expert knowledge assistant with a React/Vite frontend, a 
 - Password reset using a 6-digit code
 - Argon2 password hashing and JWT sessions stored in HttpOnly cookies
 - Landing, authentication, and signed-in home interfaces
+- User-owned project creation, listing, opening, pinning, renaming, and deletion
 
-Authentication is connected to PostgreSQL. Workspace creation, search, collections, and archive actions are currently interface placeholders and are not persisted yet.
+Authentication and projects are connected to PostgreSQL. Source uploads, chat history, search, collections, and archive actions are currently interface placeholders and are not persisted yet.
 
 ## Project structure
 
@@ -134,6 +135,11 @@ GET  /api/auth/me
 POST /api/auth/logout
 POST /api/auth/forgot-password
 POST /api/auth/reset-password
+GET  /api/projects
+POST /api/projects
+GET  /api/projects/{project_id}
+PATCH /api/projects/{project_id}
+DELETE /api/projects/{project_id}
 ```
 
 To verify Gmail authentication without sending an email after the services start:

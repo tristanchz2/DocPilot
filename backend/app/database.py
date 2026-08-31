@@ -49,6 +49,22 @@ def initialize_database() -> None:
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS projects (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title VARCHAR(200) NOT NULL,
+                is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS projects_user_updated_idx ON projects (user_id, updated_at DESC)"
+        )
         migration = connection.execute(
             """INSERT INTO schema_migrations (name) VALUES ('remove_default_test_user_v1')
                ON CONFLICT (name) DO NOTHING RETURNING name"""
@@ -134,3 +150,56 @@ def update_password(user_id: int, password_hash: str) -> None:
 def delete_unverified_user(user_id: int) -> None:
     with connect() as connection:
         connection.execute("DELETE FROM users WHERE id = %s AND is_verified = FALSE", (user_id,))
+
+
+def list_projects(user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT id, title, is_pinned, created_at, updated_at
+               FROM projects
+               WHERE user_id = %s
+               ORDER BY is_pinned DESC, updated_at DESC, id DESC""",
+            (user_id,),
+        ).fetchall()
+
+
+def find_project_by_id(project_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT id, title, is_pinned, created_at, updated_at
+               FROM projects
+               WHERE id = %s AND user_id = %s""",
+            (project_id, user_id),
+        ).fetchone()
+
+
+def create_project(user_id: int, title: str) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """INSERT INTO projects (user_id, title)
+               VALUES (%s, %s)
+               RETURNING id, title, is_pinned, created_at, updated_at""",
+            (user_id, title),
+        ).fetchone()
+
+
+def update_project(project_id: int, user_id: int, title: str | None, is_pinned: bool | None) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """UPDATE projects
+               SET title = COALESCE(%s, title),
+                   is_pinned = COALESCE(%s, is_pinned),
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = %s AND user_id = %s
+               RETURNING id, title, is_pinned, created_at, updated_at""",
+            (title, is_pinned, project_id, user_id),
+        ).fetchone()
+
+
+def delete_project(project_id: int, user_id: int) -> bool:
+    with connect() as connection:
+        deleted = connection.execute(
+            "DELETE FROM projects WHERE id = %s AND user_id = %s RETURNING id",
+            (project_id, user_id),
+        ).fetchone()
+        return deleted is not None

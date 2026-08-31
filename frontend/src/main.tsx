@@ -15,6 +15,7 @@ function App() {
   const [user, setUser] = React.useState<User | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [authMode, setAuthMode] = React.useState<AuthMode | null>(authModeFromUrl);
+  const projectPreview = import.meta.env.DEV && new URLSearchParams(window.location.search).get("preview") === "project";
 
   React.useEffect(() => {
     const handleHistoryChange = () => setAuthMode(authModeFromUrl());
@@ -47,6 +48,7 @@ function App() {
     setUser(user);
   }
 
+  if (projectPreview) return <ProjectPage user={{ id: 0, username: "Preview", email: "preview@example.com" }} project={{ id: 0, title: "Untitled project", is_pinned: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }} onBack={() => window.history.replaceState({}, "", window.location.pathname)} onProjectUpdated={() => undefined} />;
   if (loading) return <main className="loading-screen"><Brand /><span>Loading workspace...</span></main>;
   if (user) return <Workspace user={user} onLogout={logout} />;
   if (!authMode) return <Landing onNavigate={navigateToAuth} />;
@@ -204,10 +206,96 @@ function apiError(payload: unknown, fallback: string): string {
   return fallback;
 }
 
+type Project = { id: number; title: string; is_pinned: boolean; created_at: string; updated_at: string };
+
+async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_URL}${path}`, {
+    ...options,
+    credentials: "include",
+    headers: options?.body ? { "Content-Type": "application/json", ...options.headers } : options?.headers,
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(apiError(payload, "Unable to complete the request."));
+  }
+  if (response.status === 204) return undefined as T;
+  return response.json() as Promise<T>;
+}
+
 function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [activeTab, setActiveTab] = React.useState("All");
   const [gridView, setGridView] = React.useState(true);
+  const [projects, setProjects] = React.useState<Project[]>([]);
+  const [selectedProject, setSelectedProject] = React.useState<Project | null>(null);
+  const [projectsLoading, setProjectsLoading] = React.useState(true);
+  const [projectError, setProjectError] = React.useState("");
   const tabs = ["All", "Collections", "Archive"];
+  const pinnedProjects = projects.filter((project) => project.is_pinned);
+  const recentProjects = projects.filter((project) => !project.is_pinned);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    apiRequest<Project[]>("/api/projects")
+      .then((items) => { if (!cancelled) setProjects(items); })
+      .catch((reason) => { if (!cancelled) setProjectError(reason instanceof Error ? reason.message : "Unable to load projects."); })
+      .finally(() => { if (!cancelled) setProjectsLoading(false); });
+    return () => { cancelled = true; };
+  }, []);
+
+  async function createNewProject() {
+    setProjectError("");
+    try {
+      const project = await apiRequest<Project>("/api/projects", { method: "POST", body: JSON.stringify({ title: "Untitled project" }) });
+      setProjects((current) => [project, ...current]);
+      setSelectedProject(project);
+    } catch (reason) {
+      setProjectError(reason instanceof Error ? reason.message : "Unable to create the project.");
+    }
+  }
+
+  async function openProject(projectId: number) {
+    setProjectError("");
+    try {
+      setSelectedProject(await apiRequest<Project>(`/api/projects/${projectId}`));
+    } catch (reason) {
+      setProjectError(reason instanceof Error ? reason.message : "Unable to open the project.");
+    }
+  }
+
+  async function removeProject(project: Project) {
+    if (!window.confirm(`Delete “${project.title}”? This cannot be undone.`)) return;
+    setProjectError("");
+    try {
+      await apiRequest<void>(`/api/projects/${project.id}`, { method: "DELETE" });
+      setProjects((current) => current.filter((item) => item.id !== project.id));
+    } catch (reason) {
+      setProjectError(reason instanceof Error ? reason.message : "Unable to delete the project.");
+    }
+  }
+
+  async function toggleProjectPin(project: Project) {
+    setProjectError("");
+    try {
+      const updated = await apiRequest<Project>(`/api/projects/${project.id}`, { method: "PATCH", body: JSON.stringify({ is_pinned: !project.is_pinned }) });
+      setProjects((current) => [updated, ...current.filter((item) => item.id !== updated.id)]);
+    } catch (reason) {
+      setProjectError(reason instanceof Error ? reason.message : "Unable to update the pinned project.");
+    }
+  }
+
+  function projectCard(project: Project) {
+    return <article className={`recent-card project-card ${project.is_pinned ? "pinned" : ""}`} key={project.id}>
+      <div className="recent-card-top"><span className="mini-book">AI</span><div className="project-card-actions"><button className={project.is_pinned ? "pin active" : "pin"} onClick={() => toggleProjectPin(project)}>{project.is_pinned ? "Unpin" : "Pin"}</button><button className="delete" onClick={() => removeProject(project)}>Delete</button></div></div>
+      <button className="project-card-open" onClick={() => openProject(project.id)}><h3>{project.title}</h3><p>Updated {formatProjectDate(project.updated_at)}</p></button>
+    </article>;
+  }
+
+  function updateProjectInView(updated: Project) {
+    setSelectedProject((current) => current?.id === updated.id ? updated : current);
+    setProjects((current) => [updated, ...current.filter((item) => item.id !== updated.id)]);
+  }
+
+  if (selectedProject) return <ProjectPage user={user} project={selectedProject} onBack={() => setSelectedProject(null)} onProjectUpdated={updateProjectInView} />;
   return <main className="workspace dashboard">
     <nav className="dashboard-nav">
       <Brand />
@@ -216,18 +304,218 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     <div className="dashboard-shell">
       <div className="dashboard-toolbar">
         <div className="dashboard-tabs">{tabs.map((tab) => <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>{tab === "Archive" && <span>{"\u25a3"}</span>}{tab}</button>)}</div>
-        <div className="view-tools"><button className="icon-button" aria-label="Search">{"\u2315"}</button><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><button className="sort-button">Most recent <span>{"\u25be"}</span></button><RippleButton className="create-button"><span>+</span> Create new</RippleButton></div>
+        <div className="view-tools"><button className="icon-button" aria-label="Search">{"\u2315"}</button><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><button className="sort-button">Most recent <span>{"\u25be"}</span></button><RippleButton className="create-button" onClick={createNewProject}><span>+</span> Create new</RippleButton></div>
       </div>
 
-      {activeTab === "All" ? <><section className="dashboard-section priority-section"><div className="section-heading"><h2>Pinned &amp; Priority</h2></div><div className="priority-empty"><span>{"\u2605"}</span><p>No pinned or priority workspaces</p></div></section><section className="dashboard-section recent-section">
-        <div className="section-heading"><h2>Recent workspaces</h2></div>
-        <div className="recent-grid">
-          <button className="new-space"><span>+</span><strong>Create new workspace</strong><small>Upload sources and ask your experts</small></button>
-          <article className="recent-card"><div className="recent-card-top"><span className="mini-book">AI</span><button aria-label="More options">{"\u22ee"}</button></div><div><h3>Welcome workspace</h3><p>Created today · 0 sources</p></div></article>
+      {activeTab === "All" ? <><section className="dashboard-section priority-section"><div className="section-heading"><h2>Pinned &amp; Priority</h2></div>{pinnedProjects.length ? <div className="priority-grid">{pinnedProjects.map(projectCard)}</div> : <div className="priority-empty"><span>{"\u2605"}</span><p>No pinned projects</p></div>}</section><section className="dashboard-section recent-section">
+        <div className="section-heading"><h2>Recent projects</h2></div>
+        {projectError && <p className="project-error" role="alert">{projectError}</p>}
+        <div className={`recent-grid ${gridView ? "" : "project-list-view"}`}>
+          <button className="new-space" onClick={createNewProject}><span>+</span><strong>Create new project</strong><small>Upload sources and ask your experts</small></button>
+          {projectsLoading ? <div className="projects-loading">Loading projects...</div> : recentProjects.map(projectCard)}
         </div>
       </section><section className="dashboard-section inactive-section"><div className="section-heading"><h2>Not opened for more than a week</h2></div><div className="inactive-empty"><span>{"\u231b"}</span><p>No inactive workspaces</p></div></section></> : <section className="empty-library"><span>{activeTab === "Collections" ? "\u25a6" : "\u25a3"}</span><h2>No {activeTab.toLowerCase()} yet</h2><p>{activeTab === "Collections" ? "Your workspace collections will appear here." : "Archived workspaces will appear here."}</p></section>}
     </div>
   </main>;
+}
+
+function formatProjectDate(value: string) {
+  return new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(value));
+}
+
+type ProjectSource = { id: number; name: string; meta: string };
+type ChatMessage = { id: number; role: "user" | "assistant"; text: string };
+
+function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; project: Project; onBack: () => void; onProjectUpdated: (project: Project) => void }) {
+  const [title, setTitle] = React.useState(project.title);
+  const [sources, setSources] = React.useState<ProjectSource[]>([]);
+  const [sourceQuery, setSourceQuery] = React.useState("");
+  const [message, setMessage] = React.useState("");
+  const [messages, setMessages] = React.useState<ChatMessage[]>([]);
+  const [savedOutputs, setSavedOutputs] = React.useState<ChatMessage[]>([]);
+  const [showAddSource, setShowAddSource] = React.useState(false);
+  const [sourceUrl, setSourceUrl] = React.useState("");
+  const [panelWidths, setPanelWidths] = React.useState({ left: 320, right: 360 });
+  const fileInput = React.useRef<HTMLInputElement>(null);
+  const projectGrid = React.useRef<HTMLDivElement>(null);
+  const savedTitle = React.useRef(project.title);
+
+  const filteredSources = sources.filter((source) => source.name.toLowerCase().includes(sourceQuery.toLowerCase()));
+
+  React.useEffect(() => {
+    setTitle(project.title);
+    savedTitle.current = project.title;
+  }, [project.id, project.title]);
+
+  async function saveProjectTitle() {
+    const normalizedTitle = title.trim();
+    if (!normalizedTitle) {
+      setTitle(project.title);
+      return;
+    }
+    if (normalizedTitle === savedTitle.current) return;
+    const previousTitle = savedTitle.current;
+    savedTitle.current = normalizedTitle;
+    if (project.id === 0) {
+      onProjectUpdated({ ...project, title: normalizedTitle, updated_at: new Date().toISOString() });
+      return;
+    }
+    try {
+      const updated = await apiRequest<Project>(`/api/projects/${project.id}`, { method: "PATCH", body: JSON.stringify({ title: normalizedTitle }) });
+      setTitle(updated.title);
+      savedTitle.current = updated.title;
+      onProjectUpdated(updated);
+    } catch {
+      savedTitle.current = previousTitle;
+      setTitle(previousTitle);
+    }
+  }
+
+  async function returnToProjects() {
+    await saveProjectTitle();
+    onBack();
+  }
+
+  function addFiles(files: FileList | null) {
+    if (!files?.length) return;
+    const incoming = Array.from(files).map((file, index) => ({ id: Date.now() + index, name: file.name, meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Local file` }));
+    setSources((current) => [...current, ...incoming]);
+    setShowAddSource(false);
+  }
+
+  function addWebsite() {
+    const value = sourceUrl.trim();
+    if (!value) return;
+    let label = value;
+    try { label = new URL(value.startsWith("http") ? value : `https://${value}`).hostname; } catch { /* Keep the entered label. */ }
+    setSources((current) => [...current, { id: Date.now(), name: label, meta: "Website · Added now" }]);
+    setSourceUrl("");
+    setShowAddSource(false);
+  }
+
+  function sendMessage() {
+    const prompt = message.trim();
+    if (!prompt) return;
+    const grounding = sources.length ? `I’ll ground the response in your ${sources.length} selected source${sources.length === 1 ? "" : "s"}.` : "Add a source if you want the answer grounded in your own material.";
+    const response: ChatMessage = { id: Date.now() + 1, role: "assistant", text: `Academic, Requirement, and Enterprise review requested. ${grounding}` };
+    setMessages((current) => [
+      ...current,
+      { id: Date.now(), role: "user", text: prompt },
+      response,
+    ]);
+    setSavedOutputs((current) => [...current, response]);
+    setMessage("");
+  }
+
+  function clampPanelWidth(side: "left" | "right", proposed: number, widths = panelWidths) {
+    const minimum = side === "left" ? 230 : 280;
+    const otherWidth = side === "left" ? widths.right : widths.left;
+    const availableWidth = projectGrid.current?.clientWidth ?? 1200;
+    const maximum = Math.max(minimum, availableWidth - otherWidth - 408);
+    return Math.min(maximum, Math.max(minimum, proposed));
+  }
+
+  function startResize(side: "left" | "right", event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startingWidths = panelWidths;
+    document.body.classList.add("is-resizing-panels");
+
+    function movePanel(moveEvent: PointerEvent) {
+      const distance = moveEvent.clientX - startX;
+      const proposed = side === "left" ? startingWidths.left + distance : startingWidths.right - distance;
+      setPanelWidths({ ...startingWidths, [side]: clampPanelWidth(side, proposed, startingWidths) });
+    }
+
+    function finishResize() {
+      document.body.classList.remove("is-resizing-panels");
+      window.removeEventListener("pointermove", movePanel);
+      window.removeEventListener("pointerup", finishResize);
+      window.removeEventListener("pointercancel", finishResize);
+    }
+
+    window.addEventListener("pointermove", movePanel);
+    window.addEventListener("pointerup", finishResize);
+    window.addEventListener("pointercancel", finishResize);
+  }
+
+  function resizeWithKeyboard(side: "left" | "right", event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const direction = event.key === "ArrowRight" ? 1 : -1;
+    const delta = side === "left" ? direction * 20 : direction * -20;
+    setPanelWidths((current) => ({ ...current, [side]: clampPanelWidth(side, current[side] + delta, current) }));
+  }
+
+  return <main className="project-page">
+    <header className="project-topbar">
+      <div className="project-identity">
+        <button className="project-back" onMouseDown={(event) => event.preventDefault()} onClick={returnToProjects} aria-label="Back to projects"><span aria-hidden="true">←</span><b>Back</b></button>
+        <input aria-label="Project title" value={title} onChange={(event) => setTitle(event.target.value)} onBlur={saveProjectTitle} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+      </div>
+      <strong className="project-user-name">{user.username}</strong>
+    </header>
+
+    <div ref={projectGrid} className="project-grid" style={{ "--left-panel-width": `${panelWidths.left}px`, "--right-panel-width": `${panelWidths.right}px` } as React.CSSProperties}>
+      <section className="project-panel sources-panel">
+        <PanelHeader title="Sources" action="◫" />
+        <div className="source-tools">
+          <button className="outlined-wide" onClick={() => setShowAddSource(true)}><span>+</span> Add sources</button>
+          <label className="source-search"><span>⌕</span><input value={sourceQuery} onChange={(event) => setSourceQuery(event.target.value)} placeholder="Search your sources" /></label>
+        </div>
+        <div className="source-list">
+          {filteredSources.length ? filteredSources.map((source) => <article className="source-item" key={source.id}><span className="file-mark">▤</span><div><strong>{source.name}</strong><small>{source.meta}</small></div><button onClick={() => setSources((current) => current.filter((item) => item.id !== source.id))} aria-label={`Remove ${source.name}`}>×</button></article>) : <EmptySources onAdd={() => setShowAddSource(true)} />}
+        </div>
+      </section>
+
+      <div className="panel-resizer" role="separator" aria-label="Resize sources panel" aria-orientation="vertical" aria-valuemin={230} aria-valuenow={panelWidths.left} tabIndex={0} onPointerDown={(event) => startResize("left", event)} onKeyDown={(event) => resizeWithKeyboard("left", event)}><span /></div>
+
+      <section className="project-panel chat-panel">
+        <PanelHeader title="Chat" action="⋮" />
+        <div className={`chat-content ${messages.length ? "has-messages" : ""}`}>
+          {messages.length ? <div className="message-list">{messages.map((item) => <article className={`chat-message ${item.role}`} key={item.id}><span>{item.role === "assistant" ? "EA" : user.username.charAt(0).toUpperCase()}</span><p>{item.text}</p></article>)}</div> : <div className="project-intro">
+            <span className="project-book">EA<i /></span>
+            <p className="intro-kicker">MULTI-EXPERT WORKSPACE</p>
+            <h1>{title}</h1>
+            <p>{sources.length} sources · Academic, Requirement &amp; Enterprise experts ready</p>
+            <div className="intro-hint"><span>✦</span><div><strong>Start with a question</strong><small>Your experts will compare evidence, surface conflicts, and build one trusted answer.</small></div></div>
+          </div>}
+        </div>
+        <div className="chat-composer">
+          <textarea rows={1} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); } }} placeholder="Ask your expert team..." />
+          <div className="composer-meta"><span>{sources.length} source{sources.length === 1 ? "" : "s"}</span><span>·</span><span>3 experts</span></div>
+          <button onClick={sendMessage} disabled={!message.trim()} aria-label="Send message">↑</button>
+        </div>
+      </section>
+
+      <div className="panel-resizer" role="separator" aria-label="Resize expert studio panel" aria-orientation="vertical" aria-valuemin={280} aria-valuenow={panelWidths.right} tabIndex={0} onPointerDown={(event) => startResize("right", event)} onKeyDown={(event) => resizeWithKeyboard("right", event)}><span /></div>
+
+      <section className="project-panel studio-panel">
+        <PanelHeader title="Expert Studio" />
+        <div className="studio-output">
+          {savedOutputs.length ? <div className="output-list"><p className="studio-label">SAVED OUTPUTS</p>{savedOutputs.map((output) => <article key={output.id}><span>EA</span><p>{output.text}</p></article>)}</div> : <div className="studio-empty"><span>✦</span><strong>Expert outputs will be saved here</strong><p>Responses generated in Chat will appear here automatically.</p></div>}
+        </div>
+      </section>
+    </div>
+
+    {showAddSource && <div className="dialog-backdrop" role="presentation" onMouseDown={() => setShowAddSource(false)}><section className="source-dialog" role="dialog" aria-modal="true" aria-labelledby="source-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
+      <button className="dialog-close" onClick={() => setShowAddSource(false)} aria-label="Close">×</button>
+      <p className="dialog-kicker">GROUND YOUR ANSWERS</p><h2 id="source-dialog-title">Add a source</h2><p>Upload project material or add a website for your experts to review.</p>
+      <input ref={fileInput} className="hidden-file" type="file" multiple accept=".pdf,.doc,.docx,.txt,.md,.csv" onChange={(event) => addFiles(event.target.files)} />
+      <button className="upload-source" onClick={() => fileInput.current?.click()}><span>⇧</span><strong>Upload files</strong><small>PDF, Word, text, Markdown or CSV</small></button>
+      <div className="dialog-or"><span>or add a website</span></div>
+      <div className="url-row"><input value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") addWebsite(); }} placeholder="https://example.com/article" /><button onClick={addWebsite}>Add</button></div>
+    </section></div>}
+  </main>;
+}
+
+function PanelHeader({ title, action }: { title: string; action?: string }) {
+  return <header className="panel-header"><h2>{title}</h2>{action && <button aria-label={`${title} panel options`}>{action}</button>}</header>;
+}
+
+function EmptySources({ onAdd }: { onAdd: () => void }) {
+  return <div className="source-empty"><span>▤</span><strong>Saved sources will appear here</strong><p>Add files, websites, or notes. Then ask questions grounded in your material.</p><button onClick={onAdd}>Add your first source</button></div>;
 }
 
 function AgentCard({ index, title, description, symbol }: { index: string; title: string; description: string; symbol: string }) { return <article className="agent-card"><span className="agent-symbol">{symbol}<i /></span><div><span className="agent-index">{index}</span><h3>{title}</h3><p>{description}</p></div><span className="agent-arrow" aria-hidden="true">{"\u2197"}</span></article>; }
