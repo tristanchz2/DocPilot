@@ -57,15 +57,15 @@ function App() {
 
 function Landing({ onNavigate }: { onNavigate: (mode: AuthMode) => void }) {
   return <main className="landing-page">
-    <nav className="landing-nav"><Brand /><div><button className="nav-login" onClick={() => onNavigate("login")}>Login</button><button className="gradient-button" onClick={() => onNavigate("register")}>Get Started</button></div></nav>
+    <nav className="landing-nav"><Brand /><div><button className="nav-login" onClick={() => onNavigate("login")}>Login</button><RippleButton className="gradient-button" onClick={() => onNavigate("register")}>Get Started</RippleButton></div></nav>
     <section className="hero">
       <div className="orbit orbit-one" /><div className="orbit orbit-two" />
       <p className="hero-pill">AI AGENT <i /> THREE EXPERTS <i /> TRUSTED ANSWERS</p>
       <h1><span>Building a Trusted Path</span><span>with Expert Agents.</span></h1>
       <p className="hero-copy">Upload your documents. Our AI Agent collaborates with three specialized experts to deliver accurate, source-grounded answers.</p>
-      <button className="explore-button" onClick={() => onNavigate("register")}>EXPLORE <span>{"\u2192"}</span></button>
+      <RippleButton className="explore-button" onClick={() => onNavigate("register")}>EXPLORE <span>{"\u2192"}</span></RippleButton>
       <div className="expert-network">
-        <svg className="network-lines" viewBox="0 0 900 270" preserveAspectRatio="none" aria-hidden="true"><path d="M450 96 C350 96 330 178 190 168"/><path d="M450 96 C550 96 570 178 710 168"/><path d="M450 112 L450 228"/></svg>
+        <svg className="network-lines" viewBox="0 0 900 270" preserveAspectRatio="none" aria-hidden="true"><path d="M450 120 C350 120 330 180 190 168"/><path d="M450 120 C550 120 570 180 710 168"/><path d="M450 124 L450 228"/></svg>
         <ExpertNode kind="academic" title="Academic Expert" description="Deep understanding of concepts and theories" />
         <div className="ai-core"><span className="bot-icon"><svg viewBox="0 0 48 48"><path d="M24 8v6M15 18h18a7 7 0 0 1 7 7v10a7 7 0 0 1-7 7H15a7 7 0 0 1-7-7V25a7 7 0 0 1 7-7Z"/><circle cx="18" cy="29" r="2"/><circle cx="30" cy="29" r="2"/><path d="M18 36h12"/></svg></span><strong>AI Agent</strong><small>Coordinates &amp; synthesizes</small></div>
         <ExpertNode kind="requirement" title="Requirement Expert" description="Analyzes requirements and checks conflicts" />
@@ -304,7 +304,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     <div className="dashboard-shell">
       <div className="dashboard-toolbar">
         <div className="dashboard-tabs">{tabs.map((tab) => <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>{tab === "Archive" && <span>{"\u25a3"}</span>}{tab}</button>)}</div>
-        <div className="view-tools"><button className="icon-button" aria-label="Search">{"\u2315"}</button><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><button className="sort-button">Most recent <span>{"\u25be"}</span></button><button className="create-button" onClick={createNewProject}><span>+</span> Create new</button></div>
+        <div className="view-tools"><button className="icon-button" aria-label="Search">{"\u2315"}</button><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><button className="sort-button">Most recent <span>{"\u25be"}</span></button><RippleButton className="create-button" onClick={createNewProject}><span>+</span> Create new</RippleButton></div>
       </div>
 
       {activeTab === "All" ? <><section className="dashboard-section priority-section"><div className="section-heading"><h2>Pinned &amp; Priority</h2></div>{pinnedProjects.length ? <div className="priority-grid">{pinnedProjects.map(projectCard)}</div> : <div className="priority-empty"><span>{"\u2605"}</span><p>No pinned projects</p></div>}</section><section className="dashboard-section recent-section">
@@ -519,6 +519,20 @@ function EmptySources({ onAdd }: { onAdd: () => void }) {
 }
 
 function AgentCard({ index, title, description, symbol }: { index: string; title: string; description: string; symbol: string }) { return <article className="agent-card"><span className="agent-symbol">{symbol}<i /></span><div><span className="agent-index">{index}</span><h3>{title}</h3><p>{description}</p></div><span className="agent-arrow" aria-hidden="true">{"\u2197"}</span></article>; }
+type Ripple = { id: number; x: number; y: number; size: number };
+
+function RippleButton({ children, ...props }: React.ComponentProps<"button">) {
+  const [ripples, setRipples] = React.useState<Ripple[]>([]);
+  const nextRippleId = React.useRef(0);
+
+  function spawnRipple(event: React.PointerEvent<HTMLButtonElement>) {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setRipples((current) => [...current, { id: nextRippleId.current++, x: event.clientX - bounds.left, y: event.clientY - bounds.top, size: Math.max(bounds.width, bounds.height) * 2 }]);
+    props.onPointerDown?.(event);
+  }
+
+  return <button {...props} onPointerDown={spawnRipple}>{children}{ripples.map((ripple) => <span key={ripple.id} className="ripple" aria-hidden="true" style={{ left: ripple.x, top: ripple.y, width: ripple.size, height: ripple.size }} onAnimationEnd={() => setRipples((current) => current.filter((item) => item.id !== ripple.id))} />)}</button>;
+}
 function Brand() { return <div className="brand"><span className="logo" aria-hidden="true"><svg viewBox="0 0 36 36"><circle cx="18" cy="8" r="6"/><circle cx="10" cy="23" r="6"/><circle cx="26" cy="23" r="6"/><path d="m15 13-3 5M21 13l3 5M16 23h4"/></svg></span><span>ExpertAgent</span></div>; }
 function FieldIcon({ type }: { type: "user" | "mail" | "code" | "lock" }) { if (type === "user") return <svg className="field-icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M5 20c0-4 3-7 7-7s7 3 7 7"/></svg>; if (type === "mail") return <svg className="field-icon" viewBox="0 0 24 24"><path d="M4 6h16v12H4zM4 7l8 6 8-6" /></svg>; if (type === "code") return <svg className="field-icon" viewBox="0 0 24 24"><path d="M7 4 5 20M14 4l-2 16M3 10h16M2 15h16" /></svg>; return <svg className="field-icon" viewBox="0 0 24 24"><path d="M6 10h12v10H6zM9 10V7a3 3 0 0 1 6 0v3" /></svg>; }
 
