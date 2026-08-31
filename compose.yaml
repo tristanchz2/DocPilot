@@ -48,6 +48,9 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
     volumes:
       - ./backend/app:/app/app
+      - ./backend/tests:/app/tests
+      - ./backend/pytest.ini:/app/pytest.ini:ro
+      - ./backend/requirements-dev.txt:/app/requirements-dev.txt:ro
       - uploaded_documents:/app/uploads
     ports:
       - "8000:8000"
