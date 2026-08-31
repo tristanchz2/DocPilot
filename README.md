@@ -148,6 +148,22 @@ To verify Gmail authentication without sending an email after the services start
 make smtp-check
 ```
 
+## Tests
+
+```bash
+make test
+```
+
+The backend suite runs inside the backend container with pytest. It creates and
+drops a throwaway `elec5623_test` database on the same PostgreSQL server, so it
+never touches development data, and Gmail SMTP is replaced by an in-memory
+mailbox that the tests read verification codes from. Test dependencies live in
+`backend/requirements-dev.txt` and are installed into the running container, so
+the production image stays unchanged and no rebuild is needed.
+
+The frontend suite runs on the host with Vitest, React Testing Library and jsdom.
+Run `make setup` once first so the packages exist outside the container.
+
 ## Useful Make commands
 
 ```text
@@ -162,6 +178,9 @@ make ps              Show service status
 make logs            Follow all service logs
 make logs-backend    Follow backend logs
 make logs-frontend   Follow frontend logs
+make test            Run the backend and frontend test suites
+make test-backend    Run the backend tests only
+make test-frontend   Run the frontend tests only
 make health          Check PostgreSQL, Redis, and backend health
 make smtp-check      Check Gmail SMTP authentication
 make db              Open PostgreSQL psql

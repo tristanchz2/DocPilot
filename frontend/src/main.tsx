@@ -2,7 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "./styles.css";
 
-type User = { id: number; username: string; email: string };
+export type User = { id: number; username: string; email: string };
 type AuthMode = "login" | "register" | "verify" | "forgot" | "reset";
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 
@@ -11,7 +11,7 @@ function authModeFromUrl(): AuthMode | null {
   return view === "login" || view === "register" || view === "verify" || view === "forgot" || view === "reset" ? view : null;
 }
 
-function App() {
+export function App() {
   const [user, setUser] = React.useState<User | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [authMode, setAuthMode] = React.useState<AuthMode | null>(authModeFromUrl);
@@ -55,7 +55,7 @@ function App() {
   return <Login initialMode={authMode} onModeChange={navigateToAuth} onLogin={handleLogin} />;
 }
 
-function Landing({ onNavigate }: { onNavigate: (mode: AuthMode) => void }) {
+export function Landing({ onNavigate }: { onNavigate: (mode: AuthMode) => void }) {
   return <main className="landing-page">
     <nav className="landing-nav"><Brand /><div><button className="nav-login" onClick={() => onNavigate("login")}>Login</button><RippleButton className="gradient-button" onClick={() => onNavigate("register")}>Get Started</RippleButton></div></nav>
     <section className="hero">
@@ -79,7 +79,7 @@ function ExpertNode({ kind, title, description }: { kind: "academic" | "requirem
   return <article className={`expert-node ${kind}`}><span className="expert-icon">{kind === "academic" ? "A" : kind === "requirement" ? "R" : "E"}</span><div><strong>{title}</strong><p>{description}</p></div></article>;
 }
 
-function Login({ initialMode, onModeChange, onLogin }: { initialMode: AuthMode; onModeChange: (mode: AuthMode) => void; onLogin: (user: User) => void }) {
+export function Login({ initialMode, onModeChange, onLogin }: { initialMode: AuthMode; onModeChange: (mode: AuthMode) => void; onLogin: (user: User) => void }) {
   const [mode, setMode] = React.useState<AuthMode>(initialMode);
   const [verificationEmail, setVerificationEmail] = React.useState("");
   const [recoveryEmail, setRecoveryEmail] = React.useState("");
@@ -198,7 +198,7 @@ function Login({ initialMode, onModeChange, onLogin }: { initialMode: AuthMode; 
   );
 }
 
-function apiError(payload: unknown, fallback: string): string {
+export function apiError(payload: unknown, fallback: string): string {
   if (!payload || typeof payload !== "object" || !("detail" in payload)) return fallback;
   const detail = (payload as { detail: unknown }).detail;
   if (typeof detail === "string") return detail;
@@ -206,9 +206,9 @@ function apiError(payload: unknown, fallback: string): string {
   return fallback;
 }
 
-type Project = { id: number; title: string; is_pinned: boolean; is_archived: boolean; created_at: string; updated_at: string };
+export type Project = { id: number; title: string; is_pinned: boolean; is_archived: boolean; created_at: string; updated_at: string };
 
-async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
+export async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
     credentials: "include",
@@ -222,7 +222,7 @@ async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-const SORT_OPTIONS: { id: string; label: string; compare: (a: Project, b: Project) => number }[] = [
+export const SORT_OPTIONS: { id: string; label: string; compare: (a: Project, b: Project) => number }[] = [
   { id: "recent", label: "Most recent", compare: (a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) },
   { id: "oldest", label: "Least recent", compare: (a, b) => Date.parse(a.updated_at) - Date.parse(b.updated_at) },
   { id: "created", label: "Date created", compare: (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) },
@@ -230,7 +230,7 @@ const SORT_OPTIONS: { id: string; label: string; compare: (a: Project, b: Projec
   { id: "za", label: "Title Z\u2013A", compare: (a, b) => b.title.localeCompare(a.title) },
 ];
 
-function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
+export function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [activeTab, setActiveTab] = React.useState("All");
   const [gridView, setGridView] = React.useState(true);
   const [projects, setProjects] = React.useState<Project[]>([]);
@@ -432,8 +432,8 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     </nav>
     <div className="dashboard-shell">
       <div className="dashboard-toolbar">
-        <div className="dashboard-tabs">{tabs.map((tab) => <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>{tab === "Archive" && <span>{"\u25a3"}</span>}{tab}</button>)}</div>
-        <div className="view-tools"><div className={`dashboard-search ${searchOpen ? "open" : ""}`}><button className="icon-button" aria-label={searchOpen ? "Close search" : "Search projects"} aria-expanded={searchOpen} onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}>{"\u2315"}</button><input ref={searchInput} value={searchQuery} tabIndex={searchOpen ? 0 : -1} aria-label="Search projects" placeholder="Search projects" onChange={(event) => setSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") closeSearch(); }} onBlur={() => { if (!searchQuery.trim()) setSearchOpen(false); }} />{searchQuery && <button className="search-clear" aria-label="Clear search" onClick={() => { setSearchQuery(""); searchInput.current?.focus(); }}>{"\u00d7"}</button>}</div><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><div ref={sortMenu} className={`sort-menu ${sortOpen ? "open" : ""}`}><button className="sort-button" aria-haspopup="menu" aria-expanded={sortOpen} onClick={() => setSortOpen((open) => !open)}>{activeSort.label} <span>{"\u25be"}</span></button>{sortOpen && <ul className="sort-options" role="menu">{SORT_OPTIONS.map((option) => <li key={option.id}><button role="menuitemradio" aria-checked={option.id === sortId} className={option.id === sortId ? "active" : ""} onClick={() => { setSortId(option.id); setSortOpen(false); }}>{option.label}</button></li>)}</ul>}</div><RippleButton className="create-button" onClick={createNewProject}><span>+</span> Create new</RippleButton></div>
+        <div className="dashboard-tabs" role="tablist">{tabs.map((tab) => <button key={tab} role="tab" aria-selected={activeTab === tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>{tab === "Archive" && <span>{"\u25a3"}</span>}{tab}</button>)}</div>
+        <div className="view-tools"><div className={`dashboard-search ${searchOpen ? "open" : ""}`}><button className="icon-button" aria-label={searchOpen ? "Close search" : "Open search"} aria-expanded={searchOpen} onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}>{"\u2315"}</button><input ref={searchInput} value={searchQuery} tabIndex={searchOpen ? 0 : -1} aria-label="Search projects" placeholder="Search projects" onChange={(event) => setSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") closeSearch(); }} onBlur={() => { if (!searchQuery.trim()) setSearchOpen(false); }} />{searchQuery && <button className="search-clear" aria-label="Clear search" onClick={() => { setSearchQuery(""); searchInput.current?.focus(); }}>{"\u00d7"}</button>}</div><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><div ref={sortMenu} className={`sort-menu ${sortOpen ? "open" : ""}`}><button className="sort-button" aria-haspopup="menu" aria-expanded={sortOpen} onClick={() => setSortOpen((open) => !open)}>{activeSort.label} <span>{"\u25be"}</span></button>{sortOpen && <ul className="sort-options" role="menu">{SORT_OPTIONS.map((option) => <li key={option.id}><button role="menuitemradio" aria-checked={option.id === sortId} className={option.id === sortId ? "active" : ""} onClick={() => { setSortId(option.id); setSortOpen(false); }}>{option.label}</button></li>)}</ul>}</div><RippleButton className="create-button" onClick={createNewProject}><span>+</span> Create new</RippleButton></div>
       </div>
 
       {activeTab === "All" ? <><section className="dashboard-section priority-section"><div className="section-heading"><h2>Pinned &amp; Priority</h2></div>{pinnedProjects.length ? <div className="priority-grid">{pinnedProjects.map(projectCard)}</div> : <div className="priority-empty"><span>{"\u2605"}</span><p>No pinned projects</p></div>}</section><section className="dashboard-section recent-section">
@@ -491,11 +491,11 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   </main>;
 }
 
-function formatProjectDate(value: string) {
+export function formatProjectDate(value: string) {
   return new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(value));
 }
 
-type Collection = { id: number; title: string; project_ids: number[]; created_at: string; updated_at: string };
+export type Collection = { id: number; title: string; project_ids: number[]; created_at: string; updated_at: string };
 
 type ProjectSource = { id: number; name: string; meta: string };
 type ChatMessage = { id: number; role: "user" | "assistant"; text: string };
@@ -700,7 +700,7 @@ function EmptySources({ onAdd }: { onAdd: () => void }) {
 function AgentCard({ index, title, description, symbol }: { index: string; title: string; description: string; symbol: string }) { return <article className="agent-card"><span className="agent-symbol">{symbol}<i /></span><div><span className="agent-index">{index}</span><h3>{title}</h3><p>{description}</p></div><span className="agent-arrow" aria-hidden="true">{"\u2197"}</span></article>; }
 type Ripple = { id: number; x: number; y: number; size: number };
 
-function RippleButton({ children, ...props }: React.ComponentProps<"button">) {
+export function RippleButton({ children, ...props }: React.ComponentProps<"button">) {
   const [ripples, setRipples] = React.useState<Ripple[]>([]);
   const nextRippleId = React.useRef(0);
 
@@ -715,4 +715,5 @@ function RippleButton({ children, ...props }: React.ComponentProps<"button">) {
 function Brand() { return <div className="brand"><span className="logo" aria-hidden="true"><svg viewBox="0 0 36 36"><circle cx="18" cy="8" r="6"/><circle cx="10" cy="23" r="6"/><circle cx="26" cy="23" r="6"/><path d="m15 13-3 5M21 13l3 5M16 23h4"/></svg></span><span>ExpertAgent</span></div>; }
 function FieldIcon({ type }: { type: "user" | "mail" | "code" | "lock" }) { if (type === "user") return <svg className="field-icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M5 20c0-4 3-7 7-7s7 3 7 7"/></svg>; if (type === "mail") return <svg className="field-icon" viewBox="0 0 24 24"><path d="M4 6h16v12H4zM4 7l8 6 8-6" /></svg>; if (type === "code") return <svg className="field-icon" viewBox="0 0 24 24"><path d="M7 4 5 20M14 4l-2 16M3 10h16M2 15h16" /></svg>; return <svg className="field-icon" viewBox="0 0 24 24"><path d="M6 10h12v10H6zM9 10V7a3 3 0 0 1 6 0v3" /></svg>; }
 
-ReactDOM.createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);
+const rootElement = document.getElementById("root");
+if (rootElement) ReactDOM.createRoot(rootElement).render(<React.StrictMode><App /></React.StrictMode>);

@@ -16,7 +16,7 @@ DOCKER ?= docker
 COMPOSE := $(DOCKER) compose
 
 .PHONY: help init setup run up build rebuild stop down clean restart ps logs smtp-check \
-	logs-backend logs-frontend health shell-backend shell-frontend db redis config
+	logs-backend logs-frontend health shell-backend shell-frontend db redis config test test-backend test-frontend
 
 help: ## Show available commands
 	@echo "ELEC5623 Group 5 - development commands"
@@ -37,6 +37,7 @@ help: ## Show available commands
 	@echo "  make logs           Follow logs for all services"
 	@echo "  make logs-backend   Follow backend logs"
 	@echo "  make logs-frontend  Follow frontend logs"
+	@echo "  make test           Run the backend and frontend test suites"
 	@echo "  make health         Check backend health endpoint"
 	@echo "  make smtp-check     Verify Gmail SMTP authentication without sending email"
 	@echo "  make shell-backend  Open a shell in the backend container"
@@ -85,6 +86,14 @@ logs-backend: ## Follow backend logs
 
 logs-frontend: ## Follow frontend logs
 	$(COMPOSE) logs --follow --tail=200 frontend
+
+test: test-backend test-frontend ## Run every test suite
+
+test-backend: ## Run the backend test suite against a throwaway database
+	$(COMPOSE) exec -T backend sh -c "pip install --quiet --disable-pip-version-check -r requirements-dev.txt && python -m pytest"
+
+test-frontend: ## Run the frontend test suite (needs make setup first)
+	cd frontend; $(NPM) test
 
 health: ## Check the backend health endpoint
 	@$(HEALTH_CMD)
