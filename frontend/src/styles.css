@@ -527,3 +527,18 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .dashboard .collect-list small{display:block;margin-top:2px;color:#8b92a0;font-size:.7rem}
 .dashboard .collect-none{margin:0 0 18px;color:#8b92a0;font-size:.82rem}
 
+.dashboard .project-card{position:relative;cursor:pointer}
+.dashboard .project-card .recent-card-top{position:relative;z-index:2;pointer-events:none}
+.dashboard .project-card .project-card-actions{pointer-events:auto}
+.dashboard .project-card-open{position:absolute;inset:0;z-index:1;display:flex;justify-content:flex-end;flex-direction:column;padding:25px}
+.dashboard .project-card-open:focus-visible{outline:3px solid #526fe03d;outline-offset:-4px;border-radius:17px}
+
+.project-page .source-list{padding-top:6px}
+.project-page .output-list{padding-top:4px}
+
+.dashboard .project-card-actions .archive{color:#6b5a34;background:#f7f1e2}
+.dashboard .project-card-actions .archive:hover{color:#fff;border-color:#8a7440;background:#8a7440}
+.dashboard .project-card-actions .restore{color:#27614c;background:#e6f3ec}
+.dashboard .project-card-actions .restore:hover{color:#fff;border-color:#2f7259;background:#2f7259}
+.dashboard .archive-section .project-card{background:linear-gradient(145deg,#f3f4f8,#e9eaf1)}
+.dashboard .archive-section .mini-book{background:linear-gradient(145deg,#6f7488,#9498ab)}

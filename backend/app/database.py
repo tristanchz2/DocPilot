@@ -62,6 +62,7 @@ def initialize_database() -> None:
             """
         )
         connection.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS projects_user_updated_idx ON projects (user_id, updated_at DESC)"
         )
@@ -179,7 +180,7 @@ def delete_unverified_user(user_id: int) -> None:
 def list_projects(user_id: int) -> list[dict]:
     with connect() as connection:
         return connection.execute(
-            """SELECT id, title, is_pinned, created_at, updated_at
+            """SELECT id, title, is_pinned, is_archived, created_at, updated_at
                FROM projects
                WHERE user_id = %s
                ORDER BY is_pinned DESC, updated_at DESC, id DESC""",
@@ -190,7 +191,7 @@ def list_projects(user_id: int) -> list[dict]:
 def find_project_by_id(project_id: int, user_id: int) -> dict | None:
     with connect() as connection:
         return connection.execute(
-            """SELECT id, title, is_pinned, created_at, updated_at
+            """SELECT id, title, is_pinned, is_archived, created_at, updated_at
                FROM projects
                WHERE id = %s AND user_id = %s""",
             (project_id, user_id),
@@ -202,21 +203,22 @@ def create_project(user_id: int, title: str) -> dict:
         return connection.execute(
             """INSERT INTO projects (user_id, title)
                VALUES (%s, %s)
-               RETURNING id, title, is_pinned, created_at, updated_at""",
+               RETURNING id, title, is_pinned, is_archived, created_at, updated_at""",
             (user_id, title),
         ).fetchone()
 
 
-def update_project(project_id: int, user_id: int, title: str | None, is_pinned: bool | None) -> dict | None:
+def update_project(project_id: int, user_id: int, title: str | None, is_pinned: bool | None, is_archived: bool | None) -> dict | None:
     with connect() as connection:
         return connection.execute(
             """UPDATE projects
                SET title = COALESCE(%s, title),
                    is_pinned = COALESCE(%s, is_pinned),
+                   is_archived = COALESCE(%s, is_archived),
                    updated_at = CURRENT_TIMESTAMP
                WHERE id = %s AND user_id = %s
-               RETURNING id, title, is_pinned, created_at, updated_at""",
-            (title, is_pinned, project_id, user_id),
+               RETURNING id, title, is_pinned, is_archived, created_at, updated_at""",
+            (title, is_pinned, is_archived, project_id, user_id),
         ).fetchone()
 
 

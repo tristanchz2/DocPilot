@@ -48,7 +48,7 @@ function App() {
     setUser(user);
   }
 
-  if (projectPreview) return <ProjectPage user={{ id: 0, username: "Preview", email: "preview@example.com" }} project={{ id: 0, title: "Untitled project", is_pinned: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }} onBack={() => window.history.replaceState({}, "", window.location.pathname)} onProjectUpdated={() => undefined} />;
+  if (projectPreview) return <ProjectPage user={{ id: 0, username: "Preview", email: "preview@example.com" }} project={{ id: 0, title: "Untitled project", is_pinned: false, is_archived: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }} onBack={() => window.history.replaceState({}, "", window.location.pathname)} onProjectUpdated={() => undefined} />;
   if (loading) return <main className="loading-screen"><Brand /><span>Loading workspace...</span></main>;
   if (user) return <Workspace user={user} onLogout={logout} />;
   if (!authMode) return <Landing onNavigate={navigateToAuth} />;
@@ -206,7 +206,7 @@ function apiError(payload: unknown, fallback: string): string {
   return fallback;
 }
 
-type Project = { id: number; title: string; is_pinned: boolean; created_at: string; updated_at: string };
+type Project = { id: number; title: string; is_pinned: boolean; is_archived: boolean; created_at: string; updated_at: string };
 
 async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`${API_URL}${path}`, {
@@ -252,7 +252,10 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const openCollection = collections.find((collection) => collection.id === openCollectionId) ?? null;
   const activeSort = SORT_OPTIONS.find((option) => option.id === sortId) ?? SORT_OPTIONS[0];
   const searchTerm = searchQuery.trim().toLowerCase();
-  const visibleProjects = [...(searchTerm ? projects.filter((project) => project.title.toLowerCase().includes(searchTerm)) : projects)].sort(activeSort.compare);
+  const matchedProjects = [...(searchTerm ? projects.filter((project) => project.title.toLowerCase().includes(searchTerm)) : projects)].sort(activeSort.compare);
+  const visibleProjects = matchedProjects.filter((project) => !project.is_archived);
+  const archivedProjects = matchedProjects.filter((project) => project.is_archived);
+  const activeProjectIds = new Set(projects.filter((project) => !project.is_archived).map((project) => project.id));
   const pinnedProjects = visibleProjects.filter((project) => project.is_pinned);
   const recentProjects = visibleProjects.filter((project) => !project.is_pinned);
 
@@ -386,6 +389,19 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     setNewCollectionTitle("");
   }
 
+  async function toggleProjectArchive(project: Project) {
+    setProjectError("");
+    try {
+      const updated = await apiRequest<Project>(`/api/projects/${project.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(project.is_archived ? { is_archived: false } : { is_archived: true, is_pinned: false }),
+      });
+      setProjects((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+    } catch (reason) {
+      setProjectError(reason instanceof Error ? reason.message : "Unable to archive the project.");
+    }
+  }
+
   async function toggleProjectPin(project: Project) {
     setProjectError("");
     try {
@@ -398,7 +414,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
 
   function projectCard(project: Project) {
     return <article className={`recent-card project-card ${project.is_pinned ? "pinned" : ""}`} key={project.id}>
-      <div className="recent-card-top"><span className="mini-book">AI</span><div className="project-card-actions"><button className="collect" onClick={() => setCollectTarget(project)}>Collect</button><button className={project.is_pinned ? "pin active" : "pin"} onClick={() => toggleProjectPin(project)}>{project.is_pinned ? "Unpin" : "Pin"}</button><button className="delete" onClick={() => removeProject(project)}>Delete</button></div></div>
+      <div className="recent-card-top"><span className="mini-book">AI</span><div className="project-card-actions">{project.is_archived ? <button className="restore" onClick={() => toggleProjectArchive(project)}>Restore</button> : <><button className="collect" onClick={() => setCollectTarget(project)}>Collect</button><button className={project.is_pinned ? "pin active" : "pin"} onClick={() => toggleProjectPin(project)}>{project.is_pinned ? "Unpin" : "Pin"}</button><button className="archive" onClick={() => toggleProjectArchive(project)}>Archive</button></>}<button className="delete" onClick={() => removeProject(project)}>Delete</button></div></div>
       <button className="project-card-open" onClick={() => openProject(project.id)}><h3>{project.title}</h3><p>Updated {formatProjectDate(project.updated_at)}</p></button>
     </article>;
   }
@@ -433,10 +449,10 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
           <div className="collection-topline">
             <button className="collection-back" onClick={() => setOpenCollectionId(null)}><span aria-hidden="true">{"\u2190"}</span>All collections</button>
             <h2>{openCollection.title}</h2>
-            <span className="collection-count">{openCollection.project_ids.length} project{openCollection.project_ids.length === 1 ? "" : "s"}</span>
+            <span className="collection-count">{openCollection.project_ids.filter((id) => activeProjectIds.has(id)).length} project{openCollection.project_ids.filter((id) => activeProjectIds.has(id)).length === 1 ? "" : "s"}</span>
             <button className="collection-rename" onClick={() => renameCollection(openCollection)}>Rename</button>
           </div>
-          {openCollection.project_ids.length ? <div className={`recent-grid ${gridView ? "" : "project-list-view"}`}>{visibleProjects.filter((project) => openCollection.project_ids.includes(project.id)).map(projectCard)}</div>
+          {visibleProjects.some((project) => openCollection.project_ids.includes(project.id)) ? <div className={`recent-grid ${gridView ? "" : "project-list-view"}`}>{visibleProjects.filter((project) => openCollection.project_ids.includes(project.id)).map(projectCard)}</div>
             : <div className="collection-empty"><span>{"\u25eb"}</span><strong>This collection is empty</strong><p>Use Collect on any project card to add it here.</p></div>}
         </> : <>
           <div className="section-heading"><h2>Collections</h2></div>
@@ -446,13 +462,18 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
               <button className="collection-open" onClick={() => setOpenCollectionId(collection.id)}>
                 <span className="collection-mark">{"\u25eb"}</span>
                 <h3>{collection.title}</h3>
-                <p>{collection.project_ids.length} project{collection.project_ids.length === 1 ? "" : "s"}</p>
+                <p>{collection.project_ids.filter((id) => activeProjectIds.has(id)).length} project{collection.project_ids.filter((id) => activeProjectIds.has(id)).length === 1 ? "" : "s"}</p>
               </button>
               <button className="collection-delete" onClick={() => removeCollection(collection)} aria-label={`Delete ${collection.title}`}>{"\u00d7"}</button>
             </article>)}
           </div>}
         </>}
-      </section> : <section className="empty-library"><span>{"\u25a3"}</span><h2>No archive yet</h2><p>Archived workspaces will appear here.</p></section>}
+      </section> : <section className="dashboard-section archive-section">
+        <div className="section-heading"><h2>Archive</h2></div>
+        {projectsLoading ? <div className="projects-loading">Loading projects...</div>
+          : archivedProjects.length ? <div className={`recent-grid ${gridView ? "" : "project-list-view"}`}>{archivedProjects.map(projectCard)}</div>
+          : <section className="empty-library"><span>{"\u25a3"}</span><h2>No archived projects</h2><p>Use Archive on any project card to move it out of your workspace without deleting it.</p></section>}
+      </section>}
     </div>
 
     {collectTarget && <div className="dialog-backdrop" role="presentation" onMouseDown={() => setCollectTarget(null)}><section className="collect-dialog" role="dialog" aria-modal="true" aria-labelledby="collect-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
@@ -462,7 +483,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
         const inside = collection.project_ids.includes(collectTarget.id);
         return <li key={collection.id}><button className={inside ? "active" : ""} aria-pressed={inside} onClick={() => toggleProjectInCollection(collection, collectTarget)}>
           <span className="collect-mark">{inside ? "\u2713" : "+"}</span>
-          <div><strong>{collection.title}</strong><small>{collection.project_ids.length} project{collection.project_ids.length === 1 ? "" : "s"}</small></div>
+          <div><strong>{collection.title}</strong><small>{collection.project_ids.filter((id) => activeProjectIds.has(id)).length} project{collection.project_ids.filter((id) => activeProjectIds.has(id)).length === 1 ? "" : "s"}</small></div>
         </button></li>;
       })}</ul> : <p className="collect-none">No collections yet. Name your first one below.</p>}
       <div className="url-row"><input value={newCollectionTitle} onChange={(event) => setNewCollectionTitle(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") submitNewCollection(); }} placeholder="New collection name" aria-label="New collection name" /><button onClick={submitNewCollection}>Create</button></div>
@@ -534,6 +555,11 @@ function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; 
     const incoming = Array.from(files).map((file, index) => ({ id: Date.now() + index, name: file.name, meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Local file` }));
     setSources((current) => [...current, ...incoming]);
     setShowAddSource(false);
+  }
+
+  function removeSource(source: ProjectSource) {
+    if (!window.confirm(`Remove “${source.name}” from this project? The file stays on your computer.`)) return;
+    setSources((current) => current.filter((item) => item.id !== source.id));
   }
 
   function addWebsite() {
@@ -618,7 +644,7 @@ function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; 
           <label className="source-search"><span>⌕</span><input value={sourceQuery} onChange={(event) => setSourceQuery(event.target.value)} placeholder="Search your sources" /></label>
         </div>
         <div className="source-list">
-          {filteredSources.length ? filteredSources.map((source) => <article className="source-item" key={source.id}><span className="file-mark">▤</span><div><strong>{source.name}</strong><small>{source.meta}</small></div><button onClick={() => setSources((current) => current.filter((item) => item.id !== source.id))} aria-label={`Remove ${source.name}`}>×</button></article>) : <EmptySources onAdd={() => setShowAddSource(true)} />}
+          {filteredSources.length ? filteredSources.map((source) => <article className="source-item" key={source.id}><span className="file-mark">▤</span><div><strong>{source.name}</strong><small>{source.meta}</small></div><button onClick={() => removeSource(source)} aria-label={`Remove ${source.name}`}>×</button></article>) : <EmptySources onAdd={() => setShowAddSource(true)} />}
         </div>
       </section>
 

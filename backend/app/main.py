@@ -43,6 +43,7 @@ class ProjectCreateRequest(BaseModel):
 class ProjectUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     is_pinned: bool | None = None
+    is_archived: bool | None = None
 
     @field_validator("title")
     @classmethod
@@ -58,6 +59,7 @@ class ProjectResponse(BaseModel):
     id: int
     title: str
     is_pinned: bool
+    is_archived: bool
     created_at: datetime
     updated_at: datetime
 
@@ -284,9 +286,9 @@ def get_project(project_id: int, user: dict = Depends(current_user)) -> dict:
 
 @app.patch("/api/projects/{project_id}", response_model=ProjectResponse)
 def patch_project(project_id: int, payload: ProjectUpdateRequest, user: dict = Depends(current_user)) -> dict:
-    if payload.title is None and payload.is_pinned is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide a title or pinned state to update")
-    project = update_project(project_id, user["id"], payload.title, payload.is_pinned)
+    if payload.title is None and payload.is_pinned is None and payload.is_archived is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide a title, pinned state or archived state to update")
+    project = update_project(project_id, user["id"], payload.title, payload.is_pinned, payload.is_archived)
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     return project
