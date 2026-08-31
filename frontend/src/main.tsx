@@ -222,6 +222,14 @@ async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+const SORT_OPTIONS: { id: string; label: string; compare: (a: Project, b: Project) => number }[] = [
+  { id: "recent", label: "Most recent", compare: (a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) },
+  { id: "oldest", label: "Least recent", compare: (a, b) => Date.parse(a.updated_at) - Date.parse(b.updated_at) },
+  { id: "created", label: "Date created", compare: (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) },
+  { id: "az", label: "Title A\u2013Z", compare: (a, b) => a.title.localeCompare(b.title) },
+  { id: "za", label: "Title Z\u2013A", compare: (a, b) => b.title.localeCompare(a.title) },
+];
+
 function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [activeTab, setActiveTab] = React.useState("All");
   const [gridView, setGridView] = React.useState(true);
@@ -232,13 +240,33 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
   const searchInput = React.useRef<HTMLInputElement>(null);
+  const [sortId, setSortId] = React.useState("recent");
+  const [sortOpen, setSortOpen] = React.useState(false);
+  const sortMenu = React.useRef<HTMLDivElement>(null);
   const tabs = ["All", "Collections", "Archive"];
+  const activeSort = SORT_OPTIONS.find((option) => option.id === sortId) ?? SORT_OPTIONS[0];
   const searchTerm = searchQuery.trim().toLowerCase();
-  const visibleProjects = searchTerm ? projects.filter((project) => project.title.toLowerCase().includes(searchTerm)) : projects;
+  const visibleProjects = [...(searchTerm ? projects.filter((project) => project.title.toLowerCase().includes(searchTerm)) : projects)].sort(activeSort.compare);
   const pinnedProjects = visibleProjects.filter((project) => project.is_pinned);
   const recentProjects = visibleProjects.filter((project) => !project.is_pinned);
 
   React.useEffect(() => { if (searchOpen) searchInput.current?.focus(); }, [searchOpen]);
+
+  React.useEffect(() => {
+    if (!sortOpen) return;
+    function closeOnOutside(event: MouseEvent) {
+      if (!sortMenu.current?.contains(event.target as Node)) setSortOpen(false);
+    }
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setSortOpen(false);
+    }
+    document.addEventListener("mousedown", closeOnOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [sortOpen]);
 
   function closeSearch() {
     setSearchQuery("");
@@ -316,7 +344,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     <div className="dashboard-shell">
       <div className="dashboard-toolbar">
         <div className="dashboard-tabs">{tabs.map((tab) => <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>{tab === "Archive" && <span>{"\u25a3"}</span>}{tab}</button>)}</div>
-        <div className="view-tools"><div className={`dashboard-search ${searchOpen ? "open" : ""}`}><button className="icon-button" aria-label={searchOpen ? "Close search" : "Search projects"} aria-expanded={searchOpen} onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}>{"\u2315"}</button><input ref={searchInput} value={searchQuery} tabIndex={searchOpen ? 0 : -1} aria-label="Search projects" placeholder="Search projects" onChange={(event) => setSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") closeSearch(); }} onBlur={() => { if (!searchQuery.trim()) setSearchOpen(false); }} />{searchQuery && <button className="search-clear" aria-label="Clear search" onClick={() => { setSearchQuery(""); searchInput.current?.focus(); }}>{"\u00d7"}</button>}</div><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><button className="sort-button">Most recent <span>{"\u25be"}</span></button><RippleButton className="create-button" onClick={createNewProject}><span>+</span> Create new</RippleButton></div>
+        <div className="view-tools"><div className={`dashboard-search ${searchOpen ? "open" : ""}`}><button className="icon-button" aria-label={searchOpen ? "Close search" : "Search projects"} aria-expanded={searchOpen} onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}>{"\u2315"}</button><input ref={searchInput} value={searchQuery} tabIndex={searchOpen ? 0 : -1} aria-label="Search projects" placeholder="Search projects" onChange={(event) => setSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") closeSearch(); }} onBlur={() => { if (!searchQuery.trim()) setSearchOpen(false); }} />{searchQuery && <button className="search-clear" aria-label="Clear search" onClick={() => { setSearchQuery(""); searchInput.current?.focus(); }}>{"\u00d7"}</button>}</div><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><div ref={sortMenu} className={`sort-menu ${sortOpen ? "open" : ""}`}><button className="sort-button" aria-haspopup="menu" aria-expanded={sortOpen} onClick={() => setSortOpen((open) => !open)}>{activeSort.label} <span>{"\u25be"}</span></button>{sortOpen && <ul className="sort-options" role="menu">{SORT_OPTIONS.map((option) => <li key={option.id}><button role="menuitemradio" aria-checked={option.id === sortId} className={option.id === sortId ? "active" : ""} onClick={() => { setSortId(option.id); setSortOpen(false); }}>{option.label}</button></li>)}</ul>}</div><RippleButton className="create-button" onClick={createNewProject}><span>+</span> Create new</RippleButton></div>
       </div>
 
       {activeTab === "All" ? <><section className="dashboard-section priority-section"><div className="section-heading"><h2>Pinned &amp; Priority</h2></div>{pinnedProjects.length ? <div className="priority-grid">{pinnedProjects.map(projectCard)}</div> : <div className="priority-empty"><span>{"\u2605"}</span><p>No pinned projects</p></div>}</section><section className="dashboard-section recent-section">

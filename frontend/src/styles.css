@@ -464,3 +464,17 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .dashboard .search-empty{display:flex;align-items:center;justify-content:center;flex-direction:column;min-height:180px;margin-top:20px;border:1px dashed #dfe4ed;border-radius:16px;color:#818ba1;background:#fbfcfe;animation:lp-rise-sm .42s cubic-bezier(.22,.8,.3,1) backwards}
 .dashboard .search-empty>span{width:52px;height:52px;display:grid;place-items:center;margin-bottom:14px;border-radius:50%;color:#4268dc;background:#eef2ff;font-size:1.5rem}
 .dashboard .search-empty p{margin:0;font-size:.88rem}
+
+@keyframes lp-menu-in{from{opacity:0;transform:translateY(-7px) scale(.97)}to{opacity:1;transform:none}}
+
+.dashboard .sort-menu{position:relative}
+.dashboard .sort-options{position:absolute;right:0;top:calc(100% + 8px);z-index:20;min-width:196px;margin:0;padding:6px;list-style:none;border:1px solid #e0e5ed;border-radius:14px;background:#fff;box-shadow:0 18px 44px #1d2b4a1f;animation:lp-menu-in .2s cubic-bezier(.22,.8,.3,1)}
+.dashboard .sort-options li{display:block}
+.dashboard .sort-options button{width:100%;height:38px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 12px;border:0;border-radius:10px;color:#39425a;background:transparent;font-size:.86rem;text-align:left;cursor:pointer;transition:background .18s ease,color .18s ease,transform .16s cubic-bezier(.22,.8,.3,1)}
+.dashboard .sort-options button:hover{color:#17213a;background:#f2f5fd}
+.dashboard .sort-options button:active{transform:scale(.98)}
+.dashboard .sort-options button.active{color:#2b5ce6;background:#eef2ff;font-weight:700}
+.dashboard .sort-options button.active:after{content:"\2713";font-size:.9rem}
+.dashboard .sort-menu.open .sort-button{border-color:#bcccf6;background:#f5f8ff}
+.dashboard .sort-menu.open .sort-button span{transform:rotate(180deg)}
+@media(max-width:650px){.dashboard .view-tools .sort-menu{display:none}}
