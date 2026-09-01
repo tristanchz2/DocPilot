@@ -248,6 +248,9 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   const [openCollectionId, setOpenCollectionId] = React.useState<number | null>(null);
   const [collectTarget, setCollectTarget] = React.useState<Project | null>(null);
   const [newCollectionTitle, setNewCollectionTitle] = React.useState("");
+  const [selectMode, setSelectMode] = React.useState(false);
+  const [selectedIds, setSelectedIds] = React.useState<number[]>([]);
+  const { confirm, promptFor, dialog: askDialog } = useAskDialog();
   const tabs = ["All", "Collections", "Archive"];
   const openCollection = collections.find((collection) => collection.id === openCollectionId) ?? null;
   const activeSort = SORT_OPTIONS.find((option) => option.id === sortId) ?? SORT_OPTIONS[0];
@@ -258,6 +261,12 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   const activeProjectIds = new Set(projects.filter((project) => !project.is_archived).map((project) => project.id));
   const pinnedProjects = visibleProjects.filter((project) => project.is_pinned);
   const recentProjects = visibleProjects.filter((project) => !project.is_pinned);
+  const selectableProjects = activeTab === "Archive"
+    ? archivedProjects
+    : activeTab === "Collections"
+      ? (openCollection ? visibleProjects.filter((project) => openCollection.project_ids.includes(project.id)) : [])
+      : visibleProjects;
+  const allSelected = selectableProjects.length > 0 && selectableProjects.every((project) => selectedIds.includes(project.id));
 
   React.useEffect(() => { if (searchOpen) searchInput.current?.focus(); }, [searchOpen]);
 
@@ -321,7 +330,8 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   }
 
   async function removeProject(project: Project) {
-    if (!window.confirm(`Delete “${project.title}”? This cannot be undone.`)) return;
+    const confirmed = await confirm({ kicker: "DELETE PROJECT", title: `Delete “${project.title}”?`, message: "This cannot be undone.", confirmLabel: "Delete", danger: true });
+    if (!confirmed) return;
     setProjectError("");
     try {
       await apiRequest<void>(`/api/projects/${project.id}`, { method: "DELETE" });
@@ -359,7 +369,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   }
 
   async function renameCollection(collection: Collection) {
-    const title = window.prompt("Rename collection", collection.title);
+    const title = await promptFor({ kicker: "RENAME", title: "Rename collection", confirmLabel: "Save", input: { label: "Collection name", defaultValue: collection.title } });
     if (title === null || !title.trim()) return;
     setProjectError("");
     try {
@@ -371,7 +381,8 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   }
 
   async function removeCollection(collection: Collection) {
-    if (!window.confirm(`Delete the collection “${collection.title}”? The projects inside stay in your workspace.`)) return;
+    const confirmed = await confirm({ kicker: "DELETE COLLECTION", title: `Delete “${collection.title}”?`, message: "The projects inside stay in your workspace.", confirmLabel: "Delete", danger: true });
+    if (!confirmed) return;
     setProjectError("");
     try {
       await apiRequest<void>(`/api/collections/${collection.id}`, { method: "DELETE" });
@@ -387,6 +398,53 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     if (!title) return;
     addCollection(title, collectTarget);
     setNewCollectionTitle("");
+  }
+
+  function exitSelectMode() {
+    setSelectMode(false);
+    setSelectedIds([]);
+  }
+
+  function toggleSelected(projectId: number) {
+    setSelectedIds((current) => (current.includes(projectId) ? current.filter((id) => id !== projectId) : [...current, projectId]));
+  }
+
+  function toggleSelectAll() {
+    setSelectedIds(allSelected ? [] : selectableProjects.map((project) => project.id));
+  }
+
+  async function archiveSelected(archived: boolean) {
+    setProjectError("");
+    const body = JSON.stringify(archived ? { is_archived: true, is_pinned: false } : { is_archived: false });
+    const results = await Promise.allSettled(
+      selectedIds.map((id) => apiRequest<Project>(`/api/projects/${id}`, { method: "PATCH", body })),
+    );
+    const updated = results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+    setProjects((current) => current.map((item) => updated.find((project) => project.id === item.id) ?? item));
+    reportBulkFailures(results.length - updated.length, archived ? "archived" : "restored");
+    exitSelectMode();
+  }
+
+  async function deleteSelected() {
+    const count = selectedIds.length;
+    const confirmed = await confirm({ kicker: "DELETE PROJECTS", title: `Delete ${count} project${count === 1 ? "" : "s"}?`, message: "This cannot be undone.", confirmLabel: "Delete", danger: true });
+    if (!confirmed) return;
+    setProjectError("");
+    const results = await Promise.allSettled(
+      selectedIds.map(async (id) => {
+        await apiRequest<void>(`/api/projects/${id}`, { method: "DELETE" });
+        return id;
+      }),
+    );
+    const deleted = results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+    setProjects((current) => current.filter((project) => !deleted.includes(project.id)));
+    setCollections((current) => current.map((collection) => ({ ...collection, project_ids: collection.project_ids.filter((id) => !deleted.includes(id)) })));
+    reportBulkFailures(results.length - deleted.length, "deleted");
+    exitSelectMode();
+  }
+
+  function reportBulkFailures(failed: number, action: string) {
+    if (failed) setProjectError(`${failed} project${failed === 1 ? "" : "s"} could not be ${action}.`);
   }
 
   async function toggleProjectArchive(project: Project) {
@@ -413,9 +471,12 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   }
 
   function projectCard(project: Project) {
-    return <article className={`recent-card project-card ${project.is_pinned ? "pinned" : ""}`} key={project.id}>
-      <div className="recent-card-top"><span className="mini-book">AI</span><div className="project-card-actions">{project.is_archived ? <button className="restore" onClick={() => toggleProjectArchive(project)}>Restore</button> : <><button className="collect" onClick={() => setCollectTarget(project)}>Collect</button><button className={project.is_pinned ? "pin active" : "pin"} onClick={() => toggleProjectPin(project)}>{project.is_pinned ? "Unpin" : "Pin"}</button><button className="archive" onClick={() => toggleProjectArchive(project)}>Archive</button></>}<button className="delete" onClick={() => removeProject(project)}>Delete</button></div></div>
-      <button className="project-card-open" onClick={() => openProject(project.id)}><h3>{project.title}</h3><p>Updated {formatProjectDate(project.updated_at)}</p></button>
+    const selected = selectedIds.includes(project.id);
+    return <article className={`recent-card project-card ${project.is_pinned ? "pinned" : ""} ${selectMode ? "selectable" : ""} ${selected ? "selected" : ""}`} key={project.id}>
+      <div className="recent-card-top"><span className="mini-book">AI</span>{selectMode ? <span className={`select-mark ${selected ? "on" : ""}`} aria-hidden="true">{selected ? "\u2713" : ""}</span> : <div className="project-card-actions">{project.is_archived ? <button className="restore" onClick={() => toggleProjectArchive(project)}>Restore</button> : <><button className="collect" onClick={() => setCollectTarget(project)}>Collect</button><button className={project.is_pinned ? "pin active" : "pin"} onClick={() => toggleProjectPin(project)}>{project.is_pinned ? "Unpin" : "Pin"}</button><button className="archive" onClick={() => toggleProjectArchive(project)}>Archive</button></>}<button className="delete" onClick={() => removeProject(project)}>Delete</button></div>}</div>
+      {selectMode
+        ? <button className="project-card-open" role="checkbox" aria-checked={selected} onClick={() => toggleSelected(project.id)}><h3>{project.title}</h3><p>Updated {formatProjectDate(project.updated_at)}</p></button>
+        : <button className="project-card-open" onClick={() => openProject(project.id)}><h3>{project.title}</h3><p>Updated {formatProjectDate(project.updated_at)}</p></button>}
     </article>;
   }
 
@@ -432,8 +493,8 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     </nav>
     <div className="dashboard-shell">
       <div className="dashboard-toolbar">
-        <div className="dashboard-tabs" role="tablist">{tabs.map((tab) => <button key={tab} role="tab" aria-selected={activeTab === tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>{tab === "Archive" && <span>{"\u25a3"}</span>}{tab}</button>)}</div>
-        <div className="view-tools"><div className={`dashboard-search ${searchOpen ? "open" : ""}`}><button className="icon-button" aria-label={searchOpen ? "Close search" : "Open search"} aria-expanded={searchOpen} onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}>{"\u2315"}</button><input ref={searchInput} value={searchQuery} tabIndex={searchOpen ? 0 : -1} aria-label="Search projects" placeholder="Search projects" onChange={(event) => setSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") closeSearch(); }} onBlur={() => { if (!searchQuery.trim()) setSearchOpen(false); }} />{searchQuery && <button className="search-clear" aria-label="Clear search" onClick={() => { setSearchQuery(""); searchInput.current?.focus(); }}>{"\u00d7"}</button>}</div><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><div ref={sortMenu} className={`sort-menu ${sortOpen ? "open" : ""}`}><button className="sort-button" aria-haspopup="menu" aria-expanded={sortOpen} onClick={() => setSortOpen((open) => !open)}>{activeSort.label} <span>{"\u25be"}</span></button>{sortOpen && <ul className="sort-options" role="menu">{SORT_OPTIONS.map((option) => <li key={option.id}><button role="menuitemradio" aria-checked={option.id === sortId} className={option.id === sortId ? "active" : ""} onClick={() => { setSortId(option.id); setSortOpen(false); }}>{option.label}</button></li>)}</ul>}</div><RippleButton className="create-button" onClick={createNewProject}><span>+</span> Create new</RippleButton></div>
+        <div className="dashboard-tabs" role="tablist">{tabs.map((tab) => <button key={tab} role="tab" aria-selected={activeTab === tab} className={activeTab === tab ? "active" : ""} onClick={() => { setActiveTab(tab); setSelectedIds([]); }}>{tab === "Archive" && <span>{"\u25a3"}</span>}{tab}</button>)}</div>
+        <div className="view-tools"><div className={`dashboard-search ${searchOpen ? "open" : ""}`}><button className="icon-button" aria-label={searchOpen ? "Close search" : "Open search"} aria-expanded={searchOpen} onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}>{"\u2315"}</button><input ref={searchInput} value={searchQuery} tabIndex={searchOpen ? 0 : -1} aria-label="Search projects" placeholder="Search projects" onChange={(event) => setSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") closeSearch(); }} onBlur={() => { if (!searchQuery.trim()) setSearchOpen(false); }} />{searchQuery && <button className="search-clear" aria-label="Clear search" onClick={() => { setSearchQuery(""); searchInput.current?.focus(); }}>{"\u00d7"}</button>}</div><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><button className={selectMode ? "select-toggle active" : "select-toggle"} aria-pressed={selectMode} onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}>{selectMode ? "Cancel" : "Select"}</button><div ref={sortMenu} className={`sort-menu ${sortOpen ? "open" : ""}`}><button className="sort-button" aria-haspopup="menu" aria-expanded={sortOpen} onClick={() => setSortOpen((open) => !open)}>{activeSort.label} <span>{"\u25be"}</span></button>{sortOpen && <ul className="sort-options" role="menu">{SORT_OPTIONS.map((option) => <li key={option.id}><button role="menuitemradio" aria-checked={option.id === sortId} className={option.id === sortId ? "active" : ""} onClick={() => { setSortId(option.id); setSortOpen(false); }}>{option.label}</button></li>)}</ul>}</div><RippleButton className="create-button" onClick={createNewProject}><span>+</span> Create new</RippleButton></div>
       </div>
 
       {activeTab === "All" ? <><section className="dashboard-section priority-section"><div className="section-heading"><h2>Pinned &amp; Priority</h2></div>{pinnedProjects.length ? <div className="priority-grid">{pinnedProjects.map(projectCard)}</div> : <div className="priority-empty"><span>{"\u2605"}</span><p>No pinned projects</p></div>}</section><section className="dashboard-section recent-section">
@@ -476,6 +537,19 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
       </section>}
     </div>
 
+    {selectMode && <div className="bulk-bar" role="region" aria-label="Bulk actions">
+      <span className="bulk-count">{selectedIds.length} selected</span>
+      <button className="bulk-all" onClick={toggleSelectAll}>{allSelected ? "Clear selection" : "Select all"}</button>
+      <span className="bulk-spacer" />
+      {activeTab === "Archive"
+        ? <button className="restore" disabled={!selectedIds.length} onClick={() => archiveSelected(false)}>Restore</button>
+        : <button className="archive" disabled={!selectedIds.length} onClick={() => archiveSelected(true)}>Archive</button>}
+      <button className="delete" disabled={!selectedIds.length} onClick={deleteSelected}>Delete</button>
+      <button className="bulk-done" onClick={exitSelectMode}>Done</button>
+    </div>}
+
+    {askDialog}
+
     {collectTarget && <div className="dialog-backdrop" role="presentation" onMouseDown={() => setCollectTarget(null)}><section className="collect-dialog" role="dialog" aria-modal="true" aria-labelledby="collect-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
       <button className="dialog-close" onClick={() => setCollectTarget(null)} aria-label="Close">{"\u00d7"}</button>
       <p className="dialog-kicker">ORGANISE</p><h2 id="collect-dialog-title">Add to a collection</h2><p>Choose which collections “{collectTarget.title}” belongs to.</p>
@@ -508,6 +582,7 @@ function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; 
   const [messages, setMessages] = React.useState<ChatMessage[]>([]);
   const [savedOutputs, setSavedOutputs] = React.useState<ChatMessage[]>([]);
   const [showAddSource, setShowAddSource] = React.useState(false);
+  const { confirm, dialog: askDialog } = useAskDialog();
   const [sourceUrl, setSourceUrl] = React.useState("");
   const [panelWidths, setPanelWidths] = React.useState({ left: 320, right: 360 });
   const fileInput = React.useRef<HTMLInputElement>(null);
@@ -557,8 +632,9 @@ function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; 
     setShowAddSource(false);
   }
 
-  function removeSource(source: ProjectSource) {
-    if (!window.confirm(`Remove “${source.name}” from this project? The file stays on your computer.`)) return;
+  async function removeSource(source: ProjectSource) {
+    const confirmed = await confirm({ kicker: "REMOVE SOURCE", title: `Remove “${source.name}”?`, message: "The file stays on your computer.", confirmLabel: "Remove", danger: true });
+    if (!confirmed) return;
     setSources((current) => current.filter((item) => item.id !== source.id));
   }
 
@@ -678,6 +754,8 @@ function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; 
       </section>
     </div>
 
+    {askDialog}
+
     {showAddSource && <div className="dialog-backdrop" role="presentation" onMouseDown={() => setShowAddSource(false)}><section className="source-dialog" role="dialog" aria-modal="true" aria-labelledby="source-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
       <button className="dialog-close" onClick={() => setShowAddSource(false)} aria-label="Close">×</button>
       <p className="dialog-kicker">GROUND YOUR ANSWERS</p><h2 id="source-dialog-title">Add a source</h2><p>Upload project material or add a website for your experts to review.</p>
@@ -699,6 +777,80 @@ function EmptySources({ onAdd }: { onAdd: () => void }) {
 
 function AgentCard({ index, title, description, symbol }: { index: string; title: string; description: string; symbol: string }) { return <article className="agent-card"><span className="agent-symbol">{symbol}<i /></span><div><span className="agent-index">{index}</span><h3>{title}</h3><p>{description}</p></div><span className="agent-arrow" aria-hidden="true">{"\u2197"}</span></article>; }
 type Ripple = { id: number; x: number; y: number; size: number };
+
+type AskOptions = {
+  kicker?: string;
+  title: string;
+  message?: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  input?: { label: string; defaultValue: string };
+};
+
+type AskRequest = Required<Omit<AskOptions, "input">> & {
+  input: { label: string; defaultValue: string } | null;
+  resolve: (value: string | null) => void;
+};
+
+export function useAskDialog() {
+  const [request, setRequest] = React.useState<AskRequest | null>(null);
+  const [inputValue, setInputValue] = React.useState("");
+  const acceptButton = React.useRef<HTMLButtonElement>(null);
+  const inputField = React.useRef<HTMLInputElement>(null);
+
+  function ask(options: AskOptions) {
+    setInputValue(options.input?.defaultValue ?? "");
+    return new Promise<string | null>((resolve) => setRequest({
+      kicker: options.kicker ?? "CONFIRM",
+      title: options.title,
+      message: options.message ?? "",
+      confirmLabel: options.confirmLabel ?? "Confirm",
+      danger: options.danger ?? false,
+      input: options.input ?? null,
+      resolve,
+    }));
+  }
+
+  function settle(value: string | null) {
+    request?.resolve(value);
+    setRequest(null);
+  }
+
+  React.useEffect(() => {
+    if (!request) return;
+    (request.input ? inputField.current : acceptButton.current)?.focus();
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        request?.resolve(null);
+        setRequest(null);
+      }
+    }
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [request]);
+
+  const dialog = request ? <div className="dialog-backdrop" role="presentation" onMouseDown={() => settle(null)}>
+    <section className="ask-dialog" role="alertdialog" aria-modal="true" aria-labelledby="ask-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
+      <p className="dialog-kicker">{request.kicker}</p>
+      <h2 id="ask-dialog-title">{request.title}</h2>
+      {request.message && <p className="ask-message">{request.message}</p>}
+      <form onSubmit={(event) => { event.preventDefault(); settle(request.input ? inputValue : ""); }}>
+        {request.input && <><label className="ask-label" htmlFor="ask-dialog-input">{request.input.label}</label>
+          <input id="ask-dialog-input" ref={inputField} value={inputValue} onChange={(event) => setInputValue(event.target.value)} maxLength={200} /></>}
+        <div className="ask-actions">
+          <button type="button" className="ask-cancel" onClick={() => settle(null)}>Cancel</button>
+          <button type="submit" ref={acceptButton} className={request.danger ? "ask-accept danger" : "ask-accept"}>{request.confirmLabel}</button>
+        </div>
+      </form>
+    </section>
+  </div> : null;
+
+  return {
+    confirm: (options: AskOptions) => ask(options).then((value) => value !== null),
+    promptFor: (options: AskOptions & { input: { label: string; defaultValue: string } }) => ask(options),
+    dialog,
+  };
+}
 
 export function RippleButton({ children, ...props }: React.ComponentProps<"button">) {
   const [ripples, setRipples] = React.useState<Ripple[]>([]);
