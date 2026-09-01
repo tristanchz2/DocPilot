@@ -2,7 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "./styles.css";
 
-export type User = { id: number; username: string; email: string };
+export type User = { id: number; username: string; email: string; phone: string | null; birthday: string | null };
 type AuthMode = "login" | "register" | "verify" | "forgot" | "reset";
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 
@@ -48,9 +48,10 @@ export function App() {
     setUser(user);
   }
 
-  if (projectPreview) return <ProjectPage user={{ id: 0, username: "Preview", email: "preview@example.com" }} project={{ id: 0, title: "Untitled project", is_pinned: false, is_archived: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }} onBack={() => window.history.replaceState({}, "", window.location.pathname)} onProjectUpdated={() => undefined} />;
+  if (projectPreview) return <ProjectPage user={{ id: 0, username: "Preview", email: "preview@example.com", phone: null, birthday: null }} project={{ id: 0, title: "Untitled project", is_pinned: false, is_archived: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }} onBack={() => window.history.replaceState({}, "", window.location.pathname)} onProjectUpdated={() => undefined} />;
   if (loading) return <main className="loading-screen"><Brand /><span>Loading workspace...</span></main>;
-  if (user) return <Workspace user={user} onLogout={logout} />;
+  if (user && !user.username.trim()) return <Onboarding onDone={setUser} />;
+  if (user) return <Workspace user={user} onLogout={logout} onUserUpdated={setUser} />;
   if (!authMode) return <Landing onNavigate={navigateToAuth} />;
   return <Login initialMode={authMode} onModeChange={navigateToAuth} onLogin={handleLogin} />;
 }
@@ -113,7 +114,7 @@ export function Login({ initialMode, onModeChange, onLogin }: { initialMode: Aut
       const body = mode === "login"
         ? { email: values.get("email"), password: values.get("password"), remember: values.get("remember") === "on" }
         : mode === "register"
-          ? { username: values.get("username"), email: values.get("email"), password: values.get("password") }
+          ? { email: values.get("email"), password: values.get("password") }
           : mode === "verify"
             ? { email: values.get("email"), code: values.get("code") }
             : mode === "reset"
@@ -180,8 +181,7 @@ export function Login({ initialMode, onModeChange, onLogin }: { initialMode: Aut
         <div className="form-wrap">
           {mode === "register" ? <header className="register-header"><h2>Create your account</h2></header> : <header><p className="welcome">{mode === "login" ? "WELCOME BACK" : mode === "verify" ? "VERIFY YOUR EMAIL" : "ACCOUNT RECOVERY"}</p><h2>{mode === "login" ? "Sign in to your workspace" : mode === "verify" ? "Enter your 6-digit code" : mode === "reset" ? "Set a new password" : "Forgot your password?"}</h2><p className="form-intro">{mode === "login" ? "Use your email and password to continue." : mode === "verify" ? "We sent a verification code to your email. It expires in 15 minutes." : mode === "reset" ? "Enter the 6-digit reset code and choose a strong new password." : "Enter your registered email and we will send a 6-digit reset code."}</p></header>}
           <form onSubmit={handleSubmit}>
-            {mode === "register" && <><label htmlFor="username">Username</label><div className="input-wrap"><FieldIcon type="user" /><input id="username" name="username" autoComplete="username" placeholder="Choose a display username" required /></div></>}
-            <label className={mode === "register" ? "field-label" : ""} htmlFor="email">Email address</label><div className="input-wrap"><FieldIcon type="mail" /><input id="email" name="email" type="email" autoComplete="email" placeholder="name@example.com" defaultValue={mode === "verify" ? verificationEmail : mode === "reset" ? recoveryEmail : ""} readOnly={mode === "verify" || mode === "reset"} required /></div>
+            <label htmlFor="email">Email address</label><div className="input-wrap"><FieldIcon type="mail" /><input id="email" name="email" type="email" autoComplete="email" placeholder="name@example.com" defaultValue={mode === "verify" ? verificationEmail : mode === "reset" ? recoveryEmail : ""} readOnly={mode === "verify" || mode === "reset"} required /></div>
             {(mode === "verify" || mode === "reset") && <><label className="field-label" htmlFor="code">6-digit code</label><div className="input-wrap"><FieldIcon type="code" /><input id="code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} placeholder="000000" required /></div></>}
             {(mode === "login" || mode === "register" || mode === "reset") && <><div className="password-heading"><label htmlFor="password">{mode === "reset" ? "New password" : "Password"}</label></div><div className="input-wrap"><FieldIcon type="lock" /><input id="password" name="password" type={showPassword ? "text" : "password"} autoComplete={mode === "login" ? "current-password" : "new-password"} placeholder="8+ characters, upper/lowercase and number" minLength={8} pattern={mode !== "login" ? "(?=.*[a-z])(?=.*[A-Z])(?=.*\\d).{8,}" : undefined} title="Use at least 8 characters with uppercase, lowercase, and a number" required /><button className="visibility-button" type="button" onClick={() => setShowPassword((value) => !value)}>{showPassword ? "Hide" : "Show"}</button></div>{mode === "login" && <div className="forgot-row"><button className="text-button" type="button" onClick={() => changeMode("forgot")}>Forgot password?</button></div>}</>}
             {mode === "reset" && <><label className="field-label" htmlFor="confirm">Confirm new password</label><div className="input-wrap"><FieldIcon type="lock" /><input id="confirm" name="confirm" type="password" autoComplete="new-password" minLength={8} placeholder="Enter the new password again" required /></div></>}
@@ -230,7 +230,7 @@ export const SORT_OPTIONS: { id: string; label: string; compare: (a: Project, b:
   { id: "za", label: "Title Z\u2013A", compare: (a, b) => b.title.localeCompare(a.title) },
 ];
 
-export function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
+export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLogout: () => void; onUserUpdated?: (user: User) => void }) {
   const [activeTab, setActiveTab] = React.useState("All");
   const [gridView, setGridView] = React.useState(true);
   const [projects, setProjects] = React.useState<Project[]>([]);
@@ -251,6 +251,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   const [selectMode, setSelectMode] = React.useState(false);
   const [selectedIds, setSelectedIds] = React.useState<number[]>([]);
   const { confirm, promptFor, dialog: askDialog } = useAskDialog();
+  const [showProfile, setShowProfile] = React.useState(false);
   const tabs = ["All", "Collections", "Archive"];
   const openCollection = collections.find((collection) => collection.id === openCollectionId) ?? null;
   const activeSort = SORT_OPTIONS.find((option) => option.id === sortId) ?? SORT_OPTIONS[0];
@@ -489,7 +490,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   return <main className="workspace dashboard">
     <nav className="dashboard-nav">
       <Brand />
-      <div className="profile-control"><button className="user-avatar" aria-label="User profile">{user.username.charAt(0).toUpperCase()}</button><div className="profile-copy"><strong>{user.username}</strong></div><button className="profile-signout" onClick={onLogout}>Sign out</button></div>
+      <div className="profile-control"><button className="user-avatar" aria-label="Open your profile" onClick={() => setShowProfile(true)}>{user.username.charAt(0).toUpperCase()}</button><div className="profile-copy"><strong>{user.username}</strong></div><button className="profile-signout" onClick={onLogout}>Sign out</button></div>
     </nav>
     <div className="dashboard-shell">
       <div className="dashboard-toolbar">
@@ -549,6 +550,8 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     </div>}
 
     {askDialog}
+
+    {showProfile && <ProfileDialog user={user} onClose={() => setShowProfile(false)} onSaved={(updated) => onUserUpdated?.(updated)} />}
 
     {collectTarget && <div className="dialog-backdrop" role="presentation" onMouseDown={() => setCollectTarget(null)}><section className="collect-dialog" role="dialog" aria-modal="true" aria-labelledby="collect-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
       <button className="dialog-close" onClick={() => setCollectTarget(null)} aria-label="Close">{"\u00d7"}</button>
@@ -850,6 +853,91 @@ export function useAskDialog() {
     promptFor: (options: AskOptions & { input: { label: string; defaultValue: string } }) => ask(options),
     dialog,
   };
+}
+
+export function Onboarding({ onDone }: { onDone: (user: User) => void }) {
+  const [nickname, setNickname] = React.useState("");
+  const [error, setError] = React.useState("");
+  const [saving, setSaving] = React.useState(false);
+
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!nickname.trim()) return;
+    setError("");
+    setSaving(true);
+    try {
+      onDone(await apiRequest<User>("/api/auth/me", { method: "PATCH", body: JSON.stringify({ username: nickname.trim() }) }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to save your nickname.");
+      setSaving(false);
+    }
+  }
+
+  return <main className="action-page">
+    <section className="action-card">
+      <Brand />
+      <p className="welcome">ONE LAST STEP</p>
+      <h2>What should we call you?</h2>
+      <p className="action-message">This nickname appears across your workspace. You can change it any time from your profile.</p>
+      <form onSubmit={handleSubmit}>
+        <label htmlFor="onboarding-nickname">Nickname</label>
+        <div className="input-wrap"><FieldIcon type="user" /><input id="onboarding-nickname" value={nickname} onChange={(event) => setNickname(event.target.value)} maxLength={60} placeholder="Your name or a nickname" autoFocus required /></div>
+        <button className="submit-button action-button" type="submit" disabled={saving || !nickname.trim()}>{saving ? "Saving..." : "Continue"}<span aria-hidden="true">{saving ? "" : "\u2192"}</span></button>
+        {error && <p className="form-message error-message" role="alert">{error}</p>}
+      </form>
+    </section>
+  </main>;
+}
+
+export function ProfileDialog({ user, onClose, onSaved }: { user: User; onClose: () => void; onSaved: (user: User) => void }) {
+  const [nickname, setNickname] = React.useState(user.username);
+  const [phone, setPhone] = React.useState(user.phone ?? "");
+  const [birthday, setBirthday] = React.useState(user.birthday ?? "");
+  const [error, setError] = React.useState("");
+  const [saving, setSaving] = React.useState(false);
+
+  React.useEffect(() => {
+    function closeOnEscape(event: KeyboardEvent) { if (event.key === "Escape") onClose(); }
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
+
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    setSaving(true);
+    try {
+      onSaved(await apiRequest<User>("/api/auth/me", {
+        method: "PATCH",
+        body: JSON.stringify({ username: nickname.trim(), phone: phone.trim() || null, birthday: birthday || null }),
+      }));
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to save your profile.");
+      setSaving(false);
+    }
+  }
+
+  return <div className="dialog-backdrop" role="presentation" onMouseDown={onClose}>
+    <section className="profile-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
+      <button className="dialog-close" onClick={onClose} aria-label="Close">{"\u00d7"}</button>
+      <p className="dialog-kicker">YOUR PROFILE</p><h2 id="profile-dialog-title">Profile</h2>
+      <form onSubmit={handleSubmit}>
+        <p className="profile-readonly"><span>Email</span><strong>{user.email}</strong></p>
+        <label htmlFor="profile-nickname">Nickname</label>
+        <div className="input-wrap"><FieldIcon type="user" /><input id="profile-nickname" value={nickname} onChange={(event) => setNickname(event.target.value)} maxLength={60} required /></div>
+        <label className="field-label" htmlFor="profile-phone">Phone <i>optional</i></label>
+        <div className="input-wrap"><input id="profile-phone" className="bare-input" value={phone} onChange={(event) => setPhone(event.target.value)} maxLength={30} placeholder="+61 400 000 000" /></div>
+        <label className="field-label" htmlFor="profile-birthday">Birthday <i>optional</i></label>
+        <div className="input-wrap"><input id="profile-birthday" className="bare-input" type="date" value={birthday} onChange={(event) => setBirthday(event.target.value)} max={new Date().toISOString().slice(0, 10)} /></div>
+        <div className="ask-actions">
+          <button type="button" className="ask-cancel" onClick={onClose}>Cancel</button>
+          <button type="submit" className="ask-accept" disabled={saving || !nickname.trim()}>{saving ? "Saving..." : "Save changes"}</button>
+        </div>
+        {error && <p className="form-message error-message" role="alert">{error}</p>}
+      </form>
+    </section>
+  </div>;
 }
 
 export function RippleButton({ children, ...props }: React.ComponentProps<"button">) {

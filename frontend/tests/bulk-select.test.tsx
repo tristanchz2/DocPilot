@@ -2,9 +2,9 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Workspace } from "../src/main";
-import { makeCollection, makeProject, mockApi } from "./helpers";
+import { makeCollection, makeProject, makeUser, mockApi } from "./helpers";
 
-const user = { id: 1, username: "oscar", email: "oscar@example.com" };
+const user = makeUser();
 
 function renderWorkspace(options: Parameters<typeof mockApi>[0] = {}) {
   const api = mockApi(options);

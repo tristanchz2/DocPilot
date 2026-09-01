@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Login, RippleButton } from "../src/main";
-import { mockApi } from "./helpers";
+import { makeUser, mockApi } from "./helpers";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -47,10 +47,13 @@ describe("Login form", () => {
     expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
   });
 
-  it("asks for a username in register mode", () => {
+  it("only asks for an email and a password in register mode", () => {
     mockApi();
     renderLogin("register");
-    expect(screen.getByLabelText("Username")).toBeInTheDocument();
+    expect(screen.getByLabelText("Email address")).toBeInTheDocument();
+    expect(screen.getByLabelText("Password")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Nickname")).not.toBeInTheDocument();
   });
 
   it("switches modes and reports the change upwards", async () => {
@@ -58,19 +61,32 @@ describe("Login form", () => {
     const { onModeChange } = renderLogin();
     await userEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect(onModeChange).toHaveBeenCalledWith("register");
-    expect(screen.getByLabelText("Username")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Create account/ })).toBeInTheDocument();
+  });
+
+  it("registers without sending a username", async () => {
+    const api = mockApi({ extra: [{ method: "POST", path: "/api/auth/register", body: { message: "Registration successful." }, status: 201 }] });
+    renderLogin("register");
+    await userEvent.type(screen.getByLabelText("Email address"), "new@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "Test123456!");
+    await userEvent.click(screen.getByRole("button", { name: /Create account/ }));
+    await waitFor(() => expect(api.calls.at(-1)).toEqual({
+      method: "POST",
+      path: "/api/auth/register",
+      body: { email: "new@example.com", password: "Test123456!" },
+    }));
   });
 
   it("posts the credentials and hands the user back on success", async () => {
     const api = mockApi({
-      extra: [{ method: "POST", path: "/api/auth/login", body: { id: 1, username: "oscar", email: "oscar@example.com" } }],
+      extra: [{ method: "POST", path: "/api/auth/login", body: makeUser() }],
     });
     const { onLogin } = renderLogin();
     await userEvent.type(screen.getByLabelText("Email address"), "oscar@example.com");
     await userEvent.type(screen.getByLabelText("Password"), "Test123456!");
     await userEvent.click(screen.getByRole("button", { name: /Sign in/ }));
 
-    await waitFor(() => expect(onLogin).toHaveBeenCalledWith({ id: 1, username: "oscar", email: "oscar@example.com" }));
+    await waitFor(() => expect(onLogin).toHaveBeenCalledWith(makeUser()));
     expect(api.calls).toContainEqual({
       method: "POST",
       path: "/api/auth/login",
@@ -91,7 +107,7 @@ describe("Login form", () => {
 
   it("sends the remember flag when the box is ticked", async () => {
     const api = mockApi({
-      extra: [{ method: "POST", path: "/api/auth/login", body: { id: 1, username: "oscar", email: "oscar@example.com" } }],
+      extra: [{ method: "POST", path: "/api/auth/login", body: makeUser() }],
     });
     renderLogin();
     await userEvent.type(screen.getByLabelText("Email address"), "oscar@example.com");

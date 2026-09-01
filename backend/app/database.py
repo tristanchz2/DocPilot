@@ -27,6 +27,9 @@ def initialize_database() -> None:
         connection.execute("ALTER TABLE users DROP COLUMN IF EXISTS display_name")
         connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(320)")
         connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(30)")
+        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS birthday DATE")
+        connection.execute("ALTER TABLE users ALTER COLUMN username SET DEFAULT ''")
         connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (lower(email)) WHERE email IS NOT NULL")
         connection.execute(
             """
@@ -101,7 +104,7 @@ def initialize_database() -> None:
 def find_user_by_id(user_id: int) -> dict | None:
     with connect() as connection:
         return connection.execute(
-            """SELECT id, username, email, is_active, is_verified
+            """SELECT id, username, email, phone, birthday, is_active, is_verified
                FROM users WHERE id = %s""",
             (user_id,),
         ).fetchone()
@@ -110,7 +113,7 @@ def find_user_by_id(user_id: int) -> dict | None:
 def find_user_by_email(email: str) -> dict | None:
     with connect() as connection:
         return connection.execute(
-            """SELECT id, username, email, password_hash, is_active, is_verified
+            """SELECT id, username, email, phone, birthday, password_hash, is_active, is_verified
                FROM users WHERE lower(email) = lower(%s)""",
             (email,),
         ).fetchone()
@@ -121,7 +124,7 @@ def create_user(username: str, email: str, password_hash: str) -> dict:
         return connection.execute(
             """INSERT INTO users (username, email, password_hash, is_verified)
                VALUES (%s, lower(%s), %s, FALSE)
-               RETURNING id, username, email, is_active, is_verified""",
+               RETURNING id, username, email, phone, birthday, is_active, is_verified""",
             (username, email, password_hash),
         ).fetchone()
 
@@ -131,8 +134,19 @@ def refresh_unverified_user(user_id: int, username: str, password_hash: str) -> 
         return connection.execute(
             """UPDATE users SET username = %s, password_hash = %s, updated_at = CURRENT_TIMESTAMP
                WHERE id = %s AND is_verified = FALSE
-               RETURNING id, username, email, is_active, is_verified""",
+               RETURNING id, username, email, phone, birthday, is_active, is_verified""",
             (username, password_hash, user_id),
+        ).fetchone()
+
+
+def update_profile(user_id: int, username: str, phone: str | None, birthday) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """UPDATE users
+               SET username = %s, phone = %s, birthday = %s, updated_at = CURRENT_TIMESTAMP
+               WHERE id = %s
+               RETURNING id, username, email, phone, birthday, is_active, is_verified""",
+            (username, phone, birthday, user_id),
         ).fetchone()
 
 

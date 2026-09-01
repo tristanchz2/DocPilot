@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import type { Collection, Project } from "../src/main";
+import type { Collection, Project, User } from "../src/main";
 
 export function makeProject(overrides: Partial<Project> = {}): Project {
   return {
@@ -52,4 +52,8 @@ function jsonResponse(body: unknown, status = 200) {
     status,
     json: async () => body,
   } as Response;
+}
+
+export function makeUser(overrides: Partial<User> = {}): User {
+  return { id: 1, username: "Oscar", email: "oscar@example.com", phone: null, birthday: null, ...overrides };
 }
