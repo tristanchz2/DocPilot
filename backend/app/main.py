@@ -1,7 +1,8 @@
 import os
 import logging
+import re
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from smtplib import SMTPException
 
 import psycopg
@@ -11,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from .auth import COOKIE_NAME, create_access_token, create_verification_code, decode_access_token, hash_one_time_token, hash_password, verify_password
-from .database import add_project_to_collection, consume_token, create_collection, create_project, create_user, delete_collection, delete_project, delete_unverified_user, find_collection_by_id, find_project_by_id, find_user_by_email, find_user_by_id, initialize_database, list_collections, list_projects, refresh_unverified_user, remove_project_from_collection, store_token, update_collection, update_password, update_project, verify_user
+from .database import add_project_to_collection, consume_token, create_collection, create_project, create_user, delete_collection, delete_project, delete_unverified_user, find_collection_by_id, find_project_by_id, find_user_by_email, find_user_by_id, initialize_database, list_collections, list_projects, refresh_unverified_user, remove_project_from_collection, store_token, update_collection, update_password, update_profile, update_project, verify_user
 from .email_service import send_email
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,42 @@ class UserResponse(BaseModel):
     id: int
     username: str
     email: str
+    phone: str | None
+    birthday: date | None
+
+
+class ProfileUpdateRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=60)
+    phone: str | None = Field(default=None, max_length=30)
+    birthday: date | None = None
+
+    @field_validator("username")
+    @classmethod
+    def username_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Nickname cannot be blank")
+        return value.strip()
+
+    @field_validator("phone")
+    @classmethod
+    def phone_must_look_like_a_number(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip()
+        if not re.fullmatch(r"[0-9+()\-\s]{6,30}", cleaned):
+            raise ValueError("Phone number may only contain digits, spaces and + - ( )")
+        return cleaned
+
+    @field_validator("birthday")
+    @classmethod
+    def birthday_must_be_a_past_date(cls, value: date | None) -> date | None:
+        if value is None:
+            return None
+        if value > date.today():
+            raise ValueError("Birthday cannot be in the future")
+        if value.year < 1900:
+            raise ValueError("Birthday is not a realistic date")
+        return value
 
 
 class ProjectCreateRequest(BaseModel):
@@ -101,16 +138,8 @@ class CollectionResponse(BaseModel):
 
 
 class RegisterRequest(BaseModel):
-    username: str
     email: EmailStr
     password: str = Field(min_length=8, max_length=200)
-
-    @field_validator("username")
-    @classmethod
-    def username_must_not_be_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Username cannot be blank")
-        return value.strip()
 
     @field_validator("password")
     @classmethod
@@ -149,7 +178,7 @@ def validate_password_strength(value: str) -> str:
 
 
 def public_user(user: dict) -> UserResponse:
-    return UserResponse(id=user["id"], username=user["username"], email=user["email"])
+    return UserResponse(id=user["id"], username=user["username"], email=user["email"], phone=user.get("phone"), birthday=user.get("birthday"))
 
 
 def current_user(session: str | None = Cookie(default=None, alias=COOKIE_NAME)) -> dict:
@@ -205,10 +234,10 @@ def register(payload: RegisterRequest) -> dict[str, str]:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered")
     password_hash = hash_password(payload.password)
     if existing_user:
-        user = refresh_unverified_user(existing_user["id"], payload.username, password_hash)
+        user = refresh_unverified_user(existing_user["id"], existing_user["username"], password_hash)
     else:
         try:
-            user = create_user(payload.username, str(payload.email), password_hash)
+            user = create_user("", str(payload.email), password_hash)
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered") from None
 
@@ -259,6 +288,14 @@ def reset_password(payload: ResetPasswordRequest) -> dict[str, str]:
 @app.get("/api/auth/me", response_model=UserResponse)
 def me(user: dict = Depends(current_user)) -> UserResponse:
     return public_user(user)
+
+
+@app.patch("/api/auth/me", response_model=UserResponse)
+def patch_me(payload: ProfileUpdateRequest, user: dict = Depends(current_user)) -> UserResponse:
+    updated = update_profile(user["id"], payload.username, payload.phone, payload.birthday)
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    return public_user(updated)
 
 
 @app.post("/api/auth/logout", status_code=status.HTTP_204_NO_CONTENT)

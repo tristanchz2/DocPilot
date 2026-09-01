@@ -63,10 +63,15 @@ def latest_code(mailbox: list[dict]) -> str:
     return match.group(1)
 
 
-def register_and_verify(client: TestClient, mailbox: list[dict], email: str, username: str = "tester") -> None:
-    response = client.post("/api/auth/register", json={"username": username, "email": email, "password": TEST_PASSWORD})
+def register_and_verify(client: TestClient, mailbox: list[dict], email: str) -> None:
+    response = client.post("/api/auth/register", json={"email": email, "password": TEST_PASSWORD})
     assert response.status_code == 201, response.text
     response = client.post("/api/auth/verify-email", json={"email": email, "code": latest_code(mailbox)})
+    assert response.status_code == 200, response.text
+
+
+def set_nickname(client: TestClient, nickname: str) -> None:
+    response = client.patch("/api/auth/me", json={"username": nickname})
     assert response.status_code == 200, response.text
 
 
@@ -77,8 +82,9 @@ def sign_in(client: TestClient, email: str) -> None:
 
 @pytest.fixture()
 def signed_in(client, mailbox):
-    register_and_verify(client, mailbox, "owner@example.com", "owner")
+    register_and_verify(client, mailbox, "owner@example.com")
     sign_in(client, "owner@example.com")
+    set_nickname(client, "Owner")
     return client
 
 
@@ -86,7 +92,8 @@ def signed_in(client, mailbox):
 def other_user(client, mailbox):
     def switch() -> None:
         client.cookies.clear()
-        register_and_verify(client, mailbox, "intruder@example.com", "intruder")
+        register_and_verify(client, mailbox, "intruder@example.com")
         sign_in(client, "intruder@example.com")
+        set_nickname(client, "Intruder")
 
     return switch
