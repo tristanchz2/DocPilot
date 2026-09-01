@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Workspace } from "../src/main";
@@ -141,6 +141,36 @@ describe("collections", () => {
     await userEvent.click(card.closest("button")!);
     expect(await screen.findByText("Inside")).toBeInTheDocument();
     expect(screen.queryByText("Outside")).not.toBeInTheDocument();
+  });
+
+  it("renames a collection through the in-app prompt", async () => {
+    const api = renderWorkspace({
+      collections: [makeCollection({ id: 7, title: "Week 1" })],
+      extra: [{ method: "PATCH", path: "/api/collections/7", body: makeCollection({ id: 7, title: "Week one" }) }],
+    });
+    await userEvent.click(await screen.findByRole("tab", { name: /Collections/ }));
+    const card = await screen.findByRole("heading", { name: "Week 1" });
+    await userEvent.click(card.closest("button")!);
+    await userEvent.click(await screen.findByRole("button", { name: "Rename" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    const field = within(dialog).getByLabelText("Collection name");
+    expect(field).toHaveValue("Week 1");
+    await userEvent.clear(field);
+    await userEvent.type(field, "Week one");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/collections/7", body: { title: "Week one" } }));
+  });
+
+  it("does not rename when the prompt is cancelled", async () => {
+    const api = renderWorkspace({ collections: [makeCollection({ id: 7, title: "Week 1" })] });
+    await userEvent.click(await screen.findByRole("tab", { name: /Collections/ }));
+    const card = await screen.findByRole("heading", { name: "Week 1" });
+    await userEvent.click(card.closest("button")!);
+    await userEvent.click(await screen.findByRole("button", { name: "Rename" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+    expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
   });
 
   it("adds a project to a collection from the collect dialog", async () => {
