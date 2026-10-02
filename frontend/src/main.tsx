@@ -1,6 +1,10 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "./styles.css";
+import { AuthMode, ProjectView, AppRoute, navigate, urls, useRoute } from "./router";
+
+export { navigate, urls, useRoute };
+export type { AuthMode, ProjectView, AppRoute };
 
 export type User = { id: number; username: string; email: string; phone: string | null; birthday: string | null };
 export type UserSettings = {
@@ -37,29 +41,17 @@ export type TestChatResult = {
   model?: string;
   raw_output?: string;
 };
-type AuthMode = "login" | "register" | "reset";
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
-
-function authModeFromUrl(): AuthMode | null {
-  const view = new URLSearchParams(window.location.search).get("view");
-  return view === "login" || view === "register" || view === "reset" ? view : null;
-}
 
 export function App() {
   const [user, setUser] = React.useState<User | null>(null);
   const [loading, setLoading] = React.useState(true);
-  const [authMode, setAuthMode] = React.useState<AuthMode | null>(authModeFromUrl);
+  const route = useRoute();
   const projectPreview = import.meta.env.DEV && new URLSearchParams(window.location.search).get("preview") === "project";
 
   React.useEffect(() => {
-    const handleHistoryChange = () => setAuthMode(authModeFromUrl());
-    window.addEventListener("popstate", handleHistoryChange);
-    return () => window.removeEventListener("popstate", handleHistoryChange);
-  }, []);
-
-  React.useEffect(() => {
     fetch(`${API_URL}/api/auth/me`, { credentials: "include" })
-      .then((response) => response.ok ? response.json() as Promise<User> : null)
+      .then((response) => (response.ok ? (response.json() as Promise<User>) : null))
       .then(setUser)
       .catch(() => setUser(null))
       .finally(() => setLoading(false));
@@ -68,26 +60,26 @@ export function App() {
   async function logout() {
     await fetch(`${API_URL}/api/auth/logout`, { method: "POST", credentials: "include" });
     setUser(null);
-    setAuthMode(null);
-    window.history.replaceState({}, "", window.location.pathname);
+    navigate(urls.landing(), { replace: true });
   }
 
   function navigateToAuth(mode: AuthMode) {
-    window.history.pushState({}, "", `${window.location.pathname}?view=${mode}`);
-    setAuthMode(mode);
+    navigate(urls.auth(mode));
   }
 
   function handleLogin(user: User) {
-    window.history.replaceState({}, "", window.location.pathname);
     setUser(user);
+    if (route.type === "auth") {
+      navigate(urls.dashboard(), { replace: true });
+    }
   }
 
-  if (projectPreview) return <ProjectPage user={{ id: 0, username: "Preview", email: "preview@example.com", phone: null, birthday: null }} project={{ id: 0, title: "Untitled project", is_pinned: false, is_archived: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }} onBack={() => window.history.replaceState({}, "", window.location.pathname)} onProjectUpdated={() => undefined} />;
+  if (projectPreview) return <ProjectPage user={{ id: 0, username: "Preview", email: "preview@example.com", phone: null, birthday: null }} project={{ id: 0, title: "Untitled project", is_pinned: false, is_archived: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }} onBack={() => navigate(urls.dashboard(), { replace: true })} onProjectUpdated={() => undefined} />;
   if (loading) return <main className="loading-screen"><Brand /><span>Loading workspace...</span></main>;
   if (user && !user.username.trim()) return <Onboarding onDone={setUser} />;
   if (user) return <Workspace user={user} onLogout={logout} onUserUpdated={setUser} />;
-  if (!authMode) return <Landing onNavigate={navigateToAuth} />;
-  return <Login initialMode={authMode} onModeChange={navigateToAuth} onLogin={handleLogin} />;
+  if (route.type === "auth") return <Login initialMode={route.mode} onModeChange={navigateToAuth} onLogin={handleLogin} />;
+  return <Landing onNavigate={navigateToAuth} />;
 }
 
 export function Landing({ onNavigate }: { onNavigate: (mode: AuthMode) => void }) {
@@ -293,6 +285,7 @@ export const SORT_OPTIONS: { id: string; label: string; compare: (a: Project, b:
 ];
 
 export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLogout: () => void; onUserUpdated?: (user: User) => void }) {
+  const route = useRoute();
   const [activeTab, setActiveTab] = React.useState("All");
   const [gridView, setGridView] = React.useState(true);
   const [projects, setProjects] = React.useState<Project[]>([]);
@@ -373,12 +366,38 @@ export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLog
     return () => { cancelled = true; };
   }, []);
 
+  React.useEffect(() => {
+    if (route.type === "project") {
+      if (selectedProject?.id === route.projectId) return;
+      const existing = projects.find((item) => item.id === route.projectId);
+      if (existing) {
+        setSelectedProject(existing);
+        return;
+      }
+      let cancelled = false;
+      apiRequest<Project>(`/api/projects/${route.projectId}`)
+        .then((project) => {
+          if (!cancelled) setSelectedProject(project);
+        })
+        .catch((reason) => {
+          if (!cancelled) {
+            setProjectError(reason instanceof Error ? reason.message : "Project not found.");
+            navigate(urls.dashboard(), { replace: true });
+          }
+        });
+      return () => { cancelled = true; };
+    } else if (selectedProject) {
+      setSelectedProject(null);
+    }
+  }, [route, projects, selectedProject?.id]);
+
   async function createNewProject() {
     setProjectError("");
     try {
       const project = await apiRequest<Project>("/api/projects", { method: "POST", body: JSON.stringify({ title: "Untitled project" }) });
       setProjects((current) => [project, ...current]);
       setSelectedProject(project);
+      navigate(urls.project(project.id, "chat"));
     } catch (reason) {
       setProjectError(reason instanceof Error ? reason.message : "Unable to create the project.");
     }
@@ -387,7 +406,9 @@ export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLog
   async function openProject(projectId: number) {
     setProjectError("");
     try {
-      setSelectedProject(await apiRequest<Project>(`/api/projects/${projectId}`));
+      const project = await apiRequest<Project>(`/api/projects/${projectId}`);
+      setSelectedProject(project);
+      navigate(urls.project(projectId, "chat"));
     } catch (reason) {
       setProjectError(reason instanceof Error ? reason.message : "Unable to open the project.");
     }
@@ -401,6 +422,10 @@ export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLog
       await apiRequest<void>(`/api/projects/${project.id}`, { method: "DELETE" });
       setProjects((current) => current.filter((item) => item.id !== project.id));
       setCollections((current) => current.map((collection) => ({ ...collection, project_ids: collection.project_ids.filter((id) => id !== project.id) })));
+      if (selectedProject?.id === project.id) {
+        setSelectedProject(null);
+        navigate(urls.dashboard());
+      }
     } catch (reason) {
       setProjectError(reason instanceof Error ? reason.message : "Unable to delete the project.");
     }
@@ -549,7 +574,25 @@ export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLog
     setProjects((current) => [updated, ...current.filter((item) => item.id !== updated.id)]);
   }
 
-  if (selectedProject) return <ProjectPage user={user} project={selectedProject} onBack={() => setSelectedProject(null)} onProjectUpdated={updateProjectInView} />;
+  if (selectedProject) {
+    return (
+      <ProjectPage
+        user={user}
+        project={selectedProject}
+        initialView={route.type === "project" ? route.view : "chat"}
+        onViewChange={(view) => {
+          if (selectedProject) {
+            navigate(urls.project(selectedProject.id, view));
+          }
+        }}
+        onBack={() => {
+          setSelectedProject(null);
+          navigate(urls.dashboard());
+        }}
+        onProjectUpdated={updateProjectInView}
+      />
+    );
+  }
   return <main className="workspace dashboard">
     <nav className="dashboard-nav">
       <Brand />
@@ -664,9 +707,23 @@ function FolderSvg({ className }: { className?: string }) {
   );
 }
 
-export function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; project: Project; onBack: () => void; onProjectUpdated: (project: Project) => void }) {
+export function ProjectPage({
+  user,
+  project,
+  initialView = "chat",
+  onViewChange,
+  onBack,
+  onProjectUpdated,
+}: {
+  user: User;
+  project: Project;
+  initialView?: "chat" | "files";
+  onViewChange?: (view: "chat" | "files") => void;
+  onBack: () => void;
+  onProjectUpdated: (project: Project) => void;
+}) {
   const [title, setTitle] = React.useState(project.title);
-  const [activeView, setActiveView] = React.useState<"chat" | "files">("chat");
+  const [activeView, setActiveView] = React.useState<"chat" | "files">(initialView);
   const [sources, setSources] = React.useState<ProjectSource[]>([]);
   const [sourceQuery, setSourceQuery] = React.useState("");
   const [message, setMessage] = React.useState("");
@@ -681,6 +738,15 @@ export function ProjectPage({ user, project, onBack, onProjectUpdated }: { user:
   const savedTitle = React.useRef(project.title);
 
   const filteredSources = sources.filter((source) => source.name.toLowerCase().includes(sourceQuery.toLowerCase()));
+
+  React.useEffect(() => {
+    setActiveView(initialView);
+  }, [initialView]);
+
+  function switchView(view: "chat" | "files") {
+    setActiveView(view);
+    onViewChange?.(view);
+  }
 
   React.useEffect(() => {
     setTitle(project.title);
@@ -819,7 +885,7 @@ export function ProjectPage({ user, project, onBack, onProjectUpdated }: { user:
             aria-label="LLM"
             aria-selected={activeView === "chat"}
             className={`kb-btn ${activeView === "chat" ? "active" : ""}`}
-            onClick={() => setActiveView("chat")}
+            onClick={() => switchView("chat")}
             title="LLM"
           >
             <ChatSvg className="kb-btn-svg" />
@@ -830,7 +896,7 @@ export function ProjectPage({ user, project, onBack, onProjectUpdated }: { user:
             aria-label="File System"
             aria-selected={activeView === "files"}
             className={`kb-btn ${activeView === "files" ? "active" : ""}`}
-            onClick={() => setActiveView("files")}
+            onClick={() => switchView("files")}
             title="File System"
           >
             <FolderSvg className="kb-btn-svg" />
