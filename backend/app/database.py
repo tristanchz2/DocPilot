@@ -5,7 +5,18 @@ from psycopg.rows import dict_row
 
 
 def connect() -> psycopg.Connection:
-    return psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row)
+    url = os.environ.get(
+        "DATABASE_URL",
+        f"postgresql://elec5623:change-me-for-local-development@localhost:{os.environ.get('DB_PORT', '5433')}/elec5623",
+    )
+    try:
+        return psycopg.connect(url, row_factory=dict_row)
+    except psycopg.OperationalError:
+        if "@db:" in url or "@db/" in url:
+            port = os.environ.get("DB_PORT", "5433")
+            local_url = url.replace("@db:5432", f"@localhost:{port}").replace("@db/", f"@localhost:{port}/")
+            return psycopg.connect(local_url, row_factory=dict_row)
+        raise
 
 
 def initialize_database() -> None:
@@ -131,16 +142,6 @@ def create_user(username: str, email: str, password_hash: str) -> dict:
         ).fetchone()
 
 
-def refresh_unverified_user(user_id: int, username: str, password_hash: str) -> dict:
-    with connect() as connection:
-        return connection.execute(
-            """UPDATE users SET username = %s, password_hash = %s, updated_at = CURRENT_TIMESTAMP
-               WHERE id = %s AND is_verified = FALSE
-               RETURNING id, username, email, phone, birthday, is_active, is_verified""",
-            (username, password_hash, user_id),
-        ).fetchone()
-
-
 def update_profile(user_id: int, username: str, phone: str | None, birthday) -> dict | None:
     with connect() as connection:
         return connection.execute(
@@ -150,29 +151,6 @@ def update_profile(user_id: int, username: str, phone: str | None, birthday) -> 
                RETURNING id, username, email, phone, birthday, is_active, is_verified""",
             (username, phone, birthday, user_id),
         ).fetchone()
-
-
-def store_token(user_id: int, token_hash: str, purpose: str, expires_at) -> None:
-    with connect() as connection:
-        connection.execute(
-            "UPDATE auth_tokens SET used_at = CURRENT_TIMESTAMP WHERE user_id = %s AND purpose = %s AND used_at IS NULL",
-            (user_id, purpose),
-        )
-        connection.execute(
-            "INSERT INTO auth_tokens (user_id, token_hash, purpose, expires_at) VALUES (%s, %s, %s, %s)",
-            (user_id, token_hash, purpose, expires_at),
-        )
-
-
-def consume_token(token_hash: str, purpose: str) -> dict | None:
-    with connect() as connection:
-        token = connection.execute(
-            """UPDATE auth_tokens SET used_at = CURRENT_TIMESTAMP
-               WHERE token_hash = %s AND purpose = %s AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP
-               RETURNING user_id""",
-            (token_hash, purpose),
-        ).fetchone()
-        return token
 
 
 def verify_user(user_id: int) -> None:
@@ -186,11 +164,6 @@ def update_password(user_id: int, password_hash: str) -> None:
             "UPDATE users SET password_hash = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
             (password_hash, user_id),
         )
-
-
-def delete_unverified_user(user_id: int) -> None:
-    with connect() as connection:
-        connection.execute("DELETE FROM users WHERE id = %s AND is_verified = FALSE", (user_id,))
 
 
 def list_projects(user_id: int) -> list[dict]:

@@ -10,12 +10,26 @@ TEST_PASSWORD = "Test123456!"
 
 
 def _database_url(database: str) -> str:
-    return os.environ["DATABASE_URL"].rsplit("/", 1)[0] + "/" + database
+    url = os.environ.get(
+        "DATABASE_URL",
+        f"postgresql://elec5623:change-me-for-local-development@localhost:{os.environ.get('DB_PORT', '5433')}/elec5623",
+    )
+    if "@db:5432" in url:
+        port = os.environ.get("DB_PORT", "5433")
+        url = url.replace("@db:5432", f"@localhost:{port}")
+    return url.rsplit("/", 1)[0] + "/" + database
 
 
 @pytest.fixture(scope="session", autouse=True)
 def test_database():
-    original = os.environ["DATABASE_URL"]
+    original = os.environ.get(
+        "DATABASE_URL",
+        f"postgresql://elec5623:change-me-for-local-development@localhost:{os.environ.get('DB_PORT', '5433')}/elec5623",
+    )
+    if "@db:5432" in original:
+        port = os.environ.get("DB_PORT", "5433")
+        original = original.replace("@db:5432", f"@localhost:{port}")
+    os.environ["DATABASE_URL"] = original
     with psycopg.connect(original, autocommit=True) as connection:
         connection.execute(f"DROP DATABASE IF EXISTS {TEST_DATABASE}")
         connection.execute(f"CREATE DATABASE {TEST_DATABASE}")
@@ -40,13 +54,8 @@ def clean_tables(test_database):
 
 
 @pytest.fixture()
-def mailbox(monkeypatch):
-    sent: list[dict] = []
-    monkeypatch.setattr(
-        "app.main.send_email",
-        lambda to, subject, body: sent.append({"to": to, "subject": subject, "body": body}),
-    )
-    return sent
+def mailbox():
+    return []
 
 
 @pytest.fixture()

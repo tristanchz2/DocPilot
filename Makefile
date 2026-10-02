@@ -15,8 +15,9 @@ endif
 DOCKER ?= docker
 COMPOSE := $(DOCKER) compose
 
-.PHONY: help init setup run up build rebuild stop down clean restart ps logs smtp-check \
-	logs-backend logs-frontend health shell-backend shell-frontend db redis config test test-backend test-frontend
+.PHONY: help init setup setup-backend run up build rebuild stop down clean restart ps logs \
+	logs-backend logs-frontend health shell-backend shell-frontend db redis config test test-backend test-frontend \
+	dev-deps dev-backend dev-frontend dev-stop
 
 help: ## Show available commands
 	@echo "ELEC5623 Group 5 - development commands"
@@ -25,6 +26,12 @@ help: ## Show available commands
 	@echo "  make setup          Install frontend dependencies for the local IDE"
 	@echo "  make run            Build (if needed) and start the whole project"
 	@echo "  make stop           Stop and remove containers (keeps data)"
+	@echo ""
+	@echo "Hybrid development (Docker DB/Redis + Local Frontend/Backend):"
+	@echo "  make dev-deps       Start only PostgreSQL and Redis in Docker"
+	@echo "  make dev-backend    Run FastAPI locally with uvicorn"
+	@echo "  make dev-frontend   Run Vite frontend locally with npm"
+	@echo "  make dev-stop       Stop the background db and redis containers"
 	@echo ""
 	@echo "Other useful commands:"
 	@echo "  make up             Start without forcing a rebuild"
@@ -39,7 +46,6 @@ help: ## Show available commands
 	@echo "  make logs-frontend  Follow frontend logs"
 	@echo "  make test           Run the backend and frontend test suites"
 	@echo "  make health         Check backend health endpoint"
-	@echo "  make smtp-check     Verify Gmail SMTP authentication without sending email"
 	@echo "  make shell-backend  Open a shell in the backend container"
 	@echo "  make shell-frontend Open a shell in the frontend container"
 	@echo "  make db             Open PostgreSQL psql"
@@ -51,6 +57,22 @@ init: ## Create the local environment file
 
 setup: init ## Install frontend dependencies for local editor type checking
 	cd frontend; $(NPM) ci
+
+setup-backend: ## Install backend Python dependencies locally
+	python3 -m pip install -r backend/requirements.txt
+
+dev-deps: init ## Start only PostgreSQL (db) and Redis in Docker
+	-$(COMPOSE) stop backend frontend 2>/dev/null || true
+	$(COMPOSE) up --detach db redis
+
+dev-stop: ## Stop the background db and redis containers
+	$(COMPOSE) stop db redis
+
+dev-backend: ## Run backend locally with uvicorn (connecting to Docker db & redis)
+	python3 -m uvicorn app.main:app --app-dir backend --reload --port 8000
+
+dev-frontend: ## Run frontend locally with Vite
+	cd frontend && $(NPM) run dev
 
 up: init ## Start all services
 	$(COMPOSE) up --detach
@@ -97,9 +119,6 @@ test-frontend: ## Run the frontend test suite (needs make setup first)
 
 health: ## Check the backend health endpoint
 	@$(HEALTH_CMD)
-
-smtp-check: ## Verify Gmail SMTP authentication without sending email
-	$(COMPOSE) exec backend python -m app.email_service
 
 shell-backend: ## Open a shell in the backend container
 	$(COMPOSE) exec backend /bin/sh
