@@ -48,7 +48,7 @@ def test_database():
 def clean_tables(test_database):
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as connection:
         connection.execute(
-            "TRUNCATE collection_projects, collections, projects, auth_tokens, users RESTART IDENTITY CASCADE"
+            "TRUNCATE collection_projects, collections, projects, auth_tokens, user_settings, users RESTART IDENTITY CASCADE"
         )
     yield
 
