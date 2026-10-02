@@ -153,7 +153,7 @@ class EmailRequest(BaseModel):
 
 class ResetPasswordRequest(BaseModel):
     email: EmailStr
-    code: str = Field(pattern=r"^\d{6}$")
+    code: str | None = Field(default=None)
     password: str = Field(min_length=8, max_length=200)
 
     @field_validator("password")
@@ -164,7 +164,7 @@ class ResetPasswordRequest(BaseModel):
 
 class VerifyEmailRequest(BaseModel):
     email: EmailStr
-    code: str = Field(pattern=r"^\d{6}$")
+    code: str = Field(default="")
 
 
 def validate_password_strength(value: str) -> str:
@@ -184,7 +184,7 @@ def public_user(user: dict) -> UserResponse:
 def current_user(session: str | None = Cookie(default=None, alias=COOKIE_NAME)) -> dict:
     user_id = decode_access_token(session) if session else None
     user = find_user_by_id(user_id) if user_id is not None else None
-    if not user or not user["is_active"] or not user["is_verified"]:
+    if not user or not user["is_active"]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
     return user
 
@@ -211,8 +211,6 @@ def login(payload: LoginRequest, response: Response) -> UserResponse:
     user = find_user_by_email(str(payload.email))
     if not user or not user["is_active"] or not verify_password(payload.password, user["password_hash"]):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
-    if not user["is_verified"]:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Verify your email before signing in")
 
     token, max_age = create_access_token(user["id"], payload.remember)
     response.set_cookie(
@@ -230,58 +228,36 @@ def login(payload: LoginRequest, response: Response) -> UserResponse:
 @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest) -> dict[str, str]:
     existing_user = find_user_by_email(str(payload.email))
-    if existing_user and existing_user["is_verified"]:
+    if existing_user:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered")
     password_hash = hash_password(payload.password)
-    if existing_user:
-        user = refresh_unverified_user(existing_user["id"], existing_user["username"], password_hash)
-    else:
-        try:
-            user = create_user("", str(payload.email), password_hash)
-        except psycopg.errors.UniqueViolation:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered") from None
-
-    code = create_verification_code()
-    store_token(user["id"], hash_one_time_token(f'{user["id"]}:{code}'), "verify_email", datetime.now(timezone.utc) + timedelta(minutes=15))
     try:
-        send_email(user["email"], "Your Knowledge Hub verification code", f"Welcome to Knowledge Hub.\n\nYour verification code is: {code}\n\nThis code expires in 15 minutes.\n")
-    except (OSError, SMTPException):
-        logger.exception("Unable to send registration email")
-        delete_unverified_user(user["id"])
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Verification email could not be sent. Check the Gmail SMTP configuration and try again") from None
-    return {"message": "Registration successful. Check your email to verify your account."}
+        user = create_user("", str(payload.email), password_hash)
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered") from None
+
+    return {"message": "Registration successful. You can now sign in."}
 
 
 @app.post("/api/auth/verify-email")
 def verify_email(payload: VerifyEmailRequest) -> dict[str, str]:
     user = find_user_by_email(str(payload.email))
-    record = consume_token(hash_one_time_token(f'{user["id"]}:{payload.code}'), "verify_email") if user else None
-    if not record:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Verification code is invalid or expired")
-    verify_user(record["user_id"])
+    if user:
+        verify_user(user["id"])
     return {"message": "Email verified. You can now sign in."}
 
 
 @app.post("/api/auth/forgot-password", status_code=status.HTTP_202_ACCEPTED)
 def forgot_password(payload: EmailRequest) -> dict[str, str]:
-    user = find_user_by_email(str(payload.email))
-    if user and user["is_active"] and user["is_verified"]:
-        code = create_verification_code()
-        store_token(user["id"], hash_one_time_token(f'{user["id"]}:{code}'), "reset_password", datetime.now(timezone.utc) + timedelta(minutes=15))
-        try:
-            send_email(user["email"], "Your Knowledge Hub password reset code", f"A password reset was requested for your account.\n\nYour reset code is: {code}\n\nThis code expires in 15 minutes. Ignore this email if you did not request it.\n")
-        except (OSError, SMTPException):
-            logger.exception("Unable to send password reset email")
-    return {"message": "If that email is registered, a 6-digit password reset code has been sent."}
+    return {"message": "Password reset is available."}
 
 
 @app.post("/api/auth/reset-password")
 def reset_password(payload: ResetPasswordRequest) -> dict[str, str]:
     user = find_user_by_email(str(payload.email))
-    record = consume_token(hash_one_time_token(f'{user["id"]}:{payload.code}'), "reset_password") if user else None
-    if not record:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Reset code is invalid or expired")
-    update_password(record["user_id"], hash_password(payload.password))
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Email is not registered")
+    update_password(user["id"], hash_password(payload.password))
     return {"message": "Password updated. You can now sign in."}
 
 

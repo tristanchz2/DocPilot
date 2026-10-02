@@ -26,7 +26,9 @@ def initialize_database() -> None:
         connection.execute("ALTER TABLE users ALTER COLUMN username TYPE TEXT")
         connection.execute("ALTER TABLE users DROP COLUMN IF EXISTS display_name")
         connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(320)")
-        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT TRUE")
+        connection.execute("ALTER TABLE users ALTER COLUMN is_verified SET DEFAULT TRUE")
+        connection.execute("UPDATE users SET is_verified = TRUE WHERE is_verified = FALSE")
         connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(30)")
         connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS birthday DATE")
         connection.execute("ALTER TABLE users ALTER COLUMN username SET DEFAULT ''")
@@ -123,7 +125,7 @@ def create_user(username: str, email: str, password_hash: str) -> dict:
     with connect() as connection:
         return connection.execute(
             """INSERT INTO users (username, email, password_hash, is_verified)
-               VALUES (%s, lower(%s), %s, FALSE)
+               VALUES (%s, lower(%s), %s, TRUE)
                RETURNING id, username, email, phone, birthday, is_active, is_verified""",
             (username, email, password_hash),
         ).fetchone()
