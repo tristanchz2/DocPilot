@@ -1,6 +1,10 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "./styles.css";
+import { AuthMode, ProjectView, AppRoute, navigate, urls, useRoute } from "./router";
+
+export { navigate, urls, useRoute };
+export type { AuthMode, ProjectView, AppRoute };
 
 export type User = { id: number; username: string; email: string; phone: string | null; birthday: string | null };
 export type UserSettings = {
@@ -37,29 +41,17 @@ export type TestChatResult = {
   model?: string;
   raw_output?: string;
 };
-type AuthMode = "login" | "register" | "reset";
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
-
-function authModeFromUrl(): AuthMode | null {
-  const view = new URLSearchParams(window.location.search).get("view");
-  return view === "login" || view === "register" || view === "reset" ? view : null;
-}
 
 export function App() {
   const [user, setUser] = React.useState<User | null>(null);
   const [loading, setLoading] = React.useState(true);
-  const [authMode, setAuthMode] = React.useState<AuthMode | null>(authModeFromUrl);
+  const route = useRoute();
   const projectPreview = import.meta.env.DEV && new URLSearchParams(window.location.search).get("preview") === "project";
 
   React.useEffect(() => {
-    const handleHistoryChange = () => setAuthMode(authModeFromUrl());
-    window.addEventListener("popstate", handleHistoryChange);
-    return () => window.removeEventListener("popstate", handleHistoryChange);
-  }, []);
-
-  React.useEffect(() => {
     fetch(`${API_URL}/api/auth/me`, { credentials: "include" })
-      .then((response) => response.ok ? response.json() as Promise<User> : null)
+      .then((response) => (response.ok ? (response.json() as Promise<User>) : null))
       .then(setUser)
       .catch(() => setUser(null))
       .finally(() => setLoading(false));
@@ -68,26 +60,26 @@ export function App() {
   async function logout() {
     await fetch(`${API_URL}/api/auth/logout`, { method: "POST", credentials: "include" });
     setUser(null);
-    setAuthMode(null);
-    window.history.replaceState({}, "", window.location.pathname);
+    navigate(urls.landing(), { replace: true });
   }
 
   function navigateToAuth(mode: AuthMode) {
-    window.history.pushState({}, "", `${window.location.pathname}?view=${mode}`);
-    setAuthMode(mode);
+    navigate(urls.auth(mode));
   }
 
   function handleLogin(user: User) {
-    window.history.replaceState({}, "", window.location.pathname);
     setUser(user);
+    if (route.type === "auth") {
+      navigate(urls.dashboard(), { replace: true });
+    }
   }
 
-  if (projectPreview) return <ProjectPage user={{ id: 0, username: "Preview", email: "preview@example.com", phone: null, birthday: null }} project={{ id: 0, title: "Untitled project", is_pinned: false, is_archived: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }} onBack={() => window.history.replaceState({}, "", window.location.pathname)} onProjectUpdated={() => undefined} />;
+  if (projectPreview) return <ProjectPage user={{ id: 0, username: "Preview", email: "preview@example.com", phone: null, birthday: null }} project={{ id: 0, title: "Untitled project", is_pinned: false, is_archived: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }} onBack={() => navigate(urls.dashboard(), { replace: true })} onProjectUpdated={() => undefined} />;
   if (loading) return <main className="loading-screen"><Brand /><span>Loading workspace...</span></main>;
   if (user && !user.username.trim()) return <Onboarding onDone={setUser} />;
   if (user) return <Workspace user={user} onLogout={logout} onUserUpdated={setUser} />;
-  if (!authMode) return <Landing onNavigate={navigateToAuth} />;
-  return <Login initialMode={authMode} onModeChange={navigateToAuth} onLogin={handleLogin} />;
+  if (route.type === "auth") return <Login initialMode={route.mode} onModeChange={navigateToAuth} onLogin={handleLogin} />;
+  return <Landing onNavigate={navigateToAuth} />;
 }
 
 export function Landing({ onNavigate }: { onNavigate: (mode: AuthMode) => void }) {
@@ -293,6 +285,7 @@ export const SORT_OPTIONS: { id: string; label: string; compare: (a: Project, b:
 ];
 
 export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLogout: () => void; onUserUpdated?: (user: User) => void }) {
+  const route = useRoute();
   const [activeTab, setActiveTab] = React.useState("All");
   const [gridView, setGridView] = React.useState(true);
   const [projects, setProjects] = React.useState<Project[]>([]);
@@ -373,12 +366,38 @@ export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLog
     return () => { cancelled = true; };
   }, []);
 
+  React.useEffect(() => {
+    if (route.type === "project") {
+      if (selectedProject?.id === route.projectId) return;
+      const existing = projects.find((item) => item.id === route.projectId);
+      if (existing) {
+        setSelectedProject(existing);
+        return;
+      }
+      let cancelled = false;
+      apiRequest<Project>(`/api/projects/${route.projectId}`)
+        .then((project) => {
+          if (!cancelled) setSelectedProject(project);
+        })
+        .catch((reason) => {
+          if (!cancelled) {
+            setProjectError(reason instanceof Error ? reason.message : "Project not found.");
+            navigate(urls.dashboard(), { replace: true });
+          }
+        });
+      return () => { cancelled = true; };
+    } else if (selectedProject) {
+      setSelectedProject(null);
+    }
+  }, [route, projects, selectedProject?.id]);
+
   async function createNewProject() {
     setProjectError("");
     try {
       const project = await apiRequest<Project>("/api/projects", { method: "POST", body: JSON.stringify({ title: "Untitled project" }) });
       setProjects((current) => [project, ...current]);
       setSelectedProject(project);
+      navigate(urls.project(project.id, "chat"));
     } catch (reason) {
       setProjectError(reason instanceof Error ? reason.message : "Unable to create the project.");
     }
@@ -387,7 +406,9 @@ export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLog
   async function openProject(projectId: number) {
     setProjectError("");
     try {
-      setSelectedProject(await apiRequest<Project>(`/api/projects/${projectId}`));
+      const project = await apiRequest<Project>(`/api/projects/${projectId}`);
+      setSelectedProject(project);
+      navigate(urls.project(projectId, "chat"));
     } catch (reason) {
       setProjectError(reason instanceof Error ? reason.message : "Unable to open the project.");
     }
@@ -401,6 +422,10 @@ export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLog
       await apiRequest<void>(`/api/projects/${project.id}`, { method: "DELETE" });
       setProjects((current) => current.filter((item) => item.id !== project.id));
       setCollections((current) => current.map((collection) => ({ ...collection, project_ids: collection.project_ids.filter((id) => id !== project.id) })));
+      if (selectedProject?.id === project.id) {
+        setSelectedProject(null);
+        navigate(urls.dashboard());
+      }
     } catch (reason) {
       setProjectError(reason instanceof Error ? reason.message : "Unable to delete the project.");
     }
@@ -549,7 +574,25 @@ export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLog
     setProjects((current) => [updated, ...current.filter((item) => item.id !== updated.id)]);
   }
 
-  if (selectedProject) return <ProjectPage user={user} project={selectedProject} onBack={() => setSelectedProject(null)} onProjectUpdated={updateProjectInView} />;
+  if (selectedProject) {
+    return (
+      <ProjectPage
+        user={user}
+        project={selectedProject}
+        initialView={route.type === "project" ? route.view : "chat"}
+        onViewChange={(view) => {
+          if (selectedProject) {
+            navigate(urls.project(selectedProject.id, view));
+          }
+        }}
+        onBack={() => {
+          setSelectedProject(null);
+          navigate(urls.dashboard());
+        }}
+        onProjectUpdated={updateProjectInView}
+      />
+    );
+  }
   return <main className="workspace dashboard">
     <nav className="dashboard-nav">
       <Brand />
@@ -566,15 +609,15 @@ export function Workspace({ user, onLogout, onUserUpdated }: { user: User; onLog
         <div className="view-tools"><div className={`dashboard-search ${searchOpen ? "open" : ""}`}><button className="icon-button" aria-label={searchOpen ? "Close search" : "Open search"} aria-expanded={searchOpen} onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}>{"\u2315"}</button><input ref={searchInput} value={searchQuery} tabIndex={searchOpen ? 0 : -1} aria-label="Search projects" placeholder="Search projects" onChange={(event) => setSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") closeSearch(); }} onBlur={() => { if (!searchQuery.trim()) setSearchOpen(false); }} />{searchQuery && <button className="search-clear" aria-label="Clear search" onClick={() => { setSearchQuery(""); searchInput.current?.focus(); }}>{"\u00d7"}</button>}</div><div className="view-toggle"><button className={gridView ? "active" : ""} onClick={() => setGridView(true)} aria-label="Grid view">{"\u25a6"}</button><button className={!gridView ? "active" : ""} onClick={() => setGridView(false)} aria-label="List view">{"\u2630"}</button></div><button className={selectMode ? "select-toggle active" : "select-toggle"} aria-pressed={selectMode} onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}>{selectMode ? "Cancel" : "Select"}</button><div ref={sortMenu} className={`sort-menu ${sortOpen ? "open" : ""}`}><button className="sort-button" aria-haspopup="menu" aria-expanded={sortOpen} onClick={() => setSortOpen((open) => !open)}>{activeSort.label} <span>{"\u25be"}</span></button>{sortOpen && <ul className="sort-options" role="menu">{SORT_OPTIONS.map((option) => <li key={option.id}><button role="menuitemradio" aria-checked={option.id === sortId} className={option.id === sortId ? "active" : ""} onClick={() => { setSortId(option.id); setSortOpen(false); }}>{option.label}</button></li>)}</ul>}</div><RippleButton className="create-button" onClick={createNewProject}><span>+</span> Create new</RippleButton></div>
       </div>
 
-      {activeTab === "All" ? <><section className="dashboard-section priority-section"><div className="section-heading"><h2>Pinned &amp; Priority</h2></div>{pinnedProjects.length ? <div className="priority-grid">{pinnedProjects.map(projectCard)}</div> : <div className="priority-empty"><span>{"\u2605"}</span><p>No pinned projects</p></div>}</section><section className="dashboard-section recent-section">
-        <div className="section-heading"><h2>Recent projects</h2></div>
+      {activeTab === "All" ? <><section className="dashboard-section priority-section"><div className="section-heading"><h2>Pinned</h2></div>{pinnedProjects.length ? <div className="priority-grid">{pinnedProjects.map(projectCard)}</div> : <div className="priority-empty"><span>{"\u2605"}</span><p>No pinned projects</p></div>}</section><section className="dashboard-section recent-section">
+        <div className="section-heading"><h2>My Knowledge Base</h2></div>
         {projectError && <p className="project-error" role="alert">{projectError}</p>}
         <div className={`recent-grid ${gridView ? "" : "project-list-view"}`}>
-          {!searchTerm && <button className="new-space" onClick={createNewProject}><span>+</span><strong>Create new project</strong><small>Upload sources and ask your experts</small></button>}
+          {!searchTerm && <button className="new-space" onClick={createNewProject}><span>+</span><strong>Create new knowledge base</strong><small>Upload sources and ask your experts</small></button>}
           {projectsLoading ? <div className="projects-loading">Loading projects...</div> : recentProjects.map(projectCard)}
         </div>
         {searchTerm && !projectsLoading && !visibleProjects.length && <div className="search-empty"><span>{"\u2315"}</span><p>No projects match “{searchQuery.trim()}”</p></div>}
-      </section><section className="dashboard-section inactive-section"><div className="section-heading"><h2>Not opened for more than a week</h2></div><div className="inactive-empty"><span>{"\u231b"}</span><p>No inactive workspaces</p></div></section></> : activeTab === "Collections" ? <section className="dashboard-section collections-section">
+      </section></> : activeTab === "Collections" ? <section className="dashboard-section collections-section">
         {openCollection ? <>
           <div className="collection-topline">
             <button className="collection-back" onClick={() => setOpenCollectionId(null)}><span aria-hidden="true">{"\u2190"}</span>All collections</button>
@@ -646,23 +689,64 @@ export type Collection = { id: number; title: string; project_ids: number[]; cre
 type ProjectSource = { id: number; name: string; meta: string };
 type ChatMessage = { id: number; role: "user" | "assistant"; text: string };
 
-function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; project: Project; onBack: () => void; onProjectUpdated: (project: Project) => void }) {
+function ChatSvg({ className }: { className?: string }) {
+  return (
+    <svg className={className} width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M22 5C22 6.65685 20.6569 8 19 8C17.3431 8 16 6.65685 16 5C16 3.34315 17.3431 2 19 2C20.6569 2 22 3.34315 22 5Z" fill="currentColor" />
+      <path opacity="0.6" d="M15.6361 2.01096C15.0111 2 14.3051 2 13.5 2H10.5C7.22657 2 5.58985 2 4.38751 2.7368C3.71473 3.14908 3.14908 3.71473 2.7368 4.38751C2 5.58985 2 7.22657 2 10.5V11.5C2 13.8297 2 14.9946 2.3806 15.9134C2.88807 17.1386 3.86144 18.1119 5.08658 18.6194C5.74689 18.8929 6.53422 18.9698 7.78958 18.9915C8.63992 19.0061 9.06509 19.0134 9.40279 19.2098C9.74049 19.4063 9.95073 19.7614 10.3712 20.4718L10.9133 21.3877C11.3965 22.204 12.6035 22.204 13.0867 21.3877L13.6288 20.4718C14.0492 19.7614 14.2595 19.4062 14.5972 19.2098C14.9349 19.0134 15.36 19.0061 16.2104 18.9915C17.4658 18.9698 18.2531 18.8929 18.9134 18.6194C20.1386 18.1119 21.1119 17.1386 21.6194 15.9134C22 14.9946 22 13.8297 22 11.5V10.5C22 9.69494 22 8.98889 21.989 8.36394C21.1942 9.07068 20.1473 9.5 19 9.5C16.5147 9.5 14.5 7.48528 14.5 5C14.5 3.85275 14.9293 2.80577 15.6361 2.01096Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+function FolderSvg({ className }: { className?: string }) {
+  return (
+    <svg className={className} width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path opacity="0.6" d="M22 14V11.7979C22 9.16554 22 7.84935 21.2305 6.99383C21.1598 6.91514 21.0849 6.84024 21.0062 6.76946C20.1506 6 18.8345 6 16.2021 6H15.8284C14.6747 6 14.0979 6 13.5604 5.84678C13.2651 5.7626 12.9804 5.64471 12.7121 5.49543C12.2237 5.22367 11.8158 4.81578 11 4L10.4497 3.44975C10.1763 3.17633 10.0396 3.03961 9.89594 2.92051C9.27652 2.40704 8.51665 2.09229 7.71557 2.01738C7.52976 2 7.33642 2 6.94975 2C6.06722 2 5.62595 2 5.25839 2.06935C3.64031 2.37464 2.37464 3.64031 2.06935 5.25839C2 5.62595 2 6.06722 2 6.94975V14C2 17.7712 2 19.6569 3.17157 20.8284C4.34315 22 6.22876 22 10 22H14C17.7712 22 19.6569 22 20.8284 20.8284C22 19.6569 22 17.7712 22 14Z" fill="currentColor" />
+      <path d="M12.25 10C12.25 9.58579 12.5858 9.25 13 9.25H18C18.4142 9.25 18.75 9.58579 18.75 10C18.75 10.4142 18.4142 10.75 18 10.75H13C12.5858 10.75 12.25 10.4142 12.25 10Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function ProjectPage({
+  user,
+  project,
+  initialView = "chat",
+  onViewChange,
+  onBack,
+  onProjectUpdated,
+}: {
+  user: User;
+  project: Project;
+  initialView?: "chat" | "files";
+  onViewChange?: (view: "chat" | "files") => void;
+  onBack: () => void;
+  onProjectUpdated: (project: Project) => void;
+}) {
   const [title, setTitle] = React.useState(project.title);
+  const [activeView, setActiveView] = React.useState<"chat" | "files">(initialView);
   const [sources, setSources] = React.useState<ProjectSource[]>([]);
   const [sourceQuery, setSourceQuery] = React.useState("");
   const [message, setMessage] = React.useState("");
   const [messages, setMessages] = React.useState<ChatMessage[]>([]);
   const [savedOutputs, setSavedOutputs] = React.useState<ChatMessage[]>([]);
-  const [showAddSource, setShowAddSource] = React.useState(false);
   const [showSettings, setShowSettings] = React.useState(false);
   const { confirm, dialog: askDialog } = useAskDialog();
   const [sourceUrl, setSourceUrl] = React.useState("");
-  const [panelWidths, setPanelWidths] = React.useState({ left: 320, right: 360 });
+  const [panelWidths, setPanelWidths] = React.useState({ right: 360 });
   const fileInput = React.useRef<HTMLInputElement>(null);
   const projectGrid = React.useRef<HTMLDivElement>(null);
   const savedTitle = React.useRef(project.title);
 
   const filteredSources = sources.filter((source) => source.name.toLowerCase().includes(sourceQuery.toLowerCase()));
+
+  React.useEffect(() => {
+    setActiveView(initialView);
+  }, [initialView]);
+
+  function switchView(view: "chat" | "files") {
+    setActiveView(view);
+    onViewChange?.(view);
+  }
 
   React.useEffect(() => {
     setTitle(project.title);
@@ -702,7 +786,6 @@ function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; 
     if (!files?.length) return;
     const incoming = Array.from(files).map((file, index) => ({ id: Date.now() + index, name: file.name, meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Local file` }));
     setSources((current) => [...current, ...incoming]);
-    setShowAddSource(false);
   }
 
   async function removeSource(source: ProjectSource) {
@@ -718,7 +801,6 @@ function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; 
     try { label = new URL(value.startsWith("http") ? value : `https://${value}`).hostname; } catch { /* Keep the entered label. */ }
     setSources((current) => [...current, { id: Date.now(), name: label, meta: "Website · Added now" }]);
     setSourceUrl("");
-    setShowAddSource(false);
   }
 
   function sendMessage() {
@@ -735,15 +817,14 @@ function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; 
     setMessage("");
   }
 
-  function clampPanelWidth(side: "left" | "right", proposed: number, widths = panelWidths) {
-    const minimum = side === "left" ? 230 : 280;
-    const otherWidth = side === "left" ? widths.right : widths.left;
+  function clampPanelWidth(proposed: number, widths = panelWidths) {
+    const minimum = 280;
     const availableWidth = projectGrid.current?.clientWidth ?? 1200;
-    const maximum = Math.max(minimum, availableWidth - otherWidth - 408);
+    const maximum = Math.max(minimum, availableWidth - 56 - 408);
     return Math.min(maximum, Math.max(minimum, proposed));
   }
 
-  function startResize(side: "left" | "right", event: React.PointerEvent<HTMLDivElement>) {
+  function startResize(side: "right", event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
     event.preventDefault();
     const startX = event.clientX;
@@ -752,8 +833,8 @@ function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; 
 
     function movePanel(moveEvent: PointerEvent) {
       const distance = moveEvent.clientX - startX;
-      const proposed = side === "left" ? startingWidths.left + distance : startingWidths.right - distance;
-      setPanelWidths({ ...startingWidths, [side]: clampPanelWidth(side, proposed, startingWidths) });
+      const proposed = startingWidths.right - distance;
+      setPanelWidths({ right: clampPanelWidth(proposed, startingWidths) });
     }
 
     function finishResize() {
@@ -768,12 +849,12 @@ function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; 
     window.addEventListener("pointercancel", finishResize);
   }
 
-  function resizeWithKeyboard(side: "left" | "right", event: React.KeyboardEvent<HTMLDivElement>) {
+  function resizeWithKeyboard(side: "right", event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
     const direction = event.key === "ArrowRight" ? 1 : -1;
-    const delta = side === "left" ? direction * 20 : direction * -20;
-    setPanelWidths((current) => ({ ...current, [side]: clampPanelWidth(side, current[side] + delta, current) }));
+    const delta = direction * -20;
+    setPanelWidths((current) => ({ right: clampPanelWidth(current.right + delta, current) }));
   }
 
   return <main className="project-page">
@@ -788,69 +869,216 @@ function ProjectPage({ user, project, onBack, onProjectUpdated }: { user: User; 
       </div>
     </header>
 
-    <div ref={projectGrid} className="project-grid" style={{ "--left-panel-width": `${panelWidths.left}px`, "--right-panel-width": `${panelWidths.right}px` } as React.CSSProperties}>
-      <section className="project-panel sources-panel">
-        <PanelHeader title="Sources" action="◫" />
-        <div className="source-tools">
-          <button className="outlined-wide" onClick={() => setShowAddSource(true)}><span>+</span> Add sources</button>
-          <label className="source-search"><span>⌕</span><input value={sourceQuery} onChange={(event) => setSourceQuery(event.target.value)} placeholder="Search your sources" /></label>
-        </div>
-        <div className="source-list">
-          {filteredSources.length ? filteredSources.map((source) => <article className="source-item" key={source.id}><span className="file-mark">▤</span><div><strong>{source.name}</strong><small>{source.meta}</small></div><button onClick={() => removeSource(source)} aria-label={`Remove ${source.name}`}>×</button></article>) : <EmptySources onAdd={() => setShowAddSource(true)} />}
-        </div>
-      </section>
-
-      <div className="panel-resizer" role="separator" aria-label="Resize sources panel" aria-orientation="vertical" aria-valuemin={230} aria-valuenow={panelWidths.left} tabIndex={0} onPointerDown={(event) => startResize("left", event)} onKeyDown={(event) => resizeWithKeyboard("left", event)}><span /></div>
-
-      <section className="project-panel chat-panel">
-        <PanelHeader title="Chat" action="⋮" />
-        <div className={`chat-content ${messages.length ? "has-messages" : ""}`}>
-          {messages.length ? <div className="message-list">{messages.map((item) => <article className={`chat-message ${item.role}`} key={item.id}><span>{item.role === "assistant" ? "EA" : user.username.charAt(0).toUpperCase()}</span><p>{item.text}</p></article>)}</div> : <div className="project-intro">
-            <span className="project-book">EA<i /></span>
-            <p className="intro-kicker">MULTI-EXPERT WORKSPACE</p>
-            <h1>{title}</h1>
-            <p>{sources.length} sources · Academic, Requirement &amp; Enterprise experts ready</p>
-            <div className="intro-hint"><span>✦</span><div><strong>Start with a question</strong><small>Your experts will compare evidence, surface conflicts, and build one trusted answer.</small></div></div>
-          </div>}
-        </div>
-        <div className="chat-composer">
-          <textarea rows={1} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); } }} placeholder="Ask your expert team..." />
-          <div className="composer-meta"><span>{sources.length} source{sources.length === 1 ? "" : "s"}</span><span>·</span><span>3 experts</span></div>
-          <button onClick={sendMessage} disabled={!message.trim()} aria-label="Send message">↑</button>
-        </div>
-      </section>
-
-      <div className="panel-resizer" role="separator" aria-label="Resize expert studio panel" aria-orientation="vertical" aria-valuemin={280} aria-valuenow={panelWidths.right} tabIndex={0} onPointerDown={(event) => startResize("right", event)} onKeyDown={(event) => resizeWithKeyboard("right", event)}><span /></div>
-
-      <section className="project-panel studio-panel">
-        <PanelHeader title="Expert Studio" />
-        <div className="studio-output">
-          {savedOutputs.length ? <div className="output-list"><p className="studio-label">SAVED OUTPUTS</p>{savedOutputs.map((output) => <article key={output.id}><span>EA</span><p>{output.text}</p></article>)}</div> : <div className="studio-empty"><span>✦</span><strong>Expert outputs will be saved here</strong><p>Responses generated in Chat will appear here automatically.</p></div>}
+    <div
+      ref={projectGrid}
+      className={`project-grid view-${activeView}`}
+      style={{
+        "--right-panel-width": `${panelWidths.right}px`,
+      } as React.CSSProperties}
+    >
+      {/* Left Navigation: LLM & File System */}
+      <section className="project-panel kb-nav-panel">
+        <div className="kb-nav-buttons" role="tablist" aria-label="Views">
+          <button
+            type="button"
+            role="tab"
+            aria-label="LLM"
+            aria-selected={activeView === "chat"}
+            className={`kb-btn ${activeView === "chat" ? "active" : ""}`}
+            onClick={() => switchView("chat")}
+            title="LLM"
+          >
+            <ChatSvg className="kb-btn-svg" />
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-label="File System"
+            aria-selected={activeView === "files"}
+            className={`kb-btn ${activeView === "files" ? "active" : ""}`}
+            onClick={() => switchView("files")}
+            title="File System"
+          >
+            <FolderSvg className="kb-btn-svg" />
+          </button>
         </div>
       </section>
+
+      {activeView === "chat" ? (
+        <>
+          <section className="project-panel chat-panel">
+            <PanelHeader title="Chat" action="⋮" />
+            <div className={`chat-content ${messages.length ? "has-messages" : ""}`}>
+              {messages.length ? (
+                <div className="message-list">
+                  {messages.map((item) => (
+                    <article className={`chat-message ${item.role}`} key={item.id}>
+                      <span>{item.role === "assistant" ? "EA" : user.username.charAt(0).toUpperCase()}</span>
+                      <p>{item.text}</p>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="project-intro">
+                  <span className="project-book">EA<i /></span>
+                  <p className="intro-kicker">MULTI-EXPERT WORKSPACE</p>
+                  <h1>{title}</h1>
+                  <p>{sources.length} source{sources.length === 1 ? "" : "s"} · Academic, Requirement &amp; Enterprise experts ready</p>
+                  <div className="intro-hint">
+                    <span>✦</span>
+                    <div>
+                      <strong>Start with a question</strong>
+                      <small>Your experts will compare evidence, surface conflicts, and build one trusted answer.</small>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="chat-composer">
+              <textarea
+                rows={1}
+                value={message}
+                onChange={(event) => setMessage(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    sendMessage();
+                  }
+                }}
+                placeholder="Ask your expert team..."
+              />
+              <div className="composer-meta">
+                <span>{sources.length} source{sources.length === 1 ? "" : "s"}</span>
+                <span>·</span>
+                <span>3 experts</span>
+              </div>
+              <button onClick={sendMessage} disabled={!message.trim()} aria-label="Send message">↑</button>
+            </div>
+          </section>
+
+          <div
+            className="panel-resizer"
+            role="separator"
+            aria-label="Resize expert studio panel"
+            aria-orientation="vertical"
+            aria-valuemin={280}
+            aria-valuenow={panelWidths.right}
+            tabIndex={0}
+            onPointerDown={(event) => startResize("right", event)}
+            onKeyDown={(event) => resizeWithKeyboard("right", event)}
+          ><span /></div>
+
+          <section className="project-panel studio-panel">
+            <PanelHeader title="Expert Studio" />
+            <div className="studio-output">
+              {savedOutputs.length ? (
+                <div className="output-list">
+                  <p className="studio-label">SAVED OUTPUTS</p>
+                  {savedOutputs.map((output) => (
+                    <article key={output.id}>
+                      <span>EA</span>
+                      <p>{output.text}</p>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="studio-empty">
+                  <span>✦</span>
+                  <strong>Expert outputs will be saved here</strong>
+                  <p>Responses generated in Chat will appear here automatically.</p>
+                </div>
+              )}
+            </div>
+          </section>
+        </>
+      ) : (
+        <section className="project-panel files-panel">
+          <div className="fs-toolbar">
+            <button
+              type="button"
+              className="fs-add-btn"
+              onClick={() => fileInput.current?.click()}
+            >
+              Add file
+            </button>
+            <div className="fs-filter">
+              <input
+                type="text"
+                value={sourceQuery}
+                onChange={(e) => setSourceQuery(e.target.value)}
+                placeholder="Filter..."
+                aria-label="Filter files"
+              />
+              {sourceQuery && (
+                <button
+                  type="button"
+                  className="fs-filter-clear"
+                  onClick={() => setSourceQuery("")}
+                  aria-label="Clear filter"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div
+            className="fs-body"
+            onDragOver={(e) => { e.preventDefault(); }}
+            onDrop={(e) => {
+              e.preventDefault();
+              addFiles(e.dataTransfer.files);
+            }}
+          >
+            {filteredSources.length ? (
+              <div className="fs-grid">
+                {filteredSources.map((source) => (
+                  <div className="fs-card" key={source.id}>
+                    <div className="fs-card-top">
+                      <span className="fs-card-ext">
+                        {source.name.includes(".") ? source.name.split(".").pop()?.toUpperCase() : "FILE"}
+                      </span>
+                      <button
+                        type="button"
+                        className="fs-card-del"
+                        onClick={() => removeSource(source)}
+                        aria-label={`Delete ${source.name}`}
+                        title="Delete file"
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <div className="fs-card-name" title={source.name}>
+                      {source.name}
+                    </div>
+                    <div className="fs-card-meta">
+                      {source.meta}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="fs-empty">
+                {sources.length ? (
+                  <p>No files match “{sourceQuery}”</p>
+                ) : (
+                  <p>No files yet. Click "Add file" to upload.</p>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
     </div>
 
     {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
-
     {askDialog}
-
-    {showAddSource && <div className="dialog-backdrop" role="presentation" onMouseDown={() => setShowAddSource(false)}><section className="source-dialog" role="dialog" aria-modal="true" aria-labelledby="source-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
-      <button className="dialog-close" onClick={() => setShowAddSource(false)} aria-label="Close">×</button>
-      <p className="dialog-kicker">GROUND YOUR ANSWERS</p><h2 id="source-dialog-title">Add a source</h2><p>Upload project material or add a website for your experts to review.</p>
-      <input ref={fileInput} className="hidden-file" type="file" multiple accept=".pdf,.doc,.docx,.txt,.md,.csv" onChange={(event) => addFiles(event.target.files)} />
-      <button className="upload-source" onClick={() => fileInput.current?.click()}><span>⇧</span><strong>Upload files</strong><small>PDF, Word, text, Markdown or CSV</small></button>
-      <div className="dialog-or"><span>or add a website</span></div>
-      <div className="url-row"><input value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") addWebsite(); }} placeholder="https://example.com/article" /><button onClick={addWebsite}>Add</button></div>
-    </section></div>}
+    <input ref={fileInput} className="hidden-file" type="file" multiple accept=".pdf,.doc,.docx,.txt,.md,.csv" onChange={(event) => addFiles(event.target.files)} />
   </main>;
 }
 
 function PanelHeader({ title, action }: { title: string; action?: string }) {
   return <header className="panel-header"><h2>{title}</h2>{action && <button aria-label={`${title} panel options`}>{action}</button>}</header>;
-}
-
-function EmptySources({ onAdd }: { onAdd: () => void }) {
-  return <div className="source-empty"><span>▤</span><strong>Saved sources will appear here</strong><p>Add files, websites, or notes. Then ask questions grounded in your material.</p><button onClick={onAdd}>Add your first source</button></div>;
 }
 
 function AgentCard({ index, title, description, symbol }: { index: string; title: string; description: string; symbol: string }) { return <article className="agent-card"><span className="agent-symbol">{symbol}<i /></span><div><span className="agent-index">{index}</span><h3>{title}</h3><p>{description}</p></div><span className="agent-arrow" aria-hidden="true">{"\u2197"}</span></article>; }
