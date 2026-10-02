@@ -106,6 +106,25 @@ def initialize_database() -> None:
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_settings (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                user_id BIGINT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+                embedding_provider VARCHAR(50) NOT NULL DEFAULT 'ollama',
+                embedding_base_url TEXT NOT NULL DEFAULT 'http://localhost:11434',
+                embedding_model VARCHAR(100) NOT NULL DEFAULT 'nomic-embed-text',
+                embedding_dimension INT NOT NULL DEFAULT 768,
+                embedding_api_key TEXT NOT NULL DEFAULT '',
+                chat_provider VARCHAR(50) NOT NULL DEFAULT 'ollama',
+                chat_base_url TEXT NOT NULL DEFAULT 'http://localhost:11434',
+                chat_model VARCHAR(100) NOT NULL DEFAULT 'llama3.2',
+                chat_api_key TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
         migration = connection.execute(
             """INSERT INTO schema_migrations (name) VALUES ('remove_default_test_user_v1')
                ON CONFLICT (name) DO NOTHING RETURNING name"""
@@ -321,3 +340,73 @@ def remove_project_from_collection(collection_id: int, project_id: int, user_id:
             (collection_id,),
         )
         return True
+
+
+def get_user_settings(user_id: int) -> dict:
+    with connect() as connection:
+        row = connection.execute(
+            """SELECT user_id, embedding_provider, embedding_base_url, embedding_model,
+                      embedding_dimension, embedding_api_key, chat_provider, chat_base_url,
+                      chat_model, chat_api_key, created_at, updated_at
+               FROM user_settings WHERE user_id = %s""",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            row = connection.execute(
+                """INSERT INTO user_settings (user_id)
+                   VALUES (%s)
+                   ON CONFLICT (user_id) DO UPDATE SET updated_at = CURRENT_TIMESTAMP
+                   RETURNING user_id, embedding_provider, embedding_base_url, embedding_model,
+                             embedding_dimension, embedding_api_key, chat_provider, chat_base_url,
+                             chat_model, chat_api_key, created_at, updated_at""",
+                (user_id,),
+            ).fetchone()
+        return row
+
+
+def update_user_settings(
+    user_id: int,
+    embedding_provider: str,
+    embedding_base_url: str,
+    embedding_model: str,
+    embedding_dimension: int,
+    embedding_api_key: str = "",
+    chat_provider: str = "ollama",
+    chat_base_url: str = "http://localhost:11434",
+    chat_model: str = "llama3.2",
+    chat_api_key: str = "",
+) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """INSERT INTO user_settings (
+                   user_id, embedding_provider, embedding_base_url, embedding_model,
+                   embedding_dimension, embedding_api_key, chat_provider, chat_base_url,
+                   chat_model, chat_api_key, updated_at
+               ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+               ON CONFLICT (user_id) DO UPDATE SET
+                   embedding_provider = EXCLUDED.embedding_provider,
+                   embedding_base_url = EXCLUDED.embedding_base_url,
+                   embedding_model = EXCLUDED.embedding_model,
+                   embedding_dimension = EXCLUDED.embedding_dimension,
+                   embedding_api_key = EXCLUDED.embedding_api_key,
+                   chat_provider = EXCLUDED.chat_provider,
+                   chat_base_url = EXCLUDED.chat_base_url,
+                   chat_model = EXCLUDED.chat_model,
+                   chat_api_key = EXCLUDED.chat_api_key,
+                   updated_at = CURRENT_TIMESTAMP
+               RETURNING user_id, embedding_provider, embedding_base_url, embedding_model,
+                         embedding_dimension, embedding_api_key, chat_provider, chat_base_url,
+                         chat_model, chat_api_key, created_at, updated_at""",
+            (
+                user_id,
+                embedding_provider,
+                embedding_base_url,
+                embedding_model,
+                embedding_dimension,
+                embedding_api_key,
+                chat_provider,
+                chat_base_url,
+                chat_model,
+                chat_api_key,
+            ),
+        ).fetchone()

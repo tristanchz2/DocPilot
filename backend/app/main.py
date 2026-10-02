@@ -1,8 +1,38 @@
-import os
+import json
 import logging
+import os
 import re
+import ssl
+import time
+import urllib.error
+import urllib.request
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+
+def get_ssl_context() -> ssl.SSLContext:
+    # 1. Allow developer to explicitly bypass SSL verification in .env if using proxies/self-signed certs
+    if os.getenv("SSL_VERIFY", "true").lower() in ("false", "0", "no", "off"):
+        ctx = ssl._create_unverified_context()
+        return ctx
+
+    # 2. Check if user specified a custom CA bundle in .env
+    custom_ca = os.getenv("SSL_CERT_FILE") or os.getenv("REQUESTS_CA_BUNDLE")
+    if custom_ca and os.path.exists(custom_ca):
+        try:
+            return ssl.create_default_context(cafile=custom_ca)
+        except Exception:
+            pass
+
+    # 3. Default to Mozilla root certificates via certifi
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        try:
+            return ssl.create_default_context()
+        except Exception:
+            return ssl._create_unverified_context()
+
 
 import psycopg
 import redis
@@ -22,6 +52,7 @@ from .database import (
     find_project_by_id,
     find_user_by_email,
     find_user_by_id,
+    get_user_settings,
     initialize_database,
     list_collections,
     list_projects,
@@ -30,6 +61,7 @@ from .database import (
     update_password,
     update_profile,
     update_project,
+    update_user_settings,
     verify_user,
 )
 
@@ -180,6 +212,66 @@ class ResetPasswordRequest(BaseModel):
         return validate_password_strength(value)
 
 
+class SettingsResponse(BaseModel):
+    user_id: int
+    embedding_provider: str
+    embedding_base_url: str
+    embedding_model: str
+    embedding_dimension: int
+    embedding_api_key: str = ""
+    chat_provider: str = "ollama"
+    chat_base_url: str = "http://localhost:11434"
+    chat_model: str = "llama3.2"
+    chat_api_key: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+
+class SettingsUpdateRequest(BaseModel):
+    embedding_provider: str = Field(default="ollama", max_length=50)
+    embedding_base_url: str = Field(default="http://localhost:11434", max_length=500)
+    embedding_model: str = Field(min_length=1, max_length=100)
+    embedding_dimension: int = Field(ge=1, le=16384)
+    embedding_api_key: str = Field(default="", max_length=500)
+    chat_provider: str = Field(default="ollama", max_length=50)
+    chat_base_url: str = Field(default="http://localhost:11434", max_length=500)
+    chat_model: str = Field(default="llama3.2", max_length=100)
+    chat_api_key: str = Field(default="", max_length=500)
+
+    @field_validator("embedding_base_url", "chat_base_url")
+    @classmethod
+    def validate_url(cls, v: str) -> str:
+        v = v.strip().rstrip("/")
+        if not (v.startswith("http://") or v.startswith("https://")):
+            raise ValueError("Base URL must start with http:// or https://")
+        return v
+
+    @field_validator("embedding_model", "chat_model")
+    @classmethod
+    def validate_model_name(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Model name cannot be empty")
+        return v
+
+
+class TestEmbeddingRequest(BaseModel):
+    provider: str = Field(default="ollama")
+    base_url: str = Field(default="http://localhost:11434")
+    model: str = Field(min_length=1)
+    dimension: int = Field(default=768, ge=1)
+    api_key: str = Field(default="")
+    test_prompt: str | None = Field(default="Knowledge Hub vector search test query")
+
+
+class TestChatRequest(BaseModel):
+    provider: str = Field(default="ollama")
+    base_url: str = Field(default="http://localhost:11434")
+    model: str = Field(min_length=1)
+    prompt: str = Field(default="Respond with a short greeting and confirm Knowledge Hub LLM is connected.")
+    api_key: str = Field(default="")
+
+
 class VerifyEmailRequest(BaseModel):
     email: EmailStr
     code: str = Field(default="")
@@ -290,6 +382,341 @@ def patch_me(payload: ProfileUpdateRequest, user: dict = Depends(current_user)) 
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     return public_user(updated)
+
+
+@app.get("/api/settings", response_model=SettingsResponse)
+def get_settings(user: dict = Depends(current_user)) -> dict:
+    return get_user_settings(user["id"])
+
+
+@app.patch("/api/settings", response_model=SettingsResponse)
+def patch_settings(payload: SettingsUpdateRequest, user: dict = Depends(current_user)) -> dict:
+    return update_user_settings(
+        user_id=user["id"],
+        embedding_provider=payload.embedding_provider,
+        embedding_base_url=payload.embedding_base_url,
+        embedding_model=payload.embedding_model,
+        embedding_dimension=payload.embedding_dimension,
+        embedding_api_key=payload.embedding_api_key,
+        chat_provider=payload.chat_provider,
+        chat_base_url=payload.chat_base_url,
+        chat_model=payload.chat_model,
+        chat_api_key=payload.chat_api_key,
+    )
+
+
+@app.post("/api/settings/test-embedding")
+def test_embedding(payload: TestEmbeddingRequest, user: dict = Depends(current_user)) -> dict:
+    provider = payload.provider.strip().lower()
+    base_url = payload.base_url.strip().rstrip("/")
+    model = payload.model.strip()
+    test_prompt = (payload.test_prompt or "").strip() or "Knowledge Hub vector search test query"
+
+    if provider == "ollama":
+        available_models = []
+        try:
+            req = urllib.request.Request(f"{base_url}/api/tags", headers={"User-Agent": "KnowledgeHub/1.0"})
+            with urllib.request.urlopen(req, timeout=5) as response:
+                tags_data = json.loads(response.read().decode("utf-8"))
+                available_models = [m.get("name", "") for m in tags_data.get("models", [])]
+        except urllib.error.URLError:
+            hint = ""
+            if "localhost" in base_url or "127.0.0.1" in base_url:
+                hint = " If running backend inside Docker, try using 'http://host.docker.internal:11434'."
+            return {
+                "success": False,
+                "status": "failed",
+                "message": f"Cannot connect to Ollama at {base_url}. Make sure Ollama is running ('ollama serve').{hint}",
+                "available_models": [],
+                "raw_output": f"Connection refused to {base_url}/api/tags.{hint}",
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "status": "failed",
+                "message": f"Error contacting Ollama: {str(e)}",
+                "available_models": [],
+                "raw_output": str(e),
+            }
+
+        start_time = time.time()
+        used_model = model or (available_models[0] if available_models else "nomic-embed-text")
+        embed_endpoints = [
+            (f"{base_url}/api/embeddings", {"model": used_model, "prompt": test_prompt}),
+            (f"{base_url}/api/embed", {"model": used_model, "input": test_prompt}),
+        ]
+        last_error = None
+        detected_dim = None
+        sample_vector = None
+
+        for endpoint, body in embed_endpoints:
+            try:
+                data_bytes = json.dumps(body).encode("utf-8")
+                req = urllib.request.Request(
+                    endpoint,
+                    data=data_bytes,
+                    headers={"Content-Type": "application/json", "User-Agent": "KnowledgeHub/1.0"},
+                )
+                with urllib.request.urlopen(req, timeout=15) as response:
+                    res = json.loads(response.read().decode("utf-8"))
+                    raw_vec = None
+                    if "embedding" in res and isinstance(res["embedding"], list):
+                        raw_vec = res["embedding"]
+                    elif "embeddings" in res and isinstance(res["embeddings"], list) and len(res["embeddings"]) > 0:
+                        raw_vec = res["embeddings"][0]
+
+                    if raw_vec is not None:
+                        detected_dim = len(raw_vec)
+                        sample_vector = [round(float(v), 5) for v in raw_vec[:8]]
+                        break
+            except urllib.error.HTTPError as e:
+                try:
+                    err_payload = json.loads(e.read().decode("utf-8"))
+                    last_error = err_payload.get("error", e.reason)
+                except Exception:
+                    last_error = str(e.reason)
+            except Exception as e:
+                last_error = str(e)
+
+        latency_ms = round((time.time() - start_time) * 1000, 1)
+
+        if detected_dim is not None:
+            dim_match = detected_dim == payload.dimension
+            msg = (
+                f"Model '{used_model}' returned {detected_dim}-dimensional vector ({latency_ms}ms)."
+                if dim_match
+                else f"Model generated {detected_dim} dimensions, but configured is {payload.dimension}."
+            )
+            raw_out = (
+                f"> Endpoint: {base_url}/api/embeddings\n"
+                f"> Model: {used_model}\n"
+                f"> Prompt: \"{test_prompt}\"\n"
+                f"> Status: 200 OK ({latency_ms}ms)\n"
+                f"> Dimension: {detected_dim} floats [{'MATCH' if dim_match else 'MISMATCH - configured ' + str(payload.dimension)}]\n"
+                f"> Sample Vector [0..7]:\n  {sample_vector}"
+            )
+            return {
+                "success": True,
+                "status": "verified" if dim_match else "mismatch",
+                "message": msg,
+                "detected_dimension": detected_dim,
+                "dimension_match": dim_match,
+                "latency_ms": latency_ms,
+                "available_models": available_models,
+                "detected_model": used_model,
+                "sample_vector": sample_vector,
+                "tested_prompt": test_prompt,
+                "raw_output": raw_out,
+            }
+        elif available_models:
+            raw_out = (
+                f"> Endpoint: {base_url}/api/tags\n"
+                f"> Status: 200 OK\n"
+                f"> Available models in Ollama: {available_models}\n"
+                f"> Note: '{used_model}' did not return embeddings ({last_error or 'not an embedding model'}).\n"
+                f"> Tip: Run 'ollama pull nomic-embed-text' if you need a dedicated embedding model."
+            )
+            return {
+                "success": True,
+                "status": "models_found",
+                "message": f"Connected to Ollama! Found {len(available_models)} model(s). Model '{used_model}' did not generate embeddings ({last_error or 'pull or select an embedding model'}).",
+                "available_models": available_models,
+                "detected_model": used_model,
+                "raw_output": raw_out,
+            }
+        else:
+            return {
+                "success": False,
+                "status": "failed",
+                "message": f"Failed generating test embedding with '{model}': {last_error or 'unknown error'}.",
+                "available_models": available_models,
+                "raw_output": f"Embedding error: {last_error or 'unknown error'}",
+            }
+
+    elif provider in ("openai", "custom", "online"):
+        if not payload.api_key.strip():
+            return {
+                "success": False,
+                "status": "failed",
+                "message": "API Key is required for online models. Please enter your API Key.",
+                "available_models": [],
+                "raw_output": "Error: Missing API Key for online model endpoint.",
+            }
+        start_time = time.time()
+        endpoint = base_url if base_url.endswith("/embeddings") else f"{base_url}/embeddings"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {payload.api_key.strip()}",
+            "User-Agent": "KnowledgeHub/1.0",
+        }
+        body = json.dumps({"model": model, "input": test_prompt}).encode("utf-8")
+        req = urllib.request.Request(endpoint, data=body, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15, context=get_ssl_context()) as response:
+                res = json.loads(response.read().decode("utf-8"))
+                embedding = res.get("data", [{}])[0].get("embedding", [])
+                detected_dim = len(embedding)
+                sample_vector = [round(float(v), 5) for v in embedding[:8]]
+                latency_ms = round((time.time() - start_time) * 1000, 1)
+                dim_match = detected_dim == payload.dimension
+                raw_out = (
+                    f"> Endpoint: {endpoint}\n"
+                    f"> Model: {model}\n"
+                    f"> Prompt: \"{test_prompt}\"\n"
+                    f"> Status: 200 OK ({latency_ms}ms)\n"
+                    f"> Dimension: {detected_dim} floats [{'MATCH' if dim_match else 'MISMATCH'}]\n"
+                    f"> Sample Vector [0..7]:\n  {sample_vector}"
+                )
+                return {
+                    "success": True,
+                    "status": "verified" if dim_match else "mismatch",
+                    "message": f"Connection successful! Model '{model}' returned {detected_dim}-dimensional vector ({latency_ms}ms).",
+                    "detected_dimension": detected_dim,
+                    "dimension_match": dim_match,
+                    "latency_ms": latency_ms,
+                    "available_models": [],
+                    "detected_model": model,
+                    "sample_vector": sample_vector,
+                    "tested_prompt": test_prompt,
+                    "raw_output": raw_out,
+                }
+        except urllib.error.HTTPError as e:
+            try:
+                raw_err = e.read().decode("utf-8")
+                parsed = json.loads(raw_err)
+                if isinstance(parsed, dict) and "error" in parsed:
+                    err_msg = parsed["error"].get("message", raw_err) if isinstance(parsed["error"], dict) else str(parsed["error"])
+                elif isinstance(parsed, list) and len(parsed) > 0 and "error" in parsed[0]:
+                    err_msg = parsed[0]["error"].get("message", raw_err) if isinstance(parsed[0]["error"], dict) else str(parsed[0]["error"])
+                else:
+                    err_msg = raw_err
+            except Exception:
+                err_msg = str(e)
+            return {
+                "success": False,
+                "status": "failed",
+                "message": f"API error ({e.code}): {err_msg}",
+                "available_models": [],
+                "raw_output": f"HTTP {e.code} Error:\n{err_msg}",
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "status": "failed",
+                "message": f"Connection failed: {str(e)}",
+                "available_models": [],
+                "raw_output": str(e),
+            }
+
+    return {
+        "success": False,
+        "status": "failed",
+        "message": f"Unsupported provider: {provider}",
+        "available_models": [],
+        "raw_output": f"Unsupported provider: {provider}",
+    }
+
+
+@app.post("/api/settings/test-chat")
+def test_chat(payload: TestChatRequest, user: dict = Depends(current_user)) -> dict:
+    provider = payload.provider.strip().lower()
+    base_url = payload.base_url.strip().rstrip("/")
+    model = payload.model.strip()
+    prompt = payload.prompt.strip() or "Respond with a short greeting and confirm Knowledge Hub LLM is connected."
+
+    start_time = time.time()
+    if provider == "ollama":
+        endpoint = f"{base_url}/api/generate"
+        body = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode("utf-8")
+        req = urllib.request.Request(endpoint, data=body, headers={"Content-Type": "application/json", "User-Agent": "KnowledgeHub/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                res = json.loads(response.read().decode("utf-8"))
+                latency_ms = round((time.time() - start_time) * 1000, 1)
+                reply = res.get("response", "").strip()
+                raw_out = (
+                    f"> Endpoint: {endpoint}\n"
+                    f"> Model: {model}\n"
+                    f"> Prompt: \"{prompt}\"\n"
+                    f"> Status: 200 OK ({latency_ms}ms)\n"
+                    f"> Output:\n{reply}"
+                )
+                return {
+                    "success": True,
+                    "status": "verified",
+                    "message": f"LLM responded in {latency_ms}ms.",
+                    "response_text": reply,
+                    "latency_ms": latency_ms,
+                    "model": model,
+                    "raw_output": raw_out,
+                }
+        except urllib.error.HTTPError as e:
+            try:
+                err_text = e.read().decode("utf-8")
+            except Exception:
+                err_text = str(e)
+            return {"success": False, "status": "failed", "message": f"Ollama error: {err_text}", "raw_output": err_text}
+        except Exception as e:
+            return {"success": False, "status": "failed", "message": f"Failed contacting Ollama: {str(e)}", "raw_output": str(e)}
+
+    elif provider in ("openai", "custom", "online"):
+        if not payload.api_key.strip():
+            return {
+                "success": False,
+                "status": "failed",
+                "message": "API Key is required for online models. Please enter your API Key.",
+                "raw_output": "Error: Missing API Key for online model endpoint.",
+            }
+        endpoint = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {payload.api_key.strip()}",
+            "User-Agent": "KnowledgeHub/1.0",
+        }
+        body = json.dumps({
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 80,
+        }).encode("utf-8")
+        req = urllib.request.Request(endpoint, data=body, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=30, context=get_ssl_context()) as response:
+                res = json.loads(response.read().decode("utf-8"))
+                latency_ms = round((time.time() - start_time) * 1000, 1)
+                reply = res.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                raw_out = (
+                    f"> Endpoint: {endpoint}\n"
+                    f"> Model: {model}\n"
+                    f"> Prompt: \"{prompt}\"\n"
+                    f"> Status: 200 OK ({latency_ms}ms)\n"
+                    f"> Output:\n{reply}"
+                )
+                return {
+                    "success": True,
+                    "status": "verified",
+                    "message": f"LLM responded in {latency_ms}ms.",
+                    "response_text": reply,
+                    "latency_ms": latency_ms,
+                    "model": model,
+                    "raw_output": raw_out,
+                }
+        except urllib.error.HTTPError as e:
+            try:
+                raw_err = e.read().decode("utf-8")
+                parsed = json.loads(raw_err)
+                if isinstance(parsed, dict) and "error" in parsed:
+                    err_msg = parsed["error"].get("message", raw_err) if isinstance(parsed["error"], dict) else str(parsed["error"])
+                elif isinstance(parsed, list) and len(parsed) > 0 and "error" in parsed[0]:
+                    err_msg = parsed[0]["error"].get("message", raw_err) if isinstance(parsed[0]["error"], dict) else str(parsed[0]["error"])
+                else:
+                    err_msg = raw_err
+            except Exception:
+                err_msg = str(e)
+            return {"success": False, "status": "failed", "message": f"API error ({e.code}): {err_msg}", "raw_output": f"HTTP {e.code} Error:\n{err_msg}"}
+        except Exception as e:
+            return {"success": False, "status": "failed", "message": f"Connection failed: {str(e)}", "raw_output": str(e)}
+
+    return {"success": False, "status": "failed", "message": f"Unsupported provider: {provider}", "raw_output": f"Unsupported provider: {provider}"}
 
 
 @app.post("/api/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
