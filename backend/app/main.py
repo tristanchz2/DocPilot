@@ -3,7 +3,6 @@ import logging
 import re
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
-from smtplib import SMTPException
 
 import psycopg
 import redis
@@ -11,9 +10,28 @@ from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response, 
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
-from .auth import COOKIE_NAME, create_access_token, create_verification_code, decode_access_token, hash_one_time_token, hash_password, verify_password
-from .database import add_project_to_collection, consume_token, create_collection, create_project, create_user, delete_collection, delete_project, delete_unverified_user, find_collection_by_id, find_project_by_id, find_user_by_email, find_user_by_id, initialize_database, list_collections, list_projects, refresh_unverified_user, remove_project_from_collection, store_token, update_collection, update_password, update_profile, update_project, verify_user
-from .email_service import send_email
+from .auth import COOKIE_NAME, create_access_token, decode_access_token, hash_password, verify_password
+from .database import (
+    add_project_to_collection,
+    create_collection,
+    create_project,
+    create_user,
+    delete_collection,
+    delete_project,
+    find_collection_by_id,
+    find_project_by_id,
+    find_user_by_email,
+    find_user_by_id,
+    initialize_database,
+    list_collections,
+    list_projects,
+    remove_project_from_collection,
+    update_collection,
+    update_password,
+    update_profile,
+    update_project,
+    verify_user,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -361,7 +379,16 @@ def health() -> dict[str, object]:
     except (KeyError, psycopg.Error):
         pass
     try:
-        checks["redis"] = bool(redis.from_url(os.environ["REDIS_URL"]).ping())
+        redis_url = os.environ.get("REDIS_URL", f"redis://localhost:{os.environ.get('REDIS_PORT', '6379')}/0")
+        try:
+            checks["redis"] = bool(redis.from_url(redis_url).ping())
+        except (redis.ConnectionError, redis.TimeoutError):
+            if "@redis:" in redis_url or "//redis:" in redis_url:
+                port = os.environ.get("REDIS_PORT", "6379")
+                local_url = redis_url.replace("@redis:", f"@localhost:{port}").replace("//redis:", f"//localhost:{port}")
+                checks["redis"] = bool(redis.from_url(local_url).ping())
+            else:
+                raise
     except (KeyError, redis.RedisError):
         pass
     return {"status": "ok" if all(checks.values()) else "degraded", "services": checks}
