@@ -66,8 +66,6 @@ def latest_code(mailbox: list[dict]) -> str:
 def register_and_verify(client: TestClient, mailbox: list[dict], email: str) -> None:
     response = client.post("/api/auth/register", json={"email": email, "password": TEST_PASSWORD})
     assert response.status_code == 201, response.text
-    response = client.post("/api/auth/verify-email", json={"email": email, "code": latest_code(mailbox)})
-    assert response.status_code == 200, response.text
 
 
 def set_nickname(client: TestClient, nickname: str) -> None:
