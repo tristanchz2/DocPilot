@@ -684,9 +684,29 @@ export function formatProjectDate(value: string) {
   return new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(value));
 }
 
-export type Collection = { id: number; title: string; project_ids: number[]; created_at: string; updated_at: string };
+export type ProjectSource = {
+  id: number;
+  name: string;
+  meta: string;
+  content?: string;
+  file?: File;
+};
 
-type ProjectSource = { id: number; name: string; meta: string };
+export type ChunkItem = {
+  index: number;
+  text: string;
+  token_count: number;
+  start_index: number;
+  end_index: number;
+};
+
+export type ChunkResponse = {
+  success: boolean;
+  filename: string;
+  total_chunks: number;
+  total_characters: number;
+  chunks: ChunkItem[];
+};
 type ChatMessage = { id: number; role: "user" | "assistant"; text: string };
 
 function ChatSvg({ className }: { className?: string }) {
@@ -733,6 +753,7 @@ export function ProjectPage({
   const { confirm, dialog: askDialog } = useAskDialog();
   const [sourceUrl, setSourceUrl] = React.useState("");
   const [panelWidths, setPanelWidths] = React.useState({ right: 360 });
+  const [activeChunkFile, setActiveChunkFile] = React.useState<ProjectSource | null>(null);
   const fileInput = React.useRef<HTMLInputElement>(null);
   const projectGrid = React.useRef<HTMLDivElement>(null);
   const savedTitle = React.useRef(project.title);
@@ -782,9 +803,27 @@ export function ProjectPage({
     onBack();
   }
 
-  function addFiles(files: FileList | null) {
+  async function addFiles(files: FileList | null) {
     if (!files?.length) return;
-    const incoming = Array.from(files).map((file, index) => ({ id: Date.now() + index, name: file.name, meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Local file` }));
+    const incoming: ProjectSource[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      let content: string | undefined = undefined;
+      if (file.name.toLowerCase().endsWith(".md") || file.name.toLowerCase().endsWith(".markdown")) {
+        try {
+          content = await file.text();
+        } catch {
+          // ignore
+        }
+      }
+      incoming.push({
+        id: Date.now() + i,
+        name: file.name,
+        meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Local file`,
+        content,
+        file,
+      });
+    }
     setSources((current) => [...current, ...incoming]);
   }
 
@@ -1033,7 +1072,20 @@ export function ProjectPage({
             {filteredSources.length ? (
               <div className="fs-grid">
                 {filteredSources.map((source) => (
-                  <div className="fs-card" key={source.id}>
+                  <div
+                    className="fs-card clickable"
+                    key={source.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`View chunks for ${source.name}`}
+                    onClick={() => setActiveChunkFile(source)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setActiveChunkFile(source);
+                      }
+                    }}
+                  >
                     <div className="fs-card-top">
                       <span className="fs-card-ext">
                         {source.name.includes(".") ? source.name.split(".").pop()?.toUpperCase() : "FILE"}
@@ -1041,7 +1093,10 @@ export function ProjectPage({
                       <button
                         type="button"
                         className="fs-card-del"
-                        onClick={() => removeSource(source)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeSource(source);
+                        }}
                         aria-label={`Delete ${source.name}`}
                         title="Delete file"
                       >
@@ -1072,9 +1127,162 @@ export function ProjectPage({
     </div>
 
     {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
+    {activeChunkFile && (
+      <ChunkViewerDialog
+        file={activeChunkFile}
+        onClose={() => setActiveChunkFile(null)}
+      />
+    )}
     {askDialog}
     <input ref={fileInput} className="hidden-file" type="file" multiple accept=".pdf,.doc,.docx,.txt,.md,.csv" onChange={(event) => addFiles(event.target.files)} />
   </main>;
+}
+
+export function ChunkViewerDialog({
+  file,
+  onClose,
+}: {
+  file: ProjectSource;
+  onClose: () => void;
+}) {
+  const isMd = file.name.toLowerCase().endsWith(".md") || file.name.toLowerCase().endsWith(".markdown");
+  const [loading, setLoading] = React.useState(isMd);
+  const [error, setError] = React.useState(
+    isMd ? "" : `Only Markdown (.md) files are currently supported for chunking. "${file.name}" cannot be processed.`
+  );
+  const [chunkResult, setChunkResult] = React.useState<ChunkResponse | null>(null);
+
+  React.useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  React.useEffect(() => {
+    if (!isMd) return;
+    let cancelled = false;
+
+    async function loadChunks() {
+      setLoading(true);
+      setError("");
+      try {
+        let content = file.content;
+        if (!content && file.file) {
+          content = await file.file.text();
+        }
+        if (!content) {
+          content = `# ${file.name}\n\nDocument content for ${file.name}.`;
+        }
+        const data = await apiRequest<ChunkResponse>("/api/chunking", {
+          method: "POST",
+          body: JSON.stringify({
+            filename: file.name,
+            content,
+            chunk_size: 512,
+          }),
+        });
+        if (!cancelled) {
+          setChunkResult(data);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to generate chunks.");
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    loadChunks();
+    return () => {
+      cancelled = true;
+    };
+  }, [file, isMd]);
+
+  return (
+    <div
+      className="dialog-backdrop"
+      role="presentation"
+      onMouseDown={onClose}
+      onClick={onClose}
+    >
+      <section
+        className="chunk-viewer-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="chunk-dialog-title"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header className="chunk-viewer-header">
+          <div className="chunk-viewer-meta">
+            <h2 id="chunk-dialog-title" title={file.name}>{file.name}</h2>
+            <small>{file.meta}</small>
+          </div>
+          <button className="dialog-close" onClick={onClose} aria-label="Close">×</button>
+        </header>
+
+        <div className="chunk-viewer-body">
+          {!isMd ? (
+            <div className="chunk-error-banner" role="alert">
+              <div className="chunk-error-icon">⚠️</div>
+              <div className="chunk-error-text">
+                <h3>Unsupported File Format</h3>
+                <p>Currently, only <strong>Markdown (.md)</strong> files are supported for chunking.</p>
+                <p className="chunk-error-sub">
+                  “{file.name}” is not a Markdown file. Please upload or select a <code>.md</code> file to preview Chonkie chunking results.
+                </p>
+                <button type="button" className="chunk-close-btn" onClick={onClose}>
+                  Close
+                </button>
+              </div>
+            </div>
+          ) : loading ? (
+            <div className="chunk-loading" role="status">
+              <div className="chunk-spinner" />
+              <p>Analyzing document with Chonkie Markdown Chef...</p>
+            </div>
+          ) : error ? (
+            <div className="chunk-error-banner" role="alert">
+              <div className="chunk-error-icon">❌</div>
+              <div className="chunk-error-text">
+                <h3>Chunking Failed</h3>
+                <p>{error}</p>
+                <button type="button" className="chunk-close-btn" onClick={onClose}>
+                  Close
+                </button>
+              </div>
+            </div>
+          ) : chunkResult ? (
+            chunkResult.chunks.length === 0 ? (
+              <div className="chunk-empty">No text chunks were generated for this file.</div>
+            ) : (
+              <div className="chunk-direct-list">
+                {chunkResult.chunks.map((chunk, index) => (
+                  <div className="chunk-direct-item" key={chunk.index ?? index}>
+                    <div className="chunk-direct-label">Chunk #{index + 1}</div>
+                    <pre className="chunk-direct-text">{chunk.text}</pre>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : null}
+        </div>
+
+        <footer className="chunk-viewer-footer">
+          <button type="button" className="chunk-footer-close-btn" onClick={onClose}>
+            Close
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
 }
 
 function PanelHeader({ title, action }: { title: string; action?: string }) {

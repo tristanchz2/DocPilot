@@ -36,7 +36,7 @@ def get_ssl_context() -> ssl.SSLContext:
 
 import psycopg
 import redis
-from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Cookie, Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
@@ -275,6 +275,28 @@ class TestChatRequest(BaseModel):
 class VerifyEmailRequest(BaseModel):
     email: EmailStr
     code: str = Field(default="")
+
+
+class ChunkItem(BaseModel):
+    index: int
+    text: str
+    token_count: int
+    start_index: int
+    end_index: int
+
+
+class ChunkRequest(BaseModel):
+    filename: str
+    content: str
+    chunk_size: int = Field(default=512, ge=20, le=8192)
+
+
+class ChunkResponse(BaseModel):
+    success: bool = True
+    filename: str
+    total_chunks: int
+    total_characters: int
+    chunks: list[ChunkItem]
 
 
 def validate_password_strength(value: str) -> str:
@@ -794,6 +816,111 @@ def delete_collection_project(collection_id: int, project_id: int, user: dict = 
     if not remove_project_from_collection(collection_id, project_id, user["id"]):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
     return find_collection_by_id(collection_id, user["id"])
+
+
+def chunk_markdown_with_chonkie(content: str, chunk_size: int = 512) -> list[ChunkItem]:
+    if not content.strip():
+        return []
+
+    try:
+        from chonkie import MarkdownChef
+        chef = MarkdownChef()
+        doc = chef.parse(content)
+        raw_chunks = doc.chunks if doc and doc.chunks else []
+    except Exception as exc:
+        logger.warning("MarkdownChef failed, falling back to RecursiveChunker: %s", exc)
+        raw_chunks = []
+
+    from chonkie import RecursiveChunker
+    chunker = RecursiveChunker(chunk_size=chunk_size)
+    if not raw_chunks:
+        raw_chunks = chunker(content)
+
+    refined = []
+    for c in raw_chunks:
+        if len(c.text) > chunk_size:
+            sub = chunker(c.text)
+            refined.extend(sub)
+        else:
+            refined.append(c)
+
+    items: list[ChunkItem] = []
+    current_char_offset = 0
+    for idx, c in enumerate(refined):
+        t = c.text
+        start_idx = getattr(c, "start_index", None)
+        if start_idx is None:
+            start_idx = current_char_offset
+        end_idx = getattr(c, "end_index", None)
+        if end_idx is None:
+            end_idx = start_idx + len(t)
+        current_char_offset = max(current_char_offset, end_idx)
+
+        token_cnt = getattr(c, "token_count", None)
+        if token_cnt is None:
+            token_cnt = max(1, len(t.split()))
+
+        items.append(
+            ChunkItem(
+                index=idx,
+                text=t,
+                token_count=int(token_cnt),
+                start_index=int(start_idx),
+                end_index=int(end_idx),
+            )
+        )
+    return items
+
+
+@app.post("/api/chunking", response_model=ChunkResponse)
+def chunk_document(
+    request: ChunkRequest,
+    user: dict = Depends(current_user),
+) -> ChunkResponse:
+    filename = request.filename.strip()
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in (".md", ".markdown"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported file format. Only Markdown (.md) files are currently supported for chunking.",
+        )
+    chunks = chunk_markdown_with_chonkie(request.content, chunk_size=request.chunk_size)
+    return ChunkResponse(
+        success=True,
+        filename=filename,
+        total_chunks=len(chunks),
+        total_characters=len(request.content),
+        chunks=chunks,
+    )
+
+
+@app.post("/api/chunking/file", response_model=ChunkResponse)
+async def chunk_uploaded_file(
+    file: UploadFile = File(...),
+    chunk_size: int = 512,
+    user: dict = Depends(current_user),
+) -> ChunkResponse:
+    filename = file.filename or "unknown.txt"
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in (".md", ".markdown"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported file format. Only Markdown (.md) files are currently supported for chunking.",
+        )
+    content_bytes = await file.read()
+    try:
+        content = content_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        content = content_bytes.decode("utf-8", errors="replace")
+
+    chunks = chunk_markdown_with_chonkie(content, chunk_size=chunk_size)
+    return ChunkResponse(
+        success=True,
+        filename=filename,
+        total_chunks=len(chunks),
+        total_characters=len(content),
+        chunks=chunks,
+    )
 
 
 @app.get("/api/health")
