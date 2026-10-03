@@ -544,7 +544,52 @@ export type ChunkResponse = {
   total_characters: number;
   chunks: ChunkItem[];
 };
-type ChatMessage = { id: number; role: "user" | "assistant"; text: string };
+export type ChatSource = {
+  document_id: number;
+  filename: string;
+  chunk_index: number;
+  content: string;
+  score: number;
+};
+
+export type ChatMessage = {
+  id: number;
+  role: "user" | "assistant";
+  text: string;
+  sources?: ChatSource[];
+  isError?: boolean;
+};
+
+function SourcesAccordion({ sources }: { sources: ChatSource[] }) {
+  const [expanded, setExpanded] = React.useState(false);
+  if (!sources || sources.length === 0) return null;
+
+  return (
+    <div className="chat-sources-accordion">
+      <button
+        type="button"
+        className="chat-sources-toggle"
+        onClick={() => setExpanded(!expanded)}
+      >
+        <span>📚 {sources.length} Cited Source{sources.length === 1 ? "" : "s"}</span>
+        <span className="sources-chevron">{expanded ? "▲" : "▼"}</span>
+      </button>
+      {expanded && (
+        <div className="chat-sources-list">
+          {sources.map((s, idx) => (
+            <div className="chat-source-item" key={idx}>
+              <div className="source-item-header">
+                <strong>📄 {s.filename}</strong>
+                <span className="source-chunk-tag">Chunk #{s.chunk_index} · Score {s.score}</span>
+              </div>
+              <p className="source-item-content">{s.content}</p>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function ChatSvg({ className }: { className?: string }) {
   return (
@@ -588,6 +633,7 @@ export function ProjectPage({
   const [message, setMessage] = React.useState("");
   const [messages, setMessages] = React.useState<ChatMessage[]>([]);
   const [savedOutputs, setSavedOutputs] = React.useState<ChatMessage[]>([]);
+  const [isChatGenerating, setIsChatGenerating] = React.useState(false);
   const [showSettings, setShowSettings] = React.useState(false);
   const { confirm, dialog: askDialog } = useAskDialog();
   const [sourceUrl, setSourceUrl] = React.useState("");
@@ -849,18 +895,62 @@ export function ProjectPage({
     setSourceUrl("");
   }
 
-  function sendMessage() {
+  async function sendMessage() {
     const prompt = message.trim();
-    if (!prompt) return;
-    const grounding = sources.length ? `I’ll ground the response in your ${sources.length} selected source${sources.length === 1 ? "" : "s"}.` : "Add a source if you want the answer grounded in your own material.";
-    const response: ChatMessage = { id: Date.now() + 1, role: "assistant", text: `Academic, Requirement, and Enterprise review requested. ${grounding}` };
+    if (!prompt || isChatGenerating) return;
+
+    const userMsgId = Date.now();
+    const assistantMsgId = userMsgId + 1;
+
     setMessages((current) => [
       ...current,
-      { id: Date.now(), role: "user", text: prompt },
-      response,
+      { id: userMsgId, role: "user", text: prompt },
     ]);
-    setSavedOutputs((current) => [...current, response]);
     setMessage("");
+    setIsChatGenerating(true);
+
+    try {
+      const historyPayload = messages.slice(-6).map((m) => ({
+        role: m.role,
+        content: m.text,
+      }));
+
+      const res = await apiRequest<{
+        answer: string;
+        sources: ChatSource[];
+        model: string;
+        provider: string;
+      }>(`/api/projects/${project.id}/chat`, {
+        method: "POST",
+        body: JSON.stringify({
+          query: prompt,
+          history: historyPayload,
+          top_k: 4,
+          mode: "hybrid",
+        }),
+      });
+
+      const assistantMsg: ChatMessage = {
+        id: assistantMsgId,
+        role: "assistant",
+        text: res.answer,
+        sources: res.sources,
+      };
+
+      setMessages((current) => [...current, assistantMsg]);
+      setSavedOutputs((current) => [...current, assistantMsg]);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : "Failed to generate answer.";
+      const errorMsg: ChatMessage = {
+        id: assistantMsgId,
+        role: "assistant",
+        text: errMsg,
+        isError: true,
+      };
+      setMessages((current) => [...current, errorMsg]);
+    } finally {
+      setIsChatGenerating(false);
+    }
   }
 
   function clampPanelWidth(proposed: number, widths = panelWidths) {
@@ -958,11 +1048,34 @@ export function ProjectPage({
               {messages.length ? (
                 <div className="message-list">
                   {messages.map((item) => (
-                    <article className={`chat-message ${item.role}`} key={item.id}>
+                    <article className={`chat-message ${item.role} ${item.isError ? "error" : ""}`} key={item.id}>
                       <span>{item.role === "assistant" ? "EA" : user.username.charAt(0).toUpperCase()}</span>
-                      <p>{item.text}</p>
+                      <div className="chat-message-body">
+                        <p>{item.text}</p>
+                        {item.isError && (
+                          <button
+                            type="button"
+                            className="chat-fix-btn"
+                            onClick={() => setShowSettings(true)}
+                          >
+                            ⚙️ Configure LLM in Settings
+                          </button>
+                        )}
+                        {item.sources && item.sources.length > 0 && (
+                          <SourcesAccordion sources={item.sources} />
+                        )}
+                      </div>
                     </article>
                   ))}
+                  {isChatGenerating && (
+                    <article className="chat-message assistant generating">
+                      <span>EA</span>
+                      <div className="chat-generating-indicator">
+                        <span className="generating-pulse" />
+                        <span>Searching knowledge base &amp; generating grounded answer...</span>
+                      </div>
+                    </article>
+                  )}
                 </div>
               ) : (
                 <div className="project-intro">
@@ -984,6 +1097,7 @@ export function ProjectPage({
               <textarea
                 rows={1}
                 value={message}
+                disabled={isChatGenerating}
                 onChange={(event) => setMessage(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.shiftKey) {
@@ -991,14 +1105,16 @@ export function ProjectPage({
                     sendMessage();
                   }
                 }}
-                placeholder="Ask your expert team..."
+                placeholder={isChatGenerating ? "AI is generating response..." : "Ask your expert team..."}
               />
               <div className="composer-meta">
                 <span>{sources.length} source{sources.length === 1 ? "" : "s"}</span>
                 <span>·</span>
-                <span>3 experts</span>
+                <span>Hybrid RAG</span>
               </div>
-              <button onClick={sendMessage} disabled={!message.trim()} aria-label="Send message">↑</button>
+              <button onClick={sendMessage} disabled={!message.trim() || isChatGenerating} aria-label="Send message">
+                {isChatGenerating ? "…" : "↑"}
+              </button>
             </div>
           </section>
 
