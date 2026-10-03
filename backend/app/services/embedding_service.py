@@ -101,3 +101,31 @@ def generate_embeddings_for_chunks(
             embeddings.append(None)
 
     return embeddings
+
+
+def generate_query_embedding(
+    query: str,
+    user_settings: Optional[dict] = None,
+) -> Optional[List[float]]:
+    """Generate vector embedding for a search query string."""
+    if not query or not query.strip():
+        return None
+    if not user_settings:
+        return None
+
+    provider = user_settings.get("embedding_provider", "ollama")
+    base_url = user_settings.get("embedding_base_url", "http://localhost:11434")
+    model = user_settings.get("embedding_model", "nomic-embed-text")
+    api_key = user_settings.get("embedding_api_key", "")
+
+    try:
+        return generate_single_embedding(
+            text=query.strip(),
+            provider=provider,
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+        )
+    except Exception as e:
+        logger.warning("Error generating embedding for query: %s", e)
+        return None

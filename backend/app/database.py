@@ -187,6 +187,16 @@ def initialize_database() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS document_chunks_project_idx ON document_chunks (project_id)"
         )
+        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS summary TEXT")
+        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS processing_stage VARCHAR(50) DEFAULT 'completed'")
+        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS error_message TEXT")
+        connection.execute("ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS summary TEXT")
+        try:
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS document_chunks_content_tsv_idx ON document_chunks USING gin(to_tsvector('english', content))"
+            )
+        except Exception:
+            pass
         migration = connection.execute(
             """INSERT INTO schema_migrations (name) VALUES ('remove_default_test_user_v1')
                ON CONFLICT (name) DO NOTHING RETURNING name"""
@@ -483,15 +493,19 @@ def create_project_document(
     storage_key: str,
     total_chunks: int = 0,
     status: str = "ready",
+    processing_stage: str = "completed",
+    error_message: str | None = None,
+    summary: str | None = None,
 ) -> dict:
     with connect() as connection:
         return connection.execute(
             """INSERT INTO project_documents (
                    project_id, user_id, filename, file_size, content_type,
-                   storage_key, total_chunks, status
-               ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   storage_key, total_chunks, status, processing_stage, error_message, summary
+               ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                RETURNING id, project_id, user_id, filename, file_size, content_type,
-                         storage_key, total_chunks, status, created_at, updated_at""",
+                         storage_key, total_chunks, status, processing_stage, error_message,
+                         summary, created_at, updated_at""",
             (
                 project_id,
                 user_id,
@@ -501,6 +515,9 @@ def create_project_document(
                 storage_key,
                 total_chunks,
                 status,
+                processing_stage,
+                error_message,
+                summary,
             ),
         ).fetchone()
 
@@ -510,7 +527,7 @@ def list_project_documents(project_id: int, user_id: int) -> list[dict]:
         return connection.execute(
             """SELECT d.id, d.project_id, d.user_id, d.filename, d.file_size,
                       d.content_type, d.storage_key, d.total_chunks, d.status,
-                      d.created_at, d.updated_at
+                      d.processing_stage, d.error_message, d.summary, d.created_at, d.updated_at
                FROM project_documents d
                JOIN projects p ON p.id = d.project_id
                WHERE d.project_id = %s AND p.user_id = %s
@@ -524,7 +541,7 @@ def get_project_document(document_id: int, user_id: int) -> dict | None:
         return connection.execute(
             """SELECT d.id, d.project_id, d.user_id, d.filename, d.file_size,
                       d.content_type, d.storage_key, d.total_chunks, d.status,
-                      d.created_at, d.updated_at
+                      d.processing_stage, d.error_message, d.summary, d.created_at, d.updated_at
                FROM project_documents d
                JOIN projects p ON p.id = d.project_id
                WHERE d.id = %s AND p.user_id = %s""",
@@ -532,16 +549,38 @@ def get_project_document(document_id: int, user_id: int) -> dict | None:
         ).fetchone()
 
 
-def update_project_document_status(document_id: int, total_chunks: int, status: str) -> dict | None:
+def update_project_document_status(
+    document_id: int,
+    total_chunks: int,
+    status: str,
+    processing_stage: str | None = None,
+    error_message: str | None = None,
+    summary: str | None = None,
+) -> dict | None:
     with connect() as connection:
-        return connection.execute(
-            """UPDATE project_documents
-               SET total_chunks = %s, status = %s, updated_at = CURRENT_TIMESTAMP
-               WHERE id = %s
-               RETURNING id, project_id, user_id, filename, file_size, content_type,
-                         storage_key, total_chunks, status, created_at, updated_at""",
-            (total_chunks, status, document_id),
-        ).fetchone()
+        updates = ["total_chunks = %s", "status = %s", "updated_at = CURRENT_TIMESTAMP"]
+        params = [total_chunks, status]
+
+        if processing_stage is not None:
+            updates.append("processing_stage = %s")
+            params.append(processing_stage)
+
+        if error_message is not None:
+            updates.append("error_message = %s")
+            params.append(error_message)
+
+        if summary is not None:
+            updates.append("summary = %s")
+            params.append(summary)
+
+        params.append(document_id)
+        sql = f"""UPDATE project_documents
+                  SET {', '.join(updates)}
+                  WHERE id = %s
+                  RETURNING id, project_id, user_id, filename, file_size, content_type,
+                            storage_key, total_chunks, status, processing_stage, error_message,
+                            summary, created_at, updated_at"""
+        return connection.execute(sql, tuple(params)).fetchone()
 
 
 
@@ -576,6 +615,7 @@ def save_document_chunks(
             content = chunk.get("content", "")
             token_count = chunk.get("token_count", 0)
             embedding = chunk.get("embedding")
+            summary = chunk.get("summary")
 
             if embedding and isinstance(embedding, list):
                 vec_str = f"[{','.join(str(float(x)) for x in embedding)}]"
@@ -584,9 +624,9 @@ def save_document_chunks(
 
             connection.execute(
                 """INSERT INTO document_chunks (
-                       document_id, project_id, chunk_index, content, token_count, embedding
-                   ) VALUES (%s, %s, %s, %s, %s, %s)""",
-                (document_id, project_id, chunk_index, content, token_count, vec_str),
+                       document_id, project_id, chunk_index, content, token_count, embedding, summary
+                   ) VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                (document_id, project_id, chunk_index, content, token_count, vec_str, summary),
             )
 
 
@@ -594,7 +634,7 @@ def get_document_chunks(document_id: int, user_id: int) -> list[dict]:
     with connect() as connection:
         return connection.execute(
             """SELECT c.id, c.document_id, c.project_id, c.chunk_index,
-                      c.content, c.token_count, c.created_at
+                      c.content, c.token_count, c.summary, c.created_at
                FROM document_chunks c
                JOIN project_documents d ON d.id = c.document_id
                JOIN projects p ON p.id = d.project_id
@@ -615,7 +655,7 @@ def search_project_chunks(
         try:
             return connection.execute(
                 """SELECT c.id, c.document_id, c.project_id, c.chunk_index,
-                          c.content, c.token_count, d.filename,
+                          c.content, c.token_count, d.filename, d.summary AS document_summary,
                           (c.embedding <=> %s) AS distance
                    FROM document_chunks c
                    JOIN project_documents d ON d.id = c.document_id
@@ -625,6 +665,234 @@ def search_project_chunks(
                    LIMIT %s""",
                 (vec_str, project_id, user_id, limit),
             ).fetchall()
+        except Exception:
+            return []
+
+
+def hybrid_search_chunks(
+    project_id: int,
+    user_id: int,
+    query_text: str,
+    query_vector: list[float] | None = None,
+    limit: int = 5,
+    rrf_k: int = 60,
+    dense_weight: float = 1.0,
+    sparse_weight: float = 1.0,
+) -> list[dict]:
+    """
+    Hybrid Search combining:
+    1. Dense semantic search via pgvector cosine distance (<=>)
+    2. Sparse keyword full-text search across chunk content + document summary via PostgreSQL tsvector/tsquery
+    3. RRF (Reciprocal Rank Fusion) ranking:
+       RRF_Score = (dense_weight / (rrf_k + dense_rank)) + (sparse_weight / (rrf_k + sparse_rank))
+    """
+    has_vector = query_vector is not None and len(query_vector) > 0
+    clean_query = (query_text or "").strip()
+    candidate_limit = max(limit * 5, 40)
+
+    # 1. Attempt unified native PostgreSQL CTE hybrid search
+    with connect() as connection:
+        if has_vector and clean_query:
+            vec_str = f"[{','.join(str(float(x)) for x in query_vector)}]"
+            try:
+                sql = """
+                WITH dense_matches AS (
+                    SELECT c.id,
+                           ROW_NUMBER() OVER (ORDER BY (c.embedding <=> %s) ASC) AS dense_rank,
+                           (c.embedding <=> %s) AS dense_distance
+                    FROM document_chunks c
+                    JOIN project_documents d ON d.id = c.document_id
+                    JOIN projects p ON p.id = d.project_id
+                    WHERE c.project_id = %s AND p.user_id = %s AND c.embedding IS NOT NULL
+                    ORDER BY dense_distance ASC
+                    LIMIT %s
+                ),
+                sparse_matches AS (
+                    SELECT c.id,
+                           ROW_NUMBER() OVER (
+                               ORDER BY ts_rank_cd(
+                                   to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
+                                   plainto_tsquery('english', %s)
+                               ) DESC
+                           ) AS sparse_rank,
+                           ts_rank_cd(
+                               to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
+                               plainto_tsquery('english', %s)
+                           ) AS sparse_score
+                    FROM document_chunks c
+                    JOIN project_documents d ON d.id = c.document_id
+                    JOIN projects p ON p.id = d.project_id
+                    WHERE c.project_id = %s AND p.user_id = %s
+                      AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ plainto_tsquery('english', %s)
+                    ORDER BY sparse_score DESC
+                    LIMIT %s
+                ),
+                combined_ids AS (
+                    SELECT id FROM dense_matches
+                    UNION
+                    SELECT id FROM sparse_matches
+                )
+                SELECT
+                    c.id,
+                    c.document_id,
+                    c.project_id,
+                    c.chunk_index,
+                    c.content,
+                    c.token_count,
+                    d.filename,
+                    d.summary AS document_summary,
+                    dm.dense_rank,
+                    dm.dense_distance,
+                    sm.sparse_rank,
+                    sm.sparse_score,
+                    (
+                        COALESCE(%s / (%s + dm.dense_rank), 0.0) +
+                        COALESCE(%s / (%s + sm.sparse_rank), 0.0)
+                    ) AS rrf_score
+                FROM combined_ids ci
+                JOIN document_chunks c ON c.id = ci.id
+                JOIN project_documents d ON d.id = c.document_id
+                LEFT JOIN dense_matches dm ON dm.id = ci.id
+                LEFT JOIN sparse_matches sm ON sm.id = ci.id
+                ORDER BY rrf_score DESC
+                LIMIT %s
+                """
+                params = (
+                    vec_str, vec_str, project_id, user_id, candidate_limit,
+                    clean_query, clean_query, project_id, user_id, clean_query, candidate_limit,
+                    dense_weight, rrf_k,
+                    sparse_weight, rrf_k,
+                    limit,
+                )
+                results = connection.execute(sql, params).fetchall()
+                if results:
+                    return results
+            except Exception:
+                pass  # Fallback to decoupled execution
+
+        # Fallback / Decoupled execution if CTE or syntax had edge cases
+        try:
+            all_chunks = connection.execute(
+                """SELECT c.id, c.document_id, c.project_id, c.chunk_index,
+                          c.content, c.token_count, d.filename, d.summary AS document_summary,
+                          c.embedding
+                   FROM document_chunks c
+                   JOIN project_documents d ON d.id = c.document_id
+                   JOIN projects p ON p.id = d.project_id
+                   WHERE c.project_id = %s AND p.user_id = %s""",
+                (project_id, user_id),
+            ).fetchall()
+
+            if not all_chunks:
+                return []
+
+            # 1. Rank by dense similarity
+            dense_ranks = {}
+            dense_distances = {}
+            if has_vector:
+                try:
+                    vec_str = f"[{','.join(str(float(x)) for x in query_vector)}]"
+                    dense_rows = connection.execute(
+                        """SELECT c.id, (c.embedding <=> %s) AS distance
+                           FROM document_chunks c
+                           JOIN project_documents d ON d.id = c.document_id
+                           JOIN projects p ON p.id = d.project_id
+                           WHERE c.project_id = %s AND p.user_id = %s AND c.embedding IS NOT NULL
+                           ORDER BY distance ASC
+                           LIMIT %s""",
+                        (vec_str, project_id, user_id, candidate_limit),
+                    ).fetchall()
+                    for rank_idx, row in enumerate(dense_rows, 1):
+                        dense_ranks[row["id"]] = rank_idx
+                        dense_distances[row["id"]] = float(row["distance"])
+                except Exception:
+                    pass
+
+            # 2. Rank by sparse keyword search
+            sparse_ranks = {}
+            sparse_scores = {}
+            if clean_query:
+                try:
+                    sparse_rows = connection.execute(
+                        """SELECT c.id,
+                                  ts_rank_cd(
+                                      to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
+                                      plainto_tsquery('english', %s)
+                                  ) AS score
+                           FROM document_chunks c
+                           JOIN project_documents d ON d.id = c.document_id
+                           JOIN projects p ON p.id = d.project_id
+                           WHERE c.project_id = %s AND p.user_id = %s
+                             AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ plainto_tsquery('english', %s)
+                           ORDER BY score DESC
+                           LIMIT %s""",
+                        (clean_query, project_id, user_id, clean_query, candidate_limit),
+                    ).fetchall()
+                    for rank_idx, row in enumerate(sparse_rows, 1):
+                        sparse_ranks[row["id"]] = rank_idx
+                        sparse_scores[row["id"]] = float(row["score"])
+                except Exception:
+                    q_tokens = [t.lower() for t in clean_query.split() if len(t) > 1]
+                    scored = []
+                    for c in all_chunks:
+                        target = (c["content"] + " " + (c.get("document_summary") or "")).lower()
+                        count = sum(target.count(t) for t in q_tokens)
+                        if count > 0:
+                            scored.append((c["id"], count))
+                    scored.sort(key=lambda x: x[1], reverse=True)
+                    for rank_idx, (cid, score) in enumerate(scored[:candidate_limit], 1):
+                        sparse_ranks[cid] = rank_idx
+                        sparse_scores[cid] = float(score)
+
+            # 3. Calculate RRF score for every matched chunk
+            scored_candidates = []
+            chunk_map = {c["id"]: c for c in all_chunks}
+            all_candidate_ids = set(dense_ranks.keys()) | set(sparse_ranks.keys())
+
+            if not all_candidate_ids:
+                return [
+                    {
+                        **c,
+                        "dense_rank": None,
+                        "dense_distance": None,
+                        "sparse_rank": None,
+                        "sparse_score": None,
+                        "rrf_score": 0.0,
+                    }
+                    for c in all_chunks[:limit]
+                ]
+
+            for cid in all_candidate_ids:
+                chunk = chunk_map.get(cid)
+                if not chunk:
+                    continue
+                d_rank = dense_ranks.get(cid)
+                s_rank = sparse_ranks.get(cid)
+
+                score = 0.0
+                if d_rank is not None:
+                    score += dense_weight / (rrf_k + d_rank)
+                if s_rank is not None:
+                    score += sparse_weight / (rrf_k + s_rank)
+
+                scored_candidates.append({
+                    "id": chunk["id"],
+                    "document_id": chunk["document_id"],
+                    "project_id": chunk["project_id"],
+                    "chunk_index": chunk["chunk_index"],
+                    "content": chunk["content"],
+                    "token_count": chunk["token_count"],
+                    "filename": chunk["filename"],
+                    "document_summary": chunk.get("document_summary"),
+                    "dense_rank": d_rank,
+                    "dense_distance": dense_distances.get(cid),
+                    "sparse_rank": s_rank,
+                    "sparse_score": sparse_scores.get(cid),
+                    "rrf_score": score,
+                })
+
+            scored_candidates.sort(key=lambda x: x["rrf_score"], reverse=True)
+            return scored_candidates[:limit]
         except Exception:
             return []
 
