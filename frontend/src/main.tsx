@@ -487,7 +487,42 @@ export type ProjectSource = {
   meta: string;
   content?: string;
   file?: File;
+  total_chunks?: number;
+  status?: string;
 };
+
+export type DocumentResponse = {
+  id: number;
+  project_id: number;
+  user_id: number;
+  filename: string;
+  file_size: number;
+  content_type: string;
+  storage_key: string;
+  total_chunks: number;
+  status: string;
+  error_message?: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type DocumentUploadResponse = {
+  success: boolean;
+  document: DocumentResponse;
+  total_chunks: number;
+  total_characters: number;
+};
+
+export type DocumentChunkResponse = {
+  id: number;
+  document_id: number;
+  project_id: number;
+  chunk_index: number;
+  content: string;
+  token_count: number;
+  created_at: string;
+};
+
 
 export type ChunkItem = {
   index: number;
@@ -542,6 +577,8 @@ export function ProjectPage({
   const [title, setTitle] = React.useState(project.title);
   const [activeView, setActiveView] = React.useState<"chat" | "files">(initialView);
   const [sources, setSources] = React.useState<ProjectSource[]>([]);
+  const [sourcesLoading, setSourcesLoading] = React.useState(false);
+  const [sourceError, setSourceError] = React.useState("");
   const [sourceQuery, setSourceQuery] = React.useState("");
   const [message, setMessage] = React.useState("");
   const [messages, setMessages] = React.useState<ChatMessage[]>([]);
@@ -556,6 +593,75 @@ export function ProjectPage({
   const savedTitle = React.useRef(project.title);
 
   const filteredSources = sources.filter((source) => source.name.toLowerCase().includes(sourceQuery.toLowerCase()));
+
+  const loadDocuments = React.useCallback(async () => {
+    if (project.id === 0) return;
+    setSourcesLoading(true);
+    setSourceError("");
+    try {
+      const docs = await apiRequest<DocumentResponse[]>(`/api/projects/${project.id}/documents`);
+      setSources((current) =>
+        docs.map((d) => {
+          const existing = current.find((s) => s.id === d.id);
+          return {
+            id: d.id,
+            name: d.filename,
+            meta:
+              d.status === "processing"
+                ? `${Math.max(1, Math.round(d.file_size / 1024))} KB · Processing...`
+                : `${Math.max(1, Math.round(d.file_size / 1024))} KB · ${d.total_chunks} chunk${d.total_chunks === 1 ? "" : "s"}`,
+            total_chunks: d.total_chunks,
+            status: d.status,
+            content: existing?.content,
+            file: existing?.file,
+          };
+        })
+      );
+    } catch (err) {
+      setSourceError(err instanceof Error ? err.message : "Failed to load files.");
+    } finally {
+      setSourcesLoading(false);
+    }
+  }, [project.id]);
+
+  React.useEffect(() => {
+    loadDocuments();
+  }, [loadDocuments]);
+
+  // Background polling for any files currently in processing state
+  React.useEffect(() => {
+    const hasProcessing = sources.some((s) => s.status === "processing");
+    if (!hasProcessing || project.id === 0) return;
+
+    const timer = setInterval(async () => {
+      try {
+        const docs = await apiRequest<DocumentResponse[]>(`/api/projects/${project.id}/documents`);
+        setSources((current) => {
+          const optimistic = current.filter((s) => s.id < 0);
+          const mapped = docs.map((d) => {
+            const existing = current.find((s) => s.id === d.id);
+            return {
+              id: d.id,
+              name: d.filename,
+              meta:
+                d.status === "processing"
+                  ? `${Math.max(1, Math.round(d.file_size / 1024))} KB · Processing...`
+                  : `${Math.max(1, Math.round(d.file_size / 1024))} KB · ${d.total_chunks} chunk${d.total_chunks === 1 ? "" : "s"}`,
+              total_chunks: d.total_chunks,
+              status: d.status,
+              content: existing?.content,
+              file: existing?.file,
+            };
+          });
+          return [...mapped, ...optimistic];
+        });
+      } catch {
+        // ignore polling errors
+      }
+    }, 1500);
+
+    return () => clearInterval(timer);
+  }, [sources, project.id]);
 
   React.useEffect(() => {
     setActiveView(initialView);
@@ -602,31 +708,106 @@ export function ProjectPage({
 
   async function addFiles(files: FileList | null) {
     if (!files?.length) return;
-    const incoming: ProjectSource[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      let content: string | undefined = undefined;
-      if (file.name.toLowerCase().endsWith(".md") || file.name.toLowerCase().endsWith(".markdown")) {
-        try {
-          content = await file.text();
-        } catch {
-          // ignore
+    if (project.id === 0) {
+      const incoming: ProjectSource[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        let content: string | undefined = undefined;
+        if (file.name.toLowerCase().endsWith(".md") || file.name.toLowerCase().endsWith(".markdown")) {
+          try {
+            content = await file.text();
+          } catch {
+            // ignore
+          }
         }
+        incoming.push({
+          id: Date.now() + i,
+          name: file.name,
+          meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Local file`,
+          content,
+          file,
+        });
       }
-      incoming.push({
-        id: Date.now() + i,
-        name: file.name,
-        meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Local file`,
-        content,
-        file,
-      });
+      setSources((current) => [...current, ...incoming]);
+      return;
     }
-    setSources((current) => [...current, ...incoming]);
+
+    setSourceError("");
+    const fileList = Array.from(files);
+
+    // 1. Immediately create optimistic cards on screen without freezing
+    const optimisticList = fileList.map((file, i) => ({
+      tempId: -1 * (Date.now() + i),
+      file,
+    }));
+
+    setSources((current) => [
+      ...current,
+      ...optimisticList.map(({ tempId, file }) => ({
+        id: tempId,
+        name: file.name,
+        meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Uploading...`,
+        status: "processing",
+        total_chunks: 0,
+        file,
+      })),
+    ]);
+
+    // 2. Upload each file in parallel without blocking UI
+    for (const { tempId, file } of optimisticList) {
+      const formData = new FormData();
+      formData.append("file", file);
+      fetch(`${API_URL}/api/projects/${project.id}/documents`, {
+        method: "POST",
+        credentials: "include",
+        body: formData,
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            const errPayload = await res.json().catch(() => null);
+            throw new Error(apiError(errPayload, `Failed to upload ${file.name}`));
+          }
+          const data: DocumentUploadResponse = await res.json();
+          setSources((current) =>
+            current.map((s) =>
+              s.id === tempId
+                ? {
+                    id: data.document.id,
+                    name: data.document.filename,
+                    meta: `${Math.max(1, Math.round(data.document.file_size / 1024))} KB · Processing...`,
+                    status: data.document.status,
+                    total_chunks: data.document.total_chunks,
+                  }
+                : s
+            )
+          );
+        })
+        .catch((err) => {
+          setSourceError(err instanceof Error ? err.message : `Failed to upload ${file.name}`);
+          setSources((current) => current.filter((s) => s.id !== tempId));
+        });
+    }
+
+    if (fileInput.current) fileInput.current.value = "";
   }
 
   async function removeSource(source: ProjectSource) {
-    const confirmed = await confirm({ kicker: "REMOVE SOURCE", title: `Remove “${source.name}”?`, message: "The file stays on your computer.", confirmLabel: "Remove", danger: true });
+    const confirmed = await confirm({
+      kicker: "REMOVE SOURCE",
+      title: `Remove “${source.name}”?`,
+      message: "This file and its vectors will be permanently removed from this knowledge base.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
     if (!confirmed) return;
+    if (project.id !== 0 && source.id > 0) {
+      try {
+        await apiRequest<void>(`/api/projects/${project.id}/documents/${source.id}`, { method: "DELETE" });
+      } catch (err) {
+        setSourceError(err instanceof Error ? err.message : "Failed to remove document.");
+        return;
+      }
+    }
     setSources((current) => current.filter((item) => item.id !== source.id));
   }
 
@@ -857,6 +1038,7 @@ export function ProjectPage({
               )}
             </div>
           </div>
+          {sourceError && <div style={{ color: "#d9383a", fontSize: "0.82rem", padding: "6px 12px", background: "#fef2f2", borderRadius: "8px", margin: "6px 0" }}>{sourceError}</div>}
 
           <div
             className="fs-body"
@@ -866,7 +1048,9 @@ export function ProjectPage({
               addFiles(e.dataTransfer.files);
             }}
           >
-            {filteredSources.length ? (
+            {sourcesLoading ? (
+              <div className="fs-empty"><p>Loading files from storage...</p></div>
+            ) : filteredSources.length ? (
               <div className="fs-grid">
                 {filteredSources.map((source) => (
                   <div
@@ -904,7 +1088,13 @@ export function ProjectPage({
                       {source.name}
                     </div>
                     <div className="fs-card-meta">
-                      {source.meta}
+                      {source.status === "processing" ? (
+                        <span className="fs-status-pill processing">
+                          <span className="fs-status-dot" /> Processing...
+                        </span>
+                      ) : (
+                        source.meta
+                      )}
                     </div>
                   </div>
                 ))}
@@ -927,6 +1117,7 @@ export function ProjectPage({
     {activeChunkFile && (
       <ChunkViewerDialog
         file={activeChunkFile}
+        projectId={project.id}
         onClose={() => setActiveChunkFile(null)}
       />
     )}
@@ -937,15 +1128,18 @@ export function ProjectPage({
 
 export function ChunkViewerDialog({
   file,
+  projectId,
   onClose,
 }: {
   file: ProjectSource;
+  projectId?: number;
   onClose: () => void;
 }) {
-  const isMd = file.name.toLowerCase().endsWith(".md") || file.name.toLowerCase().endsWith(".markdown");
-  const [loading, setLoading] = React.useState(isMd);
+  const isMd = file.name.toLowerCase().endsWith(".md") || file.name.toLowerCase().endsWith(".markdown") || file.name.toLowerCase().endsWith(".txt");
+  const [isProcessing, setIsProcessing] = React.useState(file.status === "processing" || file.id < 0);
+  const [loading, setLoading] = React.useState(!isProcessing && isMd);
   const [error, setError] = React.useState(
-    isMd ? "" : `Only Markdown (.md) files are currently supported for chunking. "${file.name}" cannot be processed.`
+    isMd ? "" : `Only Markdown (.md) and text (.txt) files are supported for chunking. "${file.name}" cannot be processed.`
   );
   const [chunkResult, setChunkResult] = React.useState<ChunkResponse | null>(null);
 
@@ -962,8 +1156,11 @@ export function ChunkViewerDialog({
   React.useEffect(() => {
     if (!isMd) return;
     let cancelled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
-    async function loadChunks() {
+    async function fallbackChunking() {
+      if (cancelled) return;
+      setIsProcessing(false);
       setLoading(true);
       setError("");
       try {
@@ -996,11 +1193,85 @@ export function ChunkViewerDialog({
       }
     }
 
-    loadChunks();
+    async function checkAndLoad() {
+      if (!projectId || projectId === 0) {
+        await fallbackChunking();
+        return;
+      }
+
+      let docId = file.id;
+      if (docId < 0) {
+        setIsProcessing(true);
+        try {
+          const docs = await apiRequest<DocumentResponse[]>(`/api/projects/${projectId}/documents`);
+          const found = docs.find((d) => d.filename === file.name);
+          if (found) {
+            docId = found.id;
+          } else {
+            if (!cancelled) {
+              pollTimer = setTimeout(checkAndLoad, 1000);
+            }
+            return;
+          }
+        } catch {
+          if (!cancelled) {
+            pollTimer = setTimeout(checkAndLoad, 1200);
+          }
+          return;
+        }
+      }
+
+      try {
+        const doc = await apiRequest<DocumentResponse>(`/api/projects/${projectId}/documents/${docId}`);
+        if (cancelled) return;
+
+        if (doc.status === "processing") {
+          setIsProcessing(true);
+          pollTimer = setTimeout(checkAndLoad, 1200);
+          return;
+        }
+
+        if (doc.status === "failed") {
+          setIsProcessing(false);
+          setLoading(false);
+          setError(doc.error_message || "Document processing failed.");
+          return;
+        }
+
+        // Ready! Load saved chunks from backend
+        setIsProcessing(false);
+        setLoading(true);
+        const savedChunks = await apiRequest<DocumentChunkResponse[]>(
+          `/api/projects/${projectId}/documents/${docId}/chunks`
+        );
+        if (cancelled) return;
+
+        setChunkResult({
+          success: true,
+          filename: file.name,
+          total_chunks: savedChunks.length,
+          total_characters: savedChunks.reduce((acc, c) => acc + c.content.length, 0),
+          chunks: savedChunks.map((c) => ({
+            index: c.chunk_index,
+            text: c.content,
+            token_count: c.token_count,
+            start_index: 0,
+            end_index: c.content.length,
+          })),
+        });
+        setLoading(false);
+      } catch {
+        await fallbackChunking();
+      }
+    }
+
+    checkAndLoad();
+
     return () => {
       cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
     };
-  }, [file, isMd]);
+  }, [file, isMd, projectId]);
 
   return (
     <div
@@ -1020,7 +1291,15 @@ export function ChunkViewerDialog({
         <header className="chunk-viewer-header">
           <div className="chunk-viewer-meta">
             <h2 id="chunk-dialog-title" title={file.name}>{file.name}</h2>
-            <small>{file.meta}</small>
+            <small>
+              {isProcessing ? (
+                <span className="fs-status-pill processing" style={{ marginLeft: 0 }}>
+                  <span className="fs-status-dot" /> Processing document...
+                </span>
+              ) : (
+                file.meta
+              )}
+            </small>
           </div>
           <button className="dialog-close" onClick={onClose} aria-label="Close">×</button>
         </header>
@@ -1038,6 +1317,16 @@ export function ChunkViewerDialog({
                 <button type="button" className="chunk-close-btn" onClick={onClose}>
                   Close
                 </button>
+              </div>
+            </div>
+          ) : isProcessing ? (
+            <div className="chunk-processing-state" role="status">
+              <div className="chunk-spinner-large" />
+              <h3>Document is being processed...</h3>
+              <p>Uploading to MinIO storage, splitting text chunks, and generating vector embeddings.</p>
+              <div className="chunk-processing-badge">
+                <span className="chunk-badge-dot" />
+                <span>Processing in background • Chunks will load automatically</span>
               </div>
             </div>
           ) : loading ? (

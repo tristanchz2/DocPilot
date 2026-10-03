@@ -11,6 +11,7 @@ from .routers import (
     auth_router,
     chunking_router,
     collections_router,
+    documents_router,
     health_router,
     projects_router,
     settings_router,
@@ -66,8 +67,10 @@ app.include_router(auth_router)
 app.include_router(settings_router)
 app.include_router(projects_router)
 app.include_router(collections_router)
+app.include_router(documents_router)
 app.include_router(chunking_router)
 app.include_router(health_router)
+
 
 __all__ = [
     "app",

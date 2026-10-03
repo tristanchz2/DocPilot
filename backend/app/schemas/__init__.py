@@ -14,6 +14,11 @@ from .collection import (
     CollectionResponse,
     CollectionUpdateRequest,
 )
+from .document import (
+    DocumentChunkResponse,
+    DocumentResponse,
+    DocumentUploadResponse,
+)
 from .project import ProjectCreateRequest, ProjectResponse, ProjectUpdateRequest
 from .settings import (
     SettingsResponse,
@@ -44,4 +49,8 @@ __all__ = [
     "ChunkItem",
     "ChunkRequest",
     "ChunkResponse",
+    "DocumentResponse",
+    "DocumentChunkResponse",
+    "DocumentUploadResponse",
 ]
+
