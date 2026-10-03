@@ -6,6 +6,22 @@ import type {
   DocumentChunkResponse,
 } from "../../types";
 import { apiRequest } from "../../api/client";
+import { useEscapeKey } from "../../hooks/useEscapeKey";
+
+const STAGES = [
+  { key: "preprocessing", label: "Preprocessing", desc: "Format & Markdown Conversion" },
+  { key: "chunking", label: "Chunking", desc: "Chonkie Splitting" },
+  { key: "summary", label: "Summary", desc: "LLM Document Summary" },
+  { key: "embedding", label: "Embedding", desc: "Vector Generation" },
+];
+
+const STAGE_ORDER: Record<string, number> = {
+  preprocessing: 0,
+  chunking: 1,
+  summary: 2,
+  embedding: 3,
+  completed: 4,
+};
 
 export function ChunkViewerDialog({
   file,
@@ -42,30 +58,7 @@ export function ChunkViewerDialog({
   );
   const [chunkResult, setChunkResult] = React.useState<ChunkResponse | null>(null);
 
-  const STAGES = [
-    { key: "preprocessing", label: "Preprocessing", desc: "Format & Markdown Conversion" },
-    { key: "chunking", label: "Chunking", desc: "Chonkie Splitting" },
-    { key: "summary", label: "Summary", desc: "LLM Document Summary" },
-    { key: "embedding", label: "Embedding", desc: "Vector Generation" },
-  ];
-
-  const STAGE_ORDER: Record<string, number> = {
-    preprocessing: 0,
-    chunking: 1,
-    summary: 2,
-    embedding: 3,
-    completed: 4,
-  };
-
-  React.useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    }
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  useEscapeKey(onClose);
 
   React.useEffect(() => {
     let cancelled = false;

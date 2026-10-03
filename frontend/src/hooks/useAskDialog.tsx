@@ -1,5 +1,6 @@
 import React from "react";
 import type { AskOptions, AskRequest } from "../types";
+import { useEscapeKey } from "./useEscapeKey";
 
 export function useAskDialog() {
   const [request, setRequest] = React.useState<AskRequest | null>(null);
@@ -30,15 +31,9 @@ export function useAskDialog() {
   React.useEffect(() => {
     if (!request) return;
     (request.input ? inputField.current : acceptButton.current)?.focus();
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        request?.resolve(null);
-        setRequest(null);
-      }
-    }
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
   }, [request]);
+
+  useEscapeKey(() => settle(null), Boolean(request));
 
   const dialog = request ? (
     <div className="dialog-backdrop" role="presentation" onMouseDown={() => settle(null)}>

@@ -2,6 +2,7 @@ import React from "react";
 import type { User } from "../../types";
 import { apiRequest } from "../../api/client";
 import { FieldIcon } from "../common/Icons";
+import { useEscapeKey } from "../../hooks/useEscapeKey";
 
 export function ProfileDialog({
   user,
@@ -18,13 +19,7 @@ export function ProfileDialog({
   const [error, setError] = React.useState("");
   const [saving, setSaving] = React.useState(false);
 
-  React.useEffect(() => {
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [onClose]);
+  useEscapeKey(onClose);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();

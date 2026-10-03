@@ -16,6 +16,39 @@ import { SettingsDialog } from "../../components/dialogs/SettingsDialog";
 import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
 import { SourcesAccordion } from "./SourcesAccordion";
 
+const STAGE_LABELS: Record<string, string> = {
+  preprocessing: "Preprocessing...",
+  chunking: "Chunking...",
+  summary: "Summarizing...",
+  embedding: "Embedding vectors...",
+  completed: "Ready",
+};
+
+function mapDocumentToSource(d: DocumentResponse, existing?: ProjectSource): ProjectSource {
+  const sizeKb = Math.max(1, Math.round(d.file_size / 1024));
+  let meta: string;
+  if (d.status === "failed") {
+    meta = `${sizeKb} KB · Failed`;
+  } else if (d.status === "processing") {
+    meta = `${sizeKb} KB · ${STAGE_LABELS[d.processing_stage || "preprocessing"] || "Processing..."}`;
+  } else {
+    meta = `${sizeKb} KB · ${d.total_chunks} chunk${d.total_chunks === 1 ? "" : "s"}`;
+  }
+
+  return {
+    id: d.id,
+    name: d.filename,
+    meta,
+    total_chunks: d.total_chunks,
+    status: d.status,
+    processing_stage: d.processing_stage,
+    error_message: d.error_message,
+    summary: d.summary,
+    content: existing?.content,
+    file: existing?.file,
+  };
+}
+
 export function ProjectPage({
   user,
   project,
@@ -79,38 +112,8 @@ export function ProjectPage({
     setSourceError("");
     try {
       const docs = await apiRequest<DocumentResponse[]>(`/api/projects/${project.id}/documents`);
-      const stageLabels: Record<string, string> = {
-        preprocessing: "Preprocessing...",
-        chunking: "Chunking...",
-        summary: "Summarizing...",
-        embedding: "Embedding vectors...",
-        completed: "Ready",
-      };
       setSources((current) =>
-        docs.map((d) => {
-          const existing = current.find((s) => s.id === d.id);
-          return {
-            id: d.id,
-            name: d.filename,
-            meta:
-              d.status === "failed"
-                ? `${Math.max(1, Math.round(d.file_size / 1024))} KB · Failed`
-                : d.status === "processing"
-                ? `${Math.max(1, Math.round(d.file_size / 1024))} KB · ${
-                    stageLabels[d.processing_stage || "preprocessing"] || "Processing..."
-                  }`
-                : `${Math.max(1, Math.round(d.file_size / 1024))} KB · ${d.total_chunks} chunk${
-                    d.total_chunks === 1 ? "" : "s"
-                  }`,
-            total_chunks: d.total_chunks,
-            status: d.status,
-            processing_stage: d.processing_stage,
-            error_message: d.error_message,
-            summary: d.summary,
-            content: existing?.content,
-            file: existing?.file,
-          };
-        })
+        docs.map((d) => mapDocumentToSource(d, current.find((s) => s.id === d.id)))
       );
     } catch (err) {
       setSourceError(err instanceof Error ? err.message : "Failed to load files.");
@@ -131,39 +134,9 @@ export function ProjectPage({
     const timer = setInterval(async () => {
       try {
         const docs = await apiRequest<DocumentResponse[]>(`/api/projects/${project.id}/documents`);
-        const stageLabels: Record<string, string> = {
-          preprocessing: "Preprocessing...",
-          chunking: "Chunking...",
-          summary: "Summarizing...",
-          embedding: "Embedding vectors...",
-          completed: "Ready",
-        };
         setSources((current) => {
           const optimistic = current.filter((s) => s.id < 0);
-          const mapped = docs.map((d) => {
-            const existing = current.find((s) => s.id === d.id);
-            return {
-              id: d.id,
-              name: d.filename,
-              meta:
-                d.status === "failed"
-                  ? `${Math.max(1, Math.round(d.file_size / 1024))} KB · Failed`
-                  : d.status === "processing"
-                  ? `${Math.max(1, Math.round(d.file_size / 1024))} KB · ${
-                      stageLabels[d.processing_stage || "preprocessing"] || "Processing..."
-                    }`
-                  : `${Math.max(1, Math.round(d.file_size / 1024))} KB · ${d.total_chunks} chunk${
-                      d.total_chunks === 1 ? "" : "s"
-                    }`,
-              total_chunks: d.total_chunks,
-              status: d.status,
-              processing_stage: d.processing_stage,
-              error_message: d.error_message,
-              summary: d.summary,
-              content: existing?.content,
-              file: existing?.file,
-            };
-          });
+          const mapped = docs.map((d) => mapDocumentToSource(d, current.find((s) => s.id === d.id)));
           return [...mapped, ...optimistic];
         });
       } catch {

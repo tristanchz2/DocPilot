@@ -1,6 +1,7 @@
 import React from "react";
 import type { UserSettings, TestEmbeddingResult, TestChatResult } from "../../types";
 import { apiRequest } from "../../api/client";
+import { useEscapeKey } from "../../hooks/useEscapeKey";
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [activeTab, setActiveTab] = React.useState<"embedding" | "llm">("embedding");
@@ -30,13 +31,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [llmApiKey, setLlmApiKey] = React.useState("");
   const [llmTestPrompt, setLlmTestPrompt] = React.useState("Respond with a short greeting and confirm Knowledge Hub LLM is connected.");
 
-  React.useEffect(() => {
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [onClose]);
+  useEscapeKey(onClose);
 
   React.useEffect(() => {
     apiRequest<UserSettings>("/api/settings")
