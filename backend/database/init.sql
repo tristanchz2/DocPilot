@@ -56,3 +56,38 @@ CREATE TABLE IF NOT EXISTS collection_projects (
     added_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (collection_id, project_id)
 );
+
+CREATE TABLE IF NOT EXISTS project_documents (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    filename VARCHAR(255) NOT NULL,
+    file_size BIGINT NOT NULL DEFAULT 0,
+    content_type VARCHAR(100) NOT NULL DEFAULT 'text/markdown',
+    storage_key TEXT NOT NULL,
+    total_chunks INT NOT NULL DEFAULT 0,
+    status VARCHAR(50) NOT NULL DEFAULT 'ready',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS project_documents_project_idx
+    ON project_documents (project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS document_chunks (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    document_id BIGINT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    chunk_index INT NOT NULL,
+    content TEXT NOT NULL,
+    token_count INT NOT NULL DEFAULT 0,
+    embedding vector,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS document_chunks_document_idx
+    ON document_chunks (document_id, chunk_index);
+
+CREATE INDEX IF NOT EXISTS document_chunks_project_idx
+    ON document_chunks (project_id);
+

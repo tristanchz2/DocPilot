@@ -21,6 +21,12 @@ def connect() -> psycopg.Connection:
 
 def initialize_database() -> None:
     with connect() as connection:
+        connection.autocommit = True
+        try:
+            connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        except Exception:
+            pass
+        connection.autocommit = False
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS users (
@@ -124,6 +130,62 @@ def initialize_database() -> None:
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
             """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS project_documents (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                filename VARCHAR(255) NOT NULL,
+                file_size BIGINT NOT NULL DEFAULT 0,
+                content_type VARCHAR(100) NOT NULL DEFAULT 'text/markdown',
+                storage_key TEXT NOT NULL,
+                total_chunks INT NOT NULL DEFAULT 0,
+                status VARCHAR(50) NOT NULL DEFAULT 'ready',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS project_documents_project_idx ON project_documents (project_id, created_at DESC)"
+        )
+        try:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS document_chunks (
+                    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    document_id BIGINT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+                    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    chunk_index INT NOT NULL,
+                    content TEXT NOT NULL,
+                    token_count INT NOT NULL DEFAULT 0,
+                    embedding vector,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+        except Exception:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS document_chunks (
+                    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    document_id BIGINT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+                    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    chunk_index INT NOT NULL,
+                    content TEXT NOT NULL,
+                    token_count INT NOT NULL DEFAULT 0,
+                    embedding TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS document_chunks_document_idx ON document_chunks (document_id, chunk_index)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS document_chunks_project_idx ON document_chunks (project_id)"
         )
         migration = connection.execute(
             """INSERT INTO schema_migrations (name) VALUES ('remove_default_test_user_v1')
@@ -410,3 +472,159 @@ def update_user_settings(
                 chat_api_key,
             ),
         ).fetchone()
+
+
+def create_project_document(
+    project_id: int,
+    user_id: int,
+    filename: str,
+    file_size: int,
+    content_type: str,
+    storage_key: str,
+    total_chunks: int = 0,
+    status: str = "ready",
+) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """INSERT INTO project_documents (
+                   project_id, user_id, filename, file_size, content_type,
+                   storage_key, total_chunks, status
+               ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+               RETURNING id, project_id, user_id, filename, file_size, content_type,
+                         storage_key, total_chunks, status, created_at, updated_at""",
+            (
+                project_id,
+                user_id,
+                filename,
+                file_size,
+                content_type,
+                storage_key,
+                total_chunks,
+                status,
+            ),
+        ).fetchone()
+
+
+def list_project_documents(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT d.id, d.project_id, d.user_id, d.filename, d.file_size,
+                      d.content_type, d.storage_key, d.total_chunks, d.status,
+                      d.created_at, d.updated_at
+               FROM project_documents d
+               JOIN projects p ON p.id = d.project_id
+               WHERE d.project_id = %s AND p.user_id = %s
+               ORDER BY d.created_at ASC""",
+            (project_id, user_id),
+        ).fetchall()
+
+
+def get_project_document(document_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT d.id, d.project_id, d.user_id, d.filename, d.file_size,
+                      d.content_type, d.storage_key, d.total_chunks, d.status,
+                      d.created_at, d.updated_at
+               FROM project_documents d
+               JOIN projects p ON p.id = d.project_id
+               WHERE d.id = %s AND p.user_id = %s""",
+            (document_id, user_id),
+        ).fetchone()
+
+
+def update_project_document_status(document_id: int, total_chunks: int, status: str) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """UPDATE project_documents
+               SET total_chunks = %s, status = %s, updated_at = CURRENT_TIMESTAMP
+               WHERE id = %s
+               RETURNING id, project_id, user_id, filename, file_size, content_type,
+                         storage_key, total_chunks, status, created_at, updated_at""",
+            (total_chunks, status, document_id),
+        ).fetchone()
+
+
+
+def delete_project_document(document_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        doc = connection.execute(
+            """SELECT d.id, d.project_id, d.user_id, d.filename, d.storage_key
+               FROM project_documents d
+               JOIN projects p ON p.id = d.project_id
+               WHERE d.id = %s AND p.user_id = %s""",
+            (document_id, user_id),
+        ).fetchone()
+        if not doc:
+            return None
+        connection.execute(
+            "DELETE FROM project_documents WHERE id = %s",
+            (document_id,),
+        )
+        return doc
+
+
+def save_document_chunks(
+    document_id: int,
+    project_id: int,
+    chunks: list[dict],
+) -> None:
+    if not chunks:
+        return
+    with connect() as connection:
+        for chunk in chunks:
+            chunk_index = chunk.get("chunk_index", 0)
+            content = chunk.get("content", "")
+            token_count = chunk.get("token_count", 0)
+            embedding = chunk.get("embedding")
+
+            if embedding and isinstance(embedding, list):
+                vec_str = f"[{','.join(str(float(x)) for x in embedding)}]"
+            else:
+                vec_str = None
+
+            connection.execute(
+                """INSERT INTO document_chunks (
+                       document_id, project_id, chunk_index, content, token_count, embedding
+                   ) VALUES (%s, %s, %s, %s, %s, %s)""",
+                (document_id, project_id, chunk_index, content, token_count, vec_str),
+            )
+
+
+def get_document_chunks(document_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT c.id, c.document_id, c.project_id, c.chunk_index,
+                      c.content, c.token_count, c.created_at
+               FROM document_chunks c
+               JOIN project_documents d ON d.id = c.document_id
+               JOIN projects p ON p.id = d.project_id
+               WHERE c.document_id = %s AND p.user_id = %s
+               ORDER BY c.chunk_index ASC""",
+            (document_id, user_id),
+        ).fetchall()
+
+
+def search_project_chunks(
+    project_id: int,
+    user_id: int,
+    query_vector: list[float],
+    limit: int = 5,
+) -> list[dict]:
+    vec_str = f"[{','.join(str(float(x)) for x in query_vector)}]"
+    with connect() as connection:
+        try:
+            return connection.execute(
+                """SELECT c.id, c.document_id, c.project_id, c.chunk_index,
+                          c.content, c.token_count, d.filename,
+                          (c.embedding <=> %s) AS distance
+                   FROM document_chunks c
+                   JOIN project_documents d ON d.id = c.document_id
+                   JOIN projects p ON p.id = d.project_id
+                   WHERE c.project_id = %s AND p.user_id = %s AND c.embedding IS NOT NULL
+                   ORDER BY distance ASC
+                   LIMIT %s""",
+                (vec_str, project_id, user_id, limit),
+            ).fetchall()
+        except Exception:
+            return []
+
