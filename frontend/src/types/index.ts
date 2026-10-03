@@ -1,0 +1,165 @@
+import type { AppRoute, AuthMode, ProjectView } from "../router";
+
+export type { AuthMode, ProjectView, AppRoute };
+
+export type User = {
+  id: number;
+  username: string;
+  email: string;
+  phone: string | null;
+  birthday: string | null;
+};
+
+export type UserSettings = {
+  user_id: number;
+  embedding_provider: string;
+  embedding_base_url: string;
+  embedding_model: string;
+  embedding_dimension: number;
+  embedding_api_key?: string;
+  chat_provider: string;
+  chat_base_url: string;
+  chat_model: string;
+  chat_api_key?: string;
+};
+
+export type TestEmbeddingResult = {
+  success: boolean;
+  message: string;
+  status?: "verified" | "mismatch" | "models_found" | "failed";
+  detected_dimension?: number;
+  dimension_match?: boolean;
+  latency_ms?: number;
+  available_models?: string[];
+  detected_model?: string;
+  sample_vector?: number[];
+  tested_prompt?: string;
+  raw_output?: string;
+};
+
+export type TestChatResult = {
+  success: boolean;
+  message: string;
+  status?: "verified" | "failed";
+  response_text?: string;
+  latency_ms?: number;
+  model?: string;
+  raw_output?: string;
+};
+
+export type Project = {
+  id: number;
+  title: string;
+  is_pinned: boolean;
+  is_archived: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Collection = {
+  id: number;
+  title: string;
+  project_ids: number[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type ProjectSource = {
+  id: number;
+  name: string;
+  meta: string;
+  content?: string;
+  file?: File;
+  total_chunks?: number;
+  status?: string;
+  processing_stage?: string;
+  error_message?: string | null;
+  summary?: string | null;
+};
+
+export type DocumentResponse = {
+  id: number;
+  project_id: number;
+  user_id: number;
+  filename: string;
+  file_size: number;
+  content_type: string;
+  storage_key: string;
+  total_chunks: number;
+  status: string;
+  processing_stage?: string;
+  error_message?: string | null;
+  summary?: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type DocumentUploadResponse = {
+  success: boolean;
+  document: DocumentResponse;
+  total_chunks: number;
+  total_characters: number;
+};
+
+export type DocumentChunkResponse = {
+  id: number;
+  document_id: number;
+  project_id: number;
+  chunk_index: number;
+  content: string;
+  token_count: number;
+  created_at: string;
+};
+
+export type ChunkItem = {
+  index: number;
+  text: string;
+  token_count: number;
+  start_index: number;
+  end_index: number;
+};
+
+export type ChunkResponse = {
+  success: boolean;
+  filename: string;
+  total_chunks: number;
+  total_characters: number;
+  chunks: ChunkItem[];
+};
+
+export type ChatSource = {
+  document_id: number;
+  filename: string;
+  chunk_index: number;
+  content: string;
+  score: number;
+};
+
+export type ChatMessage = {
+  id: number;
+  role: "user" | "assistant";
+  text: string;
+  sources?: ChatSource[];
+  isError?: boolean;
+};
+
+export type Ripple = {
+  id: number;
+  x: number;
+  y: number;
+  size: number;
+};
+
+export type AskOptions = {
+  kicker?: string;
+  title: string;
+  message?: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  input?: { label: string; defaultValue: string };
+};
+
+export type AskRequest = Required<Omit<AskOptions, "input">> & {
+  input: { label: string; defaultValue: string } | null;
+  resolve: (value: string | null) => void;
+};
