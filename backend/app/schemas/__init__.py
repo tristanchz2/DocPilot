@@ -20,6 +20,7 @@ from .document import (
     DocumentUploadResponse,
 )
 from .project import ProjectCreateRequest, ProjectResponse, ProjectUpdateRequest
+from .retrieval import RetrievalQueryRequest, RetrievalResponse, RetrievedChunk
 from .settings import (
     SettingsResponse,
     SettingsUpdateRequest,
@@ -52,5 +53,8 @@ __all__ = [
     "DocumentResponse",
     "DocumentChunkResponse",
     "DocumentUploadResponse",
+    "RetrievalQueryRequest",
+    "RetrievalResponse",
+    "RetrievedChunk",
 ]
 

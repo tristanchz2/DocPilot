@@ -67,6 +67,9 @@ CREATE TABLE IF NOT EXISTS project_documents (
     storage_key TEXT NOT NULL,
     total_chunks INT NOT NULL DEFAULT 0,
     status VARCHAR(50) NOT NULL DEFAULT 'ready',
+    processing_stage VARCHAR(50) NOT NULL DEFAULT 'completed',
+    error_message TEXT,
+    summary TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -82,6 +85,7 @@ CREATE TABLE IF NOT EXISTS document_chunks (
     content TEXT NOT NULL,
     token_count INT NOT NULL DEFAULT 0,
     embedding vector,
+    summary TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -90,4 +94,8 @@ CREATE INDEX IF NOT EXISTS document_chunks_document_idx
 
 CREATE INDEX IF NOT EXISTS document_chunks_project_idx
     ON document_chunks (project_id);
+
+CREATE INDEX IF NOT EXISTS document_chunks_content_tsv_idx
+    ON document_chunks USING gin(to_tsvector('english', content));
+
 

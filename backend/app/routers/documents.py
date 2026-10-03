@@ -1,5 +1,6 @@
 import logging
 import os
+import urllib.request
 import uuid
 from typing import List
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile, status
@@ -24,6 +25,7 @@ from ..schemas.document import (
 from ..services.chunking_service import chunk_markdown_with_chonkie
 from ..services.embedding_service import generate_embeddings_for_chunks
 from ..services.storage_service import storage_service
+from ..services.summary_service import check_llm_configured, generate_document_summary
 
 logger = logging.getLogger(__name__)
 
@@ -44,15 +46,103 @@ def _process_document_in_background(
     document_id: int,
     project_id: int,
     user_id: int,
-    content: str,
-    chunk_size: int,
+    file_bytes: bytes,
+    filename: str,
+    chunk_size: int = 512,
 ):
+    # ── Stage 1: Preprocessing ──
+    # User requirement: Convert pdf/ppt to md (conversion not implemented yet, backend can skip conversion for now).
+    # Non-md/txt files MUST report error at this stage, not during upload!
+    update_project_document_status(
+        document_id,
+        total_chunks=0,
+        status="processing",
+        processing_stage="preprocessing",
+    )
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in (".md", ".markdown", ".txt"):
+        err = f"Preprocessing failed: File format '{ext}' conversion to Markdown is not supported yet. Only Markdown (.md, .txt) files are currently supported."
+        logger.warning("Document %s failed at preprocessing: %s", document_id, err)
+        update_project_document_status(
+            document_id,
+            total_chunks=0,
+            status="failed",
+            processing_stage="preprocessing",
+            error_message=err,
+        )
+        return
+
+    try:
+        content = file_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        content = file_bytes.decode("utf-8", errors="replace")
+
+    user_settings = get_user_settings(user_id)
+
+    # ── Stage 2: Chunking ──
+    update_project_document_status(
+        document_id,
+        total_chunks=0,
+        status="processing",
+        processing_stage="chunking",
+    )
     try:
         raw_chunks = chunk_markdown_with_chonkie(content, chunk_size=chunk_size)
-        chunk_texts = [c.text for c in raw_chunks]
-        user_settings = get_user_settings(user_id)
-        embeddings = generate_embeddings_for_chunks(chunk_texts, user_settings)
+    except Exception as e:
+        logger.exception("Chunking failed for document %s: %s", document_id, e)
+        update_project_document_status(
+            document_id,
+            total_chunks=0,
+            status="failed",
+            processing_stage="chunking",
+            error_message=f"Chunking failed: {e}",
+        )
+        return
 
+    chunk_texts = [c.text for c in raw_chunks]
+
+    # ── Stage 3: Summary ──
+    update_project_document_status(
+        document_id,
+        total_chunks=len(raw_chunks),
+        status="processing",
+        processing_stage="summary",
+    )
+    is_ok, err_msg = check_llm_configured(user_settings)
+    if not is_ok:
+        logger.warning("Summary stage failed: LLM not configured for user %s: %s", user_id, err_msg)
+        update_project_document_status(
+            document_id,
+            total_chunks=len(raw_chunks),
+            status="failed",
+            processing_stage="summary",
+            error_message=f"Summary failed: {err_msg}",
+        )
+        return
+
+    try:
+        doc_summary = generate_document_summary(content, filename=filename, user_settings=user_settings)
+    except Exception as e:
+        logger.exception("Summary generation failed for document %s: %s", document_id, e)
+        update_project_document_status(
+            document_id,
+            total_chunks=len(raw_chunks),
+            status="failed",
+            processing_stage="summary",
+            error_message=f"Summary generation failed: {e}",
+        )
+        return
+
+    # ── Stage 4: Embedding ──
+    update_project_document_status(
+        document_id,
+        total_chunks=len(raw_chunks),
+        status="processing",
+        processing_stage="embedding",
+        summary=doc_summary,
+    )
+    try:
+        embeddings = generate_embeddings_for_chunks(chunk_texts, user_settings)
         chunks_to_insert = []
         for idx, c in enumerate(raw_chunks):
             emb = embeddings[idx] if idx < len(embeddings) else None
@@ -61,12 +151,29 @@ def _process_document_in_background(
                 "content": c.text,
                 "token_count": c.token_count,
                 "embedding": emb,
+                "summary": None,
             })
         save_document_chunks(document_id, project_id, chunks_to_insert)
-        update_project_document_status(document_id, len(raw_chunks), "ready")
     except Exception as e:
-        logger.exception("Background processing failed for document %s: %s", document_id, e)
-        update_project_document_status(document_id, 0, "failed")
+        logger.exception("Embedding failed for document %s: %s", document_id, e)
+        update_project_document_status(
+            document_id,
+            total_chunks=len(raw_chunks),
+            status="failed",
+            processing_stage="embedding",
+            summary=doc_summary,
+            error_message=f"Embedding failed: {e}",
+        )
+        return
+
+    # ── Stage 5: Completed ──
+    update_project_document_status(
+        document_id,
+        total_chunks=len(raw_chunks),
+        status="ready",
+        processing_stage="completed",
+        summary=doc_summary,
+    )
 
 
 @router.get("", response_model=List[DocumentResponse])
@@ -89,48 +196,40 @@ async def upload_document(
 ) -> DocumentUploadResponse:
     _verify_project_access(project_id, user["id"])
 
-    filename = file.filename or "uploaded_file.md"
-    ext = os.path.splitext(filename)[1].lower()
-    if ext not in (".md", ".markdown", ".txt"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unsupported file format. Only Markdown (.md) and text (.txt) files are currently supported.",
-        )
-
+    filename = file.filename or "uploaded_file"
     file_bytes = await file.read()
     file_size = len(file_bytes)
-    try:
-        content = file_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        content = file_bytes.decode("utf-8", errors="replace")
 
     # 1. Save file to S3/MinIO immediately (fast)
     unique_key = f"projects/{project_id}/{uuid.uuid4().hex[:8]}_{filename}"
+    content_type = file.content_type or "application/octet-stream"
     storage_key = storage_service.upload_file(
         file_bytes=file_bytes,
         key=unique_key,
-        content_type=file.content_type or "text/markdown",
+        content_type=content_type,
     )
 
-    # 2. Create document record with status "processing"
+    # 2. Create document record with status "processing" and stage "preprocessing"
     doc_record = create_project_document(
         project_id=project_id,
         user_id=user["id"],
         filename=filename,
         file_size=file_size,
-        content_type=file.content_type or "text/markdown",
+        content_type=content_type,
         storage_key=storage_key,
         total_chunks=0,
         status="processing",
+        processing_stage="preprocessing",
     )
 
-    # 3. Schedule background processing for chunking & embeddings
+    # 3. Schedule background processing for preprocessing, chunking, summary & embeddings
     background_tasks.add_task(
         _process_document_in_background,
         doc_record["id"],
         project_id,
         user["id"],
-        content,
+        file_bytes,
+        filename,
         chunk_size,
     )
 
@@ -138,7 +237,7 @@ async def upload_document(
         success=True,
         document=DocumentResponse(**doc_record),
         total_chunks=0,
-        total_characters=len(content),
+        total_characters=file_size,
     )
 
 

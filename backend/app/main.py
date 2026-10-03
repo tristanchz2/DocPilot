@@ -14,6 +14,7 @@ from .routers import (
     documents_router,
     health_router,
     projects_router,
+    retrieval_router,
     settings_router,
 )
 from .schemas import (
@@ -68,6 +69,7 @@ app.include_router(settings_router)
 app.include_router(projects_router)
 app.include_router(collections_router)
 app.include_router(documents_router)
+app.include_router(retrieval_router)
 app.include_router(chunking_router)
 app.include_router(health_router)
 

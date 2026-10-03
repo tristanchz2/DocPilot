@@ -68,8 +68,15 @@ def test_upload_rejects_unsupported_file(signed_in):
 
     files = {"file": ("unsupported.pdf", io.BytesIO(b"%PDF-1.4..."), "application/pdf")}
     res = signed_in.post(f"/api/projects/{project_id}/documents", files=files)
-    assert res.status_code == 400
-    assert "Unsupported file format" in res.json()["detail"]
+    assert res.status_code == 201
+    doc_id = res.json()["document"]["id"]
+
+    get_res = signed_in.get(f"/api/projects/{project_id}/documents/{doc_id}")
+    assert get_res.status_code == 200
+    doc = get_res.json()
+    assert doc["status"] == "failed"
+    assert doc["processing_stage"] == "preprocessing"
+    assert "Preprocessing failed" in (doc.get("error_message") or "")
 
 
 def test_documents_user_isolation(signed_in, other_user):
@@ -87,4 +94,32 @@ def test_documents_user_isolation(signed_in, other_user):
     assert signed_in.get(f"/api/projects/{p1_id}/documents").status_code == 404
     assert signed_in.get(f"/api/projects/{p1_id}/documents/{doc_id}").status_code == 404
     assert signed_in.delete(f"/api/projects/{p1_id}/documents/{doc_id}").status_code == 404
+
+
+def test_upload_fails_when_llm_not_configured(signed_in):
+    # Set settings to OpenAI without API key
+    signed_in.patch("/api/settings", json={
+        "chat_provider": "openai",
+        "chat_api_key": "",
+        "embedding_provider": "openai",
+        "embedding_api_key": "",
+        "embedding_model": "text-embedding-3-small",
+        "embedding_dimension": 1536,
+    })
+
+    create_res = signed_in.post("/api/projects", json={"title": "No LLM Project"})
+    project_id = create_res.json()["id"]
+
+    files = {"file": ("test_fail.md", io.BytesIO(b"# Hello\n\nContent without LLM"), "text/markdown")}
+    upload_res = signed_in.post(f"/api/projects/{project_id}/documents", files=files)
+    assert upload_res.status_code == 201
+    doc_id = upload_res.json()["document"]["id"]
+
+    get_res = signed_in.get(f"/api/projects/{project_id}/documents/{doc_id}")
+    assert get_res.status_code == 200
+    doc = get_res.json()
+    assert doc["status"] == "failed"
+    assert doc["processing_stage"] == "summary"
+    assert "LLM" in (doc.get("error_message") or "")
+
 

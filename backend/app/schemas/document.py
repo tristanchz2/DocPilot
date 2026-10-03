@@ -13,6 +13,9 @@ class DocumentResponse(BaseModel):
     storage_key: str
     total_chunks: int
     status: str
+    processing_stage: Optional[str] = "completed"
+    error_message: Optional[str] = None
+    summary: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -24,6 +27,7 @@ class DocumentChunkResponse(BaseModel):
     chunk_index: int
     content: str
     token_count: int
+    summary: Optional[str] = None
     created_at: datetime
 
 
