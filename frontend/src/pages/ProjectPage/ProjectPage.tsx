@@ -1,0 +1,786 @@
+import React from "react";
+import type {
+  User,
+  Project,
+  ProjectSource,
+  DocumentResponse,
+  ChatMessage,
+  ChatSource,
+  DocumentUploadResponse,
+} from "../../types";
+import { API_URL, apiRequest, apiError } from "../../api/client";
+import { PanelHeader } from "../../components/common/PanelHeader";
+import { ChatSvg, FolderSvg } from "../../components/common/Icons";
+import { useAskDialog } from "../../hooks/useAskDialog";
+import { SettingsDialog } from "../../components/dialogs/SettingsDialog";
+import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
+import { SourcesAccordion } from "./SourcesAccordion";
+
+const STAGE_LABELS: Record<string, string> = {
+  preprocessing: "Preprocessing...",
+  chunking: "Chunking...",
+  summary: "Summarizing...",
+  embedding: "Embedding vectors...",
+  completed: "Ready",
+};
+
+function mapDocumentToSource(d: DocumentResponse, existing?: ProjectSource): ProjectSource {
+  const sizeKb = Math.max(1, Math.round(d.file_size / 1024));
+  let meta: string;
+  if (d.status === "failed") {
+    meta = `${sizeKb} KB · Failed`;
+  } else if (d.status === "processing") {
+    meta = `${sizeKb} KB · ${STAGE_LABELS[d.processing_stage || "preprocessing"] || "Processing..."}`;
+  } else {
+    meta = `${sizeKb} KB · ${d.total_chunks} chunk${d.total_chunks === 1 ? "" : "s"}`;
+  }
+
+  return {
+    id: d.id,
+    name: d.filename,
+    meta,
+    total_chunks: d.total_chunks,
+    status: d.status,
+    processing_stage: d.processing_stage,
+    error_message: d.error_message,
+    summary: d.summary,
+    content: existing?.content,
+    file: existing?.file,
+  };
+}
+
+export function ProjectPage({
+  user,
+  project,
+  initialView = "chat",
+  onViewChange,
+  onBack,
+  onProjectUpdated,
+}: {
+  user: User;
+  project: Project;
+  initialView?: "chat" | "files";
+  onViewChange?: (view: "chat" | "files") => void;
+  onBack: () => void;
+  onProjectUpdated: (project: Project) => void;
+}) {
+  const [title, setTitle] = React.useState(project.title);
+  const [activeView, setActiveView] = React.useState<"chat" | "files">(initialView);
+  const [sources, setSources] = React.useState<ProjectSource[]>([]);
+  const [sourcesLoading, setSourcesLoading] = React.useState(false);
+  const [sourceError, setSourceError] = React.useState("");
+  const [sourceQuery, setSourceQuery] = React.useState("");
+  const [message, setMessage] = React.useState("");
+  const [messages, setMessages] = React.useState<ChatMessage[]>([]);
+  const [savedOutputs, setSavedOutputs] = React.useState<ChatMessage[]>([]);
+  const [isChatGenerating, setIsChatGenerating] = React.useState(false);
+  const [showSettings, setShowSettings] = React.useState(false);
+  const { confirm, dialog: askDialog } = useAskDialog();
+  const [sourceUrl, setSourceUrl] = React.useState("");
+  const [panelWidths, setPanelWidths] = React.useState({ right: 360 });
+  const [activeChunkFile, setActiveChunkFile] = React.useState<ProjectSource | null>(null);
+  const fileInput = React.useRef<HTMLInputElement>(null);
+  const projectGrid = React.useRef<HTMLDivElement>(null);
+  const chatContentRef = React.useRef<HTMLDivElement>(null);
+  const messagesEndRef = React.useRef<HTMLDivElement>(null);
+  const textareaRef = React.useRef<HTMLTextAreaElement>(null);
+  const savedTitle = React.useRef(project.title);
+
+  React.useEffect(() => {
+    if (messages.length > 0 || isChatGenerating) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, isChatGenerating]);
+
+  React.useEffect(() => {
+    function handleResize() {
+      setPanelWidths((current) => ({
+        right: clampPanelWidth(current.right),
+      }));
+    }
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  const filteredSources = sources.filter((source) =>
+    source.name.toLowerCase().includes(sourceQuery.toLowerCase())
+  );
+
+  const loadDocuments = React.useCallback(async () => {
+    if (project.id === 0) return;
+    setSourcesLoading(true);
+    setSourceError("");
+    try {
+      const docs = await apiRequest<DocumentResponse[]>(`/api/projects/${project.id}/documents`);
+      setSources((current) =>
+        docs.map((d) => mapDocumentToSource(d, current.find((s) => s.id === d.id)))
+      );
+    } catch (err) {
+      setSourceError(err instanceof Error ? err.message : "Failed to load files.");
+    } finally {
+      setSourcesLoading(false);
+    }
+  }, [project.id]);
+
+  React.useEffect(() => {
+    loadDocuments();
+  }, [loadDocuments]);
+
+  // Background polling for any files currently in processing state
+  React.useEffect(() => {
+    const hasProcessing = sources.some((s) => s.status === "processing");
+    if (!hasProcessing || project.id === 0) return;
+
+    const timer = setInterval(async () => {
+      try {
+        const docs = await apiRequest<DocumentResponse[]>(`/api/projects/${project.id}/documents`);
+        setSources((current) => {
+          const optimistic = current.filter((s) => s.id < 0);
+          const mapped = docs.map((d) => mapDocumentToSource(d, current.find((s) => s.id === d.id)));
+          return [...mapped, ...optimistic];
+        });
+      } catch {
+        // ignore polling errors
+      }
+    }, 1500);
+
+    return () => clearInterval(timer);
+  }, [sources, project.id]);
+
+  React.useEffect(() => {
+    setActiveView(initialView);
+  }, [initialView]);
+
+  function switchView(view: "chat" | "files") {
+    setActiveView(view);
+    onViewChange?.(view);
+  }
+
+  React.useEffect(() => {
+    setTitle(project.title);
+    savedTitle.current = project.title;
+  }, [project.id, project.title]);
+
+  async function saveProjectTitle() {
+    const normalizedTitle = title.trim();
+    if (!normalizedTitle) {
+      setTitle(project.title);
+      return;
+    }
+    if (normalizedTitle === savedTitle.current) return;
+    const previousTitle = savedTitle.current;
+    savedTitle.current = normalizedTitle;
+    if (project.id === 0) {
+      onProjectUpdated({ ...project, title: normalizedTitle, updated_at: new Date().toISOString() });
+      return;
+    }
+    try {
+      const updated = await apiRequest<Project>(`/api/projects/${project.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title: normalizedTitle }),
+      });
+      setTitle(updated.title);
+      savedTitle.current = updated.title;
+      onProjectUpdated(updated);
+    } catch {
+      savedTitle.current = previousTitle;
+      setTitle(previousTitle);
+    }
+  }
+
+  async function returnToProjects() {
+    await saveProjectTitle();
+    onBack();
+  }
+
+  async function addFiles(files: FileList | null) {
+    if (!files?.length) return;
+    if (project.id === 0) {
+      const incoming: ProjectSource[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        let content: string | undefined = undefined;
+        if (file.name.toLowerCase().endsWith(".md") || file.name.toLowerCase().endsWith(".markdown")) {
+          try {
+            content = await file.text();
+          } catch {
+            // ignore
+          }
+        }
+        incoming.push({
+          id: Date.now() + i,
+          name: file.name,
+          meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Local file`,
+          content,
+          file,
+        });
+      }
+      setSources((current) => [...current, ...incoming]);
+      return;
+    }
+
+    setSourceError("");
+    const fileList = Array.from(files);
+
+    // 1. Immediately create optimistic cards on screen without freezing
+    const optimisticList = fileList.map((file, i) => ({
+      tempId: -1 * (Date.now() + i),
+      file,
+    }));
+
+    setSources((current) => [
+      ...current,
+      ...optimisticList.map(({ tempId, file }) => ({
+        id: tempId,
+        name: file.name,
+        meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Uploading...`,
+        status: "processing",
+        total_chunks: 0,
+        file,
+      })),
+    ]);
+
+    // 2. Upload each file in parallel without blocking UI
+    for (const { tempId, file } of optimisticList) {
+      const formData = new FormData();
+      formData.append("file", file);
+      fetch(`${API_URL}/api/projects/${project.id}/documents`, {
+        method: "POST",
+        credentials: "include",
+        body: formData,
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            const errPayload = await res.json().catch(() => null);
+            throw new Error(apiError(errPayload, `Failed to upload ${file.name}`));
+          }
+          const data: DocumentUploadResponse = await res.json();
+          setSources((current) =>
+            current.map((s) =>
+              s.id === tempId
+                ? {
+                    id: data.document.id,
+                    name: data.document.filename,
+                    meta: `${Math.max(1, Math.round(data.document.file_size / 1024))} KB · Processing...`,
+                    status: data.document.status,
+                    total_chunks: data.document.total_chunks,
+                  }
+                : s
+            )
+          );
+        })
+        .catch((err) => {
+          setSourceError(err instanceof Error ? err.message : `Failed to upload ${file.name}`);
+          setSources((current) => current.filter((s) => s.id !== tempId));
+        });
+    }
+
+    if (fileInput.current) fileInput.current.value = "";
+  }
+
+  async function removeSource(source: ProjectSource) {
+    const confirmed = await confirm({
+      kicker: "REMOVE SOURCE",
+      title: `Remove “${source.name}”?`,
+      message: "This file and its vectors will be permanently removed from this knowledge base.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!confirmed) return;
+    if (project.id !== 0 && source.id > 0) {
+      try {
+        await apiRequest<void>(`/api/projects/${project.id}/documents/${source.id}`, { method: "DELETE" });
+      } catch (err) {
+        setSourceError(err instanceof Error ? err.message : "Failed to remove document.");
+        return;
+      }
+    }
+    setSources((current) => current.filter((item) => item.id !== source.id));
+  }
+
+  function addWebsite() {
+    const value = sourceUrl.trim();
+    if (!value) return;
+    let label = value;
+    try {
+      label = new URL(value.startsWith("http") ? value : `https://${value}`).hostname;
+    } catch {
+      // Keep entered label
+    }
+    setSources((current) => [...current, { id: Date.now(), name: label, meta: "Website · Added now" }]);
+    setSourceUrl("");
+  }
+
+  async function sendMessage() {
+    const prompt = message.trim();
+    if (!prompt || isChatGenerating) return;
+
+    const userMsgId = Date.now();
+    const assistantMsgId = userMsgId + 1;
+
+    setMessages((current) => [
+      ...current,
+      { id: userMsgId, role: "user", text: prompt },
+    ]);
+    setMessage("");
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+    }
+    setIsChatGenerating(true);
+
+    try {
+      const historyPayload = messages.slice(-6).map((m) => ({
+        role: m.role,
+        content: m.text,
+      }));
+
+      const res = await apiRequest<{
+        answer: string;
+        sources: ChatSource[];
+        model: string;
+        provider: string;
+      }>(`/api/projects/${project.id}/chat`, {
+        method: "POST",
+        body: JSON.stringify({
+          query: prompt,
+          history: historyPayload,
+          top_k: 4,
+          mode: "hybrid",
+        }),
+      });
+
+      const assistantMsg: ChatMessage = {
+        id: assistantMsgId,
+        role: "assistant",
+        text: res.answer,
+        sources: res.sources,
+      };
+
+      setMessages((current) => [...current, assistantMsg]);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : "Failed to generate answer.";
+      const errorMsg: ChatMessage = {
+        id: assistantMsgId,
+        role: "assistant",
+        text: errMsg,
+        isError: true,
+      };
+      setMessages((current) => [...current, errorMsg]);
+    } finally {
+      setIsChatGenerating(false);
+    }
+  }
+
+  function clampPanelWidth(proposed: number, widths = panelWidths) {
+    const minimum = 280;
+    const availableWidth = projectGrid.current?.clientWidth ?? 1200;
+    // Left navigation is 56px, panel-resizer is 12px, grid padding is 24px, minimum chat panel is 360px
+    const maximum = Math.max(minimum, availableWidth - 56 - 12 - 24 - 360);
+    return Math.min(maximum, Math.max(minimum, proposed));
+  }
+
+  function startResize(side: "right", event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startingWidths = panelWidths;
+    document.body.classList.add("is-resizing-panels");
+
+    function movePanel(moveEvent: PointerEvent) {
+      const distance = moveEvent.clientX - startX;
+      const proposed = startingWidths.right - distance;
+      setPanelWidths({ right: clampPanelWidth(proposed, startingWidths) });
+    }
+
+    function finishResize() {
+      document.body.classList.remove("is-resizing-panels");
+      window.removeEventListener("pointermove", movePanel);
+      window.removeEventListener("pointerup", finishResize);
+      window.removeEventListener("pointercancel", finishResize);
+    }
+
+    window.addEventListener("pointermove", movePanel);
+    window.addEventListener("pointerup", finishResize);
+    window.addEventListener("pointercancel", finishResize);
+  }
+
+  function resizeWithKeyboard(side: "right", event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const direction = event.key === "ArrowRight" ? 1 : -1;
+    const delta = direction * -20;
+    setPanelWidths((current) => ({ right: clampPanelWidth(current.right + delta, current) }));
+  }
+
+  return (
+    <main className="project-page">
+      <header className="project-topbar">
+        <div className="project-identity">
+          <button
+            className="project-back"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={returnToProjects}
+            aria-label="Back to projects"
+          >
+            <span aria-hidden="true">←</span>
+            <b>Back</b>
+          </button>
+          <input
+            aria-label="Project title"
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            onBlur={saveProjectTitle}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
+        </div>
+        <div className="project-topbar-actions">
+          <button
+            className="project-settings-btn"
+            onClick={() => setShowSettings(true)}
+            aria-label="Model Settings"
+            title="Model Settings"
+          >
+            Settings
+          </button>
+          <strong className="project-user-name">{user.username}</strong>
+        </div>
+      </header>
+
+      <div
+        ref={projectGrid}
+        className={`project-grid view-${activeView}`}
+        style={{
+          "--right-panel-width": `${panelWidths.right}px`,
+        } as React.CSSProperties}
+      >
+        {/* Left Navigation: LLM & File System */}
+        <section className="project-panel kb-nav-panel">
+          <div className="kb-nav-buttons" role="tablist" aria-label="Views">
+            <button
+              type="button"
+              role="tab"
+              aria-label="LLM"
+              aria-selected={activeView === "chat"}
+              className={`kb-btn ${activeView === "chat" ? "active" : ""}`}
+              onClick={() => switchView("chat")}
+              title="LLM"
+            >
+              <ChatSvg className="kb-btn-svg" />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-label="File System"
+              aria-selected={activeView === "files"}
+              className={`kb-btn ${activeView === "files" ? "active" : ""}`}
+              onClick={() => switchView("files")}
+              title="File System"
+            >
+              <FolderSvg className="kb-btn-svg" />
+            </button>
+          </div>
+        </section>
+
+        {activeView === "chat" ? (
+          <>
+            <section className="project-panel chat-panel">
+              <PanelHeader title="Chat" action="⋮" />
+              <div
+                ref={chatContentRef}
+                className={`chat-content ${messages.length ? "has-messages" : ""}`}
+              >
+                {messages.length ? (
+                  <div className="message-list">
+                    {messages.map((item) => (
+                      <article
+                        className={`chat-message ${item.role} ${item.isError ? "error" : ""}`}
+                        key={item.id}
+                      >
+                        <span>
+                          {item.role === "assistant" ? "EA" : user.username.charAt(0).toUpperCase()}
+                        </span>
+                        <div className="chat-message-body">
+                          <p>{item.text}</p>
+                          {item.isError && (
+                            <button
+                              type="button"
+                              className="chat-fix-btn"
+                              onClick={() => setShowSettings(true)}
+                            >
+                              ⚙️ Configure LLM in Settings
+                            </button>
+                          )}
+                          {item.sources && item.sources.length > 0 && (
+                            <SourcesAccordion sources={item.sources} />
+                          )}
+                        </div>
+                      </article>
+                    ))}
+                    {isChatGenerating && (
+                      <article className="chat-message assistant generating">
+                        <span>EA</span>
+                        <div className="chat-generating-indicator">
+                          <span className="generating-pulse" />
+                          <span>Searching knowledge base &amp; generating grounded answer...</span>
+                        </div>
+                      </article>
+                    )}
+                    <div ref={messagesEndRef} style={{ height: "1px", width: "100%", flexShrink: 0 }} />
+                  </div>
+                ) : (
+                  <div className="project-intro">
+                    <span className="project-book">
+                      EA
+                      <i />
+                    </span>
+                    <p className="intro-kicker">MULTI-EXPERT WORKSPACE</p>
+                    <h1>{title}</h1>
+                    <p>
+                      {sources.length} source{sources.length === 1 ? "" : "s"} · Academic, Requirement &amp;
+                      Enterprise experts ready
+                    </p>
+                    <div className="intro-hint">
+                      <span>✦</span>
+                      <div>
+                        <strong>Start with a question</strong>
+                        <small>
+                          Your experts will compare evidence, surface conflicts, and build one trusted answer.
+                        </small>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div className="chat-composer">
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={message}
+                  disabled={isChatGenerating}
+                  onChange={(event) => {
+                    setMessage(event.target.value);
+                    event.target.style.height = "auto";
+                    event.target.style.height = `${Math.min(event.target.scrollHeight, 120)}px`;
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      sendMessage();
+                    }
+                  }}
+                  placeholder={
+                    isChatGenerating ? "AI is generating response..." : "Ask your expert team..."
+                  }
+                />
+                <div className="composer-meta">
+                  <span>
+                    {sources.length} source{sources.length === 1 ? "" : "s"}
+                  </span>
+                  <span>·</span>
+                  <span>Hybrid RAG</span>
+                </div>
+                <button
+                  onClick={sendMessage}
+                  disabled={!message.trim() || isChatGenerating}
+                  aria-label="Send message"
+                >
+                  {isChatGenerating ? "…" : "↑"}
+                </button>
+              </div>
+            </section>
+
+            <div
+              className="panel-resizer"
+              role="separator"
+              aria-label="Resize expert studio panel"
+              aria-orientation="vertical"
+              aria-valuemin={280}
+              aria-valuenow={panelWidths.right}
+              tabIndex={0}
+              onPointerDown={(event) => startResize("right", event)}
+              onKeyDown={(event) => resizeWithKeyboard("right", event)}
+            >
+              <span />
+            </div>
+
+            <section className="project-panel studio-panel">
+              <PanelHeader title="Expert Studio" />
+              <div className="studio-output">
+                {savedOutputs.length ? (
+                  <div className="output-list">
+                    <p className="studio-label">SAVED OUTPUTS</p>
+                    {savedOutputs.map((output) => (
+                      <article key={output.id}>
+                        <span>EA</span>
+                        <p>{output.text}</p>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="studio-empty">
+                    <span>✦</span>
+                    <strong>Expert outputs will be saved here</strong>
+                    <p>Saved expert outputs and notes will appear here.</p>
+                  </div>
+                )}
+              </div>
+            </section>
+          </>
+        ) : (
+          <section className="project-panel files-panel">
+            <div className="fs-toolbar">
+              <button
+                type="button"
+                className="fs-add-btn"
+                onClick={() => fileInput.current?.click()}
+              >
+                Add file
+              </button>
+              <div className="fs-filter">
+                <input
+                  type="text"
+                  value={sourceQuery}
+                  onChange={(e) => setSourceQuery(e.target.value)}
+                  placeholder="Filter..."
+                  aria-label="Filter files"
+                />
+                {sourceQuery && (
+                  <button
+                    type="button"
+                    className="fs-filter-clear"
+                    onClick={() => setSourceQuery("")}
+                    aria-label="Clear filter"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            </div>
+            {sourceError && (
+              <div
+                style={{
+                  color: "#d9383a",
+                  fontSize: "0.82rem",
+                  padding: "6px 12px",
+                  background: "#fef2f2",
+                  borderRadius: "8px",
+                  margin: "6px 0",
+                }}
+              >
+                {sourceError}
+              </div>
+            )}
+
+            <div
+              className="fs-body"
+              onDragOver={(e) => {
+                e.preventDefault();
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                addFiles(e.dataTransfer.files);
+              }}
+            >
+              {sourcesLoading ? (
+                <div className="fs-empty">
+                  <p>Loading files from storage...</p>
+                </div>
+              ) : filteredSources.length ? (
+                <div className="fs-grid">
+                  {filteredSources.map((source) => (
+                    <div
+                      className="fs-card clickable"
+                      key={source.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`View chunks for ${source.name}`}
+                      onClick={() => setActiveChunkFile(source)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setActiveChunkFile(source);
+                        }
+                      }}
+                    >
+                      <div className="fs-card-top">
+                        <span className="fs-card-ext">
+                          {source.name.includes(".")
+                            ? source.name.split(".").pop()?.toUpperCase()
+                            : "FILE"}
+                        </span>
+                        <button
+                          type="button"
+                          className="fs-card-del"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeSource(source);
+                          }}
+                          aria-label={`Delete ${source.name}`}
+                          title="Delete file"
+                        >
+                          ×
+                        </button>
+                      </div>
+                      <div className="fs-card-name" title={source.name}>
+                        {source.name}
+                      </div>
+                      <div className="fs-card-meta">
+                        {source.status === "failed" ? (
+                          <span className="fs-status-pill failed">
+                            <span className="fs-status-dot failed" /> Failed
+                          </span>
+                        ) : source.status === "processing" ? (
+                          <span className="fs-status-pill processing">
+                            <span className="fs-status-dot" />{" "}
+                            {source.processing_stage === "chunking"
+                              ? "Chunking..."
+                              : source.processing_stage === "summary"
+                              ? "Summarizing..."
+                              : source.processing_stage === "embedding"
+                              ? "Embedding..."
+                              : "Preprocessing..."}
+                          </span>
+                        ) : (
+                          source.meta
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="fs-empty">
+                  {sources.length ? (
+                    <p>No files match “{sourceQuery}”</p>
+                  ) : (
+                    <p>No files yet. Click "Add file" to upload.</p>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+      </div>
+
+      {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
+      {activeChunkFile && (
+        <ChunkViewerDialog
+          file={activeChunkFile}
+          projectId={project.id}
+          onClose={() => setActiveChunkFile(null)}
+          onOpenSettings={() => setShowSettings(true)}
+        />
+      )}
+      {askDialog}
+      <input
+        ref={fileInput}
+        className="hidden-file"
+        type="file"
+        multiple
+        accept=".pdf,.doc,.docx,.txt,.md,.csv"
+        onChange={(event) => addFiles(event.target.files)}
+      />
+    </main>
+  );
+}
