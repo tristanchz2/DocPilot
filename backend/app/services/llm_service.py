@@ -1,8 +1,10 @@
 import json
+import os
 import time
 import urllib.error
 import urllib.request
 
+from ..core.endpoints import openai_compatible_url
 from ..core.security import get_ssl_context
 from ..schemas.settings import TestChatRequest, TestEmbeddingRequest
 
@@ -144,7 +146,7 @@ def test_embedding_connection(payload: TestEmbeddingRequest) -> dict:
                 "raw_output": "Error: Missing API Key for online model endpoint.",
             }
         start_time = time.time()
-        endpoint = base_url if base_url.endswith("/embeddings") else f"{base_url}/embeddings"
+        endpoint = openai_compatible_url(base_url, "embeddings")
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {payload.api_key.strip()}",
@@ -267,7 +269,7 @@ def test_chat_connection(payload: TestChatRequest) -> dict:
                 "message": "API Key is required for online models. Please enter your API Key.",
                 "raw_output": "Error: Missing API Key for online model endpoint.",
             }
-        endpoint = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+        endpoint = openai_compatible_url(base_url, "chat/completions")
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {payload.api_key.strip()}",
@@ -317,3 +319,52 @@ def test_chat_connection(payload: TestChatRequest) -> dict:
             return {"success": False, "status": "failed", "message": f"Connection failed: {str(e)}", "raw_output": str(e)}
 
     return {"success": False, "status": "failed", "message": f"Unsupported provider: {provider}", "raw_output": f"Unsupported provider: {provider}"}
+
+
+def chat_complete(system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+    settings = user_settings or {}
+    provider = (settings.get("chat_provider") or "ollama").strip().lower()
+    base_url = (settings.get("chat_base_url") or "http://localhost:11434").strip().rstrip("/")
+    model = (settings.get("chat_model") or "llama3.2").strip()
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    headers = {"Content-Type": "application/json", "User-Agent": "KnowledgeHub/1.0"}
+
+    if provider == "ollama":
+        url = f"{base_url}/api/chat"
+        body = {"model": model, "messages": messages, "stream": False, "options": {"temperature": 0}}
+        context = None
+    elif provider in ("openai", "custom", "online"):
+        api_key = (settings.get("chat_api_key") or os.environ.get("OPENAI_API_KEY", "")).strip()
+        if not api_key:
+            raise RuntimeError("The online chat model has no API key. Add one in Settings.")
+        url = openai_compatible_url(base_url, "chat/completions")
+        body = {"model": model, "messages": messages, "temperature": 0}
+        headers["Authorization"] = f"Bearer {api_key}"
+        context = get_ssl_context()
+    else:
+        raise RuntimeError(f"Chat provider '{provider}' isn't supported.")
+
+    request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace").strip()[:300]
+        raise RuntimeError(f"The chat model returned HTTP {exc.code}: {detail}") from None
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Can't reach the chat model at {base_url} ({exc.reason}).") from None
+    except TimeoutError:
+        raise RuntimeError(f"The chat model at {base_url} didn't reply within {int(timeout)} seconds.") from None
+    except OSError as exc:
+        raise RuntimeError(f"Lost the connection to the chat model at {base_url} ({exc}).") from None
+    except ValueError:
+        raise RuntimeError(f"The chat model at {base_url} sent a reply that isn't JSON.") from None
+
+    if provider == "ollama":
+        text = (payload.get("message") or {}).get("content", "")
+    else:
+        choices = payload.get("choices") or [{}]
+        text = (choices[0].get("message") or {}).get("content", "")
+    if not text.strip():
+        raise RuntimeError("The chat model returned an empty reply.")
+    return text

@@ -2,9 +2,10 @@ import React from "react";
 import type { UserSettings, TestEmbeddingResult, TestChatResult } from "../../types";
 import { apiRequest } from "../../api/client";
 import { useEscapeKey } from "../../hooks/useEscapeKey";
+import { PreprocessorSettings } from "../settings/PreprocessorSettings";
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const [activeTab, setActiveTab] = React.useState<"embedding" | "llm">("embedding");
+  const [activeTab, setActiveTab] = React.useState<"embedding" | "llm" | "preprocessor">("embedding");
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [detecting, setDetecting] = React.useState(false);
@@ -249,12 +250,26 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 <small>Chat Models</small>
               </div>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "preprocessor"}
+              className={`modal-nav-item ${activeTab === "preprocessor" ? "active" : ""}`}
+              onClick={() => setActiveTab("preprocessor")}
+            >
+              <div className="nav-text">
+                <strong>Pre-processing</strong>
+                <small>File Conversion</small>
+              </div>
+            </button>
           </nav>
         </aside>
 
         {/* Right Content Panel */}
         <div className="settings-modal-content">
-          {loading ? (
+          {activeTab === "preprocessor" ? (
+            <PreprocessorSettings />
+          ) : loading ? (
             <div className="settings-loading">Loading settings...</div>
           ) : (
             <form onSubmit={handleSave} className="modal-form">

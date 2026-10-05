@@ -113,8 +113,9 @@ Open:
 - Backend API: http://localhost:8000
 - Swagger documentation: http://localhost:8000/docs
 - Health check: http://localhost:8000/api/health
+- File storage console (RustFS): http://localhost:9001/rustfs/console/ (sign in with `S3_ACCESS_KEY` and `S3_SECRET_KEY` from `.env`)
 
-The database, tables, pgvector extension, and Redis storage are created automatically on the first start. Each developer normally gets independent local Docker volumes and does not need to create a database manually. Sharing the same `.env` values does not share database contents; a shared remote database would require a reachable remote `DATABASE_URL` and separate deployment configuration.
+The database, tables, pgvector extension, Redis storage, and the file-storage bucket are created automatically on the first start. Each developer normally gets independent local Docker volumes and does not need to create a database manually. Sharing the same `.env` values does not share database contents; a shared remote database would require a reachable remote `DATABASE_URL` and separate deployment configuration.
 
 `make stop` keeps PostgreSQL, Redis, and uploaded-document volumes. It does not delete local application data.
 
@@ -148,6 +149,12 @@ To verify Gmail authentication without sending an email after the services start
 make smtp-check
 ```
 
+## File pre-processing
+
+Uploads are converted to Markdown before chunking. PDF, Word (`.doc`, `.docx`), PowerPoint (`.ppt`, `.pptx`) and Excel (`.xls`, `.xlsx`) files go through [Docling](https://github.com/docling-project/docling-serve), which runs as a separate service. The older `.doc`, `.ppt` and `.xls` formats are first converted to the newer ones with LibreOffice, which is installed in the backend image. Markdown and plain text are tidied by the configured chat model. Each user can choose a different tool per file type under **Settings → Pre-processing**.
+
+Point the backend at a Docling service with `DOCLING_SERVE_URL` in `.env`. [docs/preprocessing.md](docs/preprocessing.md) explains how it works and how to add another tool such as MinerU.
+
 ## Tests
 
 ```bash
@@ -155,8 +162,9 @@ make test
 ```
 
 The backend suite runs inside the backend container with pytest. It creates and
-drops a throwaway `elec5623_test` database on the same PostgreSQL server, so it
-never touches development data, and Gmail SMTP is replaced by an in-memory
+drops a throwaway `elec5623_test` database on the same PostgreSQL server and
+stores uploads in a separate `knowledge-hub-test` bucket and a temporary folder
+that are deleted afterwards, so it never touches development data. Gmail SMTP is replaced by an in-memory
 mailbox that the tests read verification codes from. Test dependencies live in
 `backend/requirements-dev.txt` and are installed into the running container, so
 the production image stays unchanged and no rebuild is needed.

@@ -778,7 +778,7 @@ export function ProjectPage({
         className="hidden-file"
         type="file"
         multiple
-        accept=".pdf,.doc,.docx,.txt,.md,.csv"
+        accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.md,.markdown,.txt"
         onChange={(event) => addFiles(event.target.files)}
       />
     </main>

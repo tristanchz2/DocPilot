@@ -14,6 +14,7 @@ from .routers import (
     collections_router,
     documents_router,
     health_router,
+    preprocessors_router,
     projects_router,
     retrieval_router,
     settings_router,
@@ -67,6 +68,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(settings_router)
+app.include_router(preprocessors_router)
 app.include_router(projects_router)
 app.include_router(collections_router)
 app.include_router(documents_router)

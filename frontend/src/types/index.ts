@@ -23,6 +23,27 @@ export type UserSettings = {
   chat_api_key?: string;
 };
 
+export type PreprocessorTool = {
+  id: string;
+  label: string;
+  description: string;
+  available: boolean;
+  status_message: string;
+};
+
+export type PreprocessorFileType = {
+  id: string;
+  label: string;
+  extensions: string[];
+  default_tool: string;
+  selected_tool: string;
+  tools: PreprocessorTool[];
+};
+
+export type PreprocessorSettings = {
+  file_types: PreprocessorFileType[];
+};
+
 export type TestEmbeddingResult = {
   success: boolean;
   message: string;

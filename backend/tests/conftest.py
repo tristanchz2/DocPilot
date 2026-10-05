@@ -1,5 +1,7 @@
 import os
 import re
+import shutil
+import tempfile
 
 import psycopg
 import pytest
@@ -8,27 +10,31 @@ from fastapi.testclient import TestClient
 TEST_DATABASE = "elec5623_test"
 TEST_PASSWORD = "Test123456!"
 
+os.environ["S3_BUCKET_NAME"] = "knowledge-hub-test"
+os.environ["LOCAL_UPLOAD_DIR"] = tempfile.mkdtemp(prefix="knowledge-hub-test-")
 
-def _database_url(database: str) -> str:
+
+def _reachable_server_url() -> str:
     url = os.environ.get(
         "DATABASE_URL",
         f"postgresql://elec5623:change-me-for-local-development@localhost:{os.environ.get('DB_PORT', '5433')}/elec5623",
     )
-    if "@db:5432" in url:
-        port = os.environ.get("DB_PORT", "5433")
-        url = url.replace("@db:5432", f"@localhost:{port}")
-    return url.rsplit("/", 1)[0] + "/" + database
+    if "@db:5432" not in url:
+        return url
+    try:
+        with psycopg.connect(url, connect_timeout=3):
+            return url
+    except psycopg.OperationalError:
+        return url.replace("@db:5432", f"@localhost:{os.environ.get('DB_PORT', '5433')}")
+
+
+def _database_url(database: str) -> str:
+    return os.environ["DATABASE_URL"].rsplit("/", 1)[0] + "/" + database
 
 
 @pytest.fixture(scope="session", autouse=True)
 def test_database():
-    original = os.environ.get(
-        "DATABASE_URL",
-        f"postgresql://elec5623:change-me-for-local-development@localhost:{os.environ.get('DB_PORT', '5433')}/elec5623",
-    )
-    if "@db:5432" in original:
-        port = os.environ.get("DB_PORT", "5433")
-        original = original.replace("@db:5432", f"@localhost:{port}")
+    original = _reachable_server_url()
     os.environ["DATABASE_URL"] = original
     with psycopg.connect(original, autocommit=True) as connection:
         connection.execute(f"DROP DATABASE IF EXISTS {TEST_DATABASE}")
@@ -44,6 +50,21 @@ def test_database():
         connection.execute(f"DROP DATABASE IF EXISTS {TEST_DATABASE}")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def test_storage():
+    yield
+    shutil.rmtree(os.environ["LOCAL_UPLOAD_DIR"], ignore_errors=True)
+    from app.services.storage_service import storage_service
+
+    if not storage_service._s3_available:
+        return
+    s3 = storage_service._s3_client
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=storage_service.bucket):
+        for item in page.get("Contents", []):
+            s3.delete_object(Bucket=storage_service.bucket, Key=item["Key"])
+    s3.delete_bucket(Bucket=storage_service.bucket)
+
+
 @pytest.fixture(autouse=True)
 def clean_tables(test_database):
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as connection:
@@ -51,6 +72,26 @@ def clean_tables(test_database):
             "TRUNCATE collection_projects, collections, projects, auth_tokens, user_settings, users RESTART IDENTITY CASCADE"
         )
     yield
+
+
+class FakeChatModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.rewrite = lambda text: text
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        return self.rewrite(user)
+
+
+@pytest.fixture(autouse=True)
+def chat_model(monkeypatch):
+    model = FakeChatModel()
+    monkeypatch.setattr("app.services.preprocessing.llm_markdown.chat_complete", model)
+    return model
 
 
 @pytest.fixture()

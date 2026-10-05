@@ -4,6 +4,7 @@ import urllib.error
 import urllib.request
 from typing import List, Optional
 
+from ..core.endpoints import openai_compatible_url
 from ..core.security import get_ssl_context
 
 logger = logging.getLogger(__name__)
@@ -43,8 +44,8 @@ def generate_single_embedding(
                 logger.debug("Ollama embedding attempt at %s failed: %s", url, e)
         return None
 
-    elif provider in ("openai", "custom"):
-        endpoint = f"{base_url}/v1/embeddings" if not base_url.endswith("/embeddings") else base_url
+    elif provider in ("openai", "custom", "online"):
+        endpoint = openai_compatible_url(base_url, "embeddings")
         headers = {
             "Content-Type": "application/json",
             "User-Agent": "KnowledgeHub/1.0",

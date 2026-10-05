@@ -5,6 +5,7 @@ import urllib.error
 import urllib.request
 from typing import List, Optional
 
+from ..core.endpoints import openai_compatible_url
 from ..core.security import get_ssl_context
 from ..database import get_user_settings
 from ..schemas.chat import ChatMessageItem, ChatResponse, ChatSourceItem
@@ -103,7 +104,7 @@ def execute_rag_chat(
         if not api_key:
             raise RuntimeError("API Key is missing for online LLM. Please enter your API Key in Settings.")
 
-        endpoint = f"{base_url}/v1/chat/completions" if not base_url.endswith("/chat/completions") else base_url
+        endpoint = openai_compatible_url(base_url, "chat/completions")
         body = {
             "model": model or "gpt-4o-mini",
             "messages": llm_messages,

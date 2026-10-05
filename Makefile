@@ -27,11 +27,11 @@ help: ## Show available commands
 	@echo "  make run            Build (if needed) and start the whole project"
 	@echo "  make stop           Stop and remove containers (keeps data)"
 	@echo ""
-	@echo "Hybrid development (Docker DB/Redis + Local Frontend/Backend):"
-	@echo "  make dev-deps       Start only PostgreSQL and Redis in Docker"
+	@echo "Hybrid development (Docker DB/Redis/storage + Local Frontend/Backend):"
+	@echo "  make dev-deps       Start only PostgreSQL, Redis and S3 storage in Docker"
 	@echo "  make dev-backend    Run FastAPI locally with uvicorn"
 	@echo "  make dev-frontend   Run Vite frontend locally with npm"
-	@echo "  make dev-stop       Stop the background db and redis containers"
+	@echo "  make dev-stop       Stop the background db, redis and storage containers"
 	@echo ""
 	@echo "Other useful commands:"
 	@echo "  make up             Start without forcing a rebuild"
@@ -61,12 +61,12 @@ setup: init ## Install frontend dependencies for local editor type checking
 setup-backend: ## Install backend Python dependencies locally
 	python3 -m pip install -r backend/requirements.txt
 
-dev-deps: init ## Start only PostgreSQL (db) and Redis in Docker
+dev-deps: init ## Start only PostgreSQL (db), Redis and S3 storage in Docker
 	-$(COMPOSE) stop backend frontend 2>/dev/null || true
-	$(COMPOSE) up --detach db redis
+	$(COMPOSE) up --detach db redis storage
 
-dev-stop: ## Stop the background db and redis containers
-	$(COMPOSE) stop db redis
+dev-stop: ## Stop the background db, redis and storage containers
+	$(COMPOSE) stop db redis storage
 
 dev-backend: ## Run backend locally with uvicorn (connecting to Docker db & redis)
 	python3 -m uvicorn app.main:app --app-dir backend --reload --port 8000

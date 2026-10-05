@@ -1,4 +1,6 @@
 import io
+from urllib.parse import quote
+
 import pytest
 
 
@@ -66,7 +68,7 @@ def test_upload_rejects_unsupported_file(signed_in):
     create_res = signed_in.post("/api/projects", json={"title": "Doc Project"})
     project_id = create_res.json()["id"]
 
-    files = {"file": ("unsupported.pdf", io.BytesIO(b"%PDF-1.4..."), "application/pdf")}
+    files = {"file": ("archive.zip", io.BytesIO(b"PK\x03\x04"), "application/zip")}
     res = signed_in.post(f"/api/projects/{project_id}/documents", files=files)
     assert res.status_code == 201
     doc_id = res.json()["document"]["id"]
@@ -77,6 +79,31 @@ def test_upload_rejects_unsupported_file(signed_in):
     assert doc["status"] == "failed"
     assert doc["processing_stage"] == "preprocessing"
     assert "Preprocessing failed" in (doc.get("error_message") or "")
+    assert ".pdf" in doc["error_message"]
+
+
+@pytest.mark.parametrize("filename", ["讲义 第1周.md", "café notes.md"])
+def test_download_keeps_non_ascii_filenames(signed_in, filename):
+    project_id = signed_in.post("/api/projects", json={"title": "Names"}).json()["id"]
+    content = "# 标题\n\nBody.".encode()
+    upload_res = signed_in.post(
+        f"/api/projects/{project_id}/documents",
+        files={"file": (filename, io.BytesIO(content), "text/markdown")},
+    )
+    doc_id = upload_res.json()["document"]["id"]
+
+    dl_res = signed_in.get(f"/api/projects/{project_id}/documents/{doc_id}/download")
+    assert dl_res.status_code == 200
+    assert dl_res.content == content
+    assert f"filename*=UTF-8''{quote(filename)}" in dl_res.headers["content-disposition"]
+
+
+def test_download_header_cannot_be_broken_by_the_filename():
+    from app.routers.documents import _content_disposition
+
+    header = _content_disposition('evil"\r\nX-Injected: 1.md')
+    assert "\r" not in header and "\n" not in header
+    assert header.startswith('inline; filename="evilX-Injected: 1.md"; ')
 
 
 def test_documents_user_isolation(signed_in, other_user):

@@ -1,8 +1,8 @@
 import logging
-import os
 import urllib.request
 import uuid
 from typing import List
+from urllib.parse import quote
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile, status
 
 from ..database import (
@@ -24,12 +24,20 @@ from ..schemas.document import (
 )
 from ..services.chunking_service import chunk_markdown_with_chonkie
 from ..services.embedding_service import generate_embeddings_for_chunks
+from ..services.preprocessing import PreprocessingError, run_preprocessing
 from ..services.storage_service import storage_service
 from ..services.summary_service import check_llm_configured, generate_document_summary
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects/{project_id}/documents", tags=["documents"])
+
+
+def _content_disposition(filename: str) -> str:
+    fallback = "".join(
+        ch for ch in filename.encode("ascii", "ignore").decode() if ch.isprintable() and ch not in '"\\'
+    ).strip() or "download"
+    return f"inline; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename)}"
 
 
 def _verify_project_access(project_id: int, user_id: int):
@@ -51,18 +59,23 @@ def _process_document_in_background(
     chunk_size: int = 512,
 ):
     # ── Stage 1: Preprocessing ──
-    # User requirement: Convert pdf/ppt to md (conversion not implemented yet, backend can skip conversion for now).
-    # Non-md/txt files MUST report error at this stage, not during upload!
+    # Unsupported files MUST report their error at this stage, not during upload.
     update_project_document_status(
         document_id,
         total_chunks=0,
         status="processing",
         processing_stage="preprocessing",
     )
-    ext = os.path.splitext(filename)[1].lower()
-    if ext not in (".md", ".markdown", ".txt"):
-        err = f"Preprocessing failed: File format '{ext}' conversion to Markdown is not supported yet. Only Markdown (.md, .txt) files are currently supported."
-        logger.warning("Document %s failed at preprocessing: %s", document_id, err)
+    user_settings = get_user_settings(user_id)
+    try:
+        content = run_preprocessing(filename, file_bytes, user_id, user_settings).markdown
+    except Exception as e:
+        if isinstance(e, PreprocessingError):
+            err = f"Preprocessing failed: {e}"
+            logger.warning("Document %s failed at preprocessing: %s", document_id, err)
+        else:
+            err = f"Preprocessing failed: unexpected error ({e})."
+            logger.exception("Document %s failed at preprocessing", document_id)
         update_project_document_status(
             document_id,
             total_chunks=0,
@@ -71,13 +84,6 @@ def _process_document_in_background(
             error_message=err,
         )
         return
-
-    try:
-        content = file_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        content = file_bytes.decode("utf-8", errors="replace")
-
-    user_settings = get_user_settings(user_id)
 
     # ── Stage 2: Chunking ──
     update_project_document_status(
@@ -292,7 +298,7 @@ def download_document(
     return Response(
         content=data,
         media_type=doc.get("content_type", "application/octet-stream"),
-        headers={"Content-Disposition": f'inline; filename="{doc["filename"]}"'},
+        headers={"Content-Disposition": _content_disposition(doc["filename"])},
     )
 
 

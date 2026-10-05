@@ -133,6 +133,17 @@ def initialize_database() -> None:
         )
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS user_preprocessor_settings (
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                file_type VARCHAR(30) NOT NULL,
+                tool VARCHAR(50) NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, file_type)
+            )
+            """
+        )
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS project_documents (
                 id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -482,6 +493,27 @@ def update_user_settings(
                 chat_api_key,
             ),
         ).fetchone()
+
+
+def get_preprocessor_choices(user_id: int) -> dict[str, str]:
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT file_type, tool FROM user_preprocessor_settings WHERE user_id = %s",
+            (user_id,),
+        ).fetchall()
+        return {row["file_type"]: row["tool"] for row in rows}
+
+
+def set_preprocessor_choice(user_id: int, file_type: str, tool: str) -> None:
+    with connect() as connection:
+        connection.execute(
+            """INSERT INTO user_preprocessor_settings (user_id, file_type, tool)
+               VALUES (%s, %s, %s)
+               ON CONFLICT (user_id, file_type) DO UPDATE SET
+                   tool = EXCLUDED.tool,
+                   updated_at = CURRENT_TIMESTAMP""",
+            (user_id, file_type, tool),
+        )
 
 
 def create_project_document(
