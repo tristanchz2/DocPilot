@@ -28,11 +28,15 @@ export function ChunkViewerDialog({
   projectId,
   onClose,
   onOpenSettings,
+  onRetry,
+  retrying = false,
 }: {
   file: ProjectSource;
   projectId?: number;
   onClose: () => void;
   onOpenSettings?: () => void;
+  onRetry?: () => void;
+  retrying?: boolean;
 }) {
   const isMd =
     file.name.toLowerCase().endsWith(".md") ||
@@ -144,6 +148,8 @@ export function ChunkViewerDialog({
           setIsProcessing(true);
           setDocStatus("processing");
           setCurrentStage(doc.processing_stage || "preprocessing");
+          setErrorMsg("");
+          setError("");
           pollTimer = setTimeout(checkAndLoad, 1000);
           return;
         }
@@ -162,6 +168,8 @@ export function ChunkViewerDialog({
         setIsProcessing(false);
         setDocStatus("ready");
         setCurrentStage("completed");
+        setErrorMsg("");
+        setError("");
         setLoading(true);
         const savedChunks = await apiRequest<DocumentChunkResponse[]>(
           `/api/projects/${projectId}/documents/${docId}/chunks`
@@ -290,22 +298,34 @@ export function ChunkViewerDialog({
                       <span>Failed at {STAGES[STAGE_ORDER[currentStage] ?? 0]?.label || "Preprocessing"} stage</span>
                     </div>
                     <p className="pipeline-alert-msg">{errorMsg || error || "Document processing failed."}</p>
-                    {onOpenSettings &&
-                      (currentStage === "summary" ||
-                        errorMsg.includes("LLM") ||
-                        errorMsg.includes("API Key") ||
-                        errorMsg.includes("Ollama")) && (
+                    <div className="pipeline-alert-actions">
+                      {onRetry && (
                         <button
                           type="button"
-                          className="pipeline-settings-btn"
-                          onClick={() => {
-                            onClose();
-                            onOpenSettings();
-                          }}
+                          className="pipeline-retry-btn"
+                          onClick={onRetry}
+                          disabled={retrying}
                         >
-                          ⚙️ Configure LLM in Settings
+                          {retrying ? "Retrying…" : "Retry"}
                         </button>
                       )}
+                      {onOpenSettings &&
+                        (currentStage === "summary" ||
+                          errorMsg.includes("LLM") ||
+                          errorMsg.includes("API Key") ||
+                          errorMsg.includes("Ollama")) && (
+                          <button
+                            type="button"
+                            className="pipeline-settings-btn"
+                            onClick={() => {
+                              onClose();
+                              onOpenSettings();
+                            }}
+                          >
+                            ⚙️ Configure LLM in Settings
+                          </button>
+                        )}
+                    </div>
                   </div>
                 )}
               </div>

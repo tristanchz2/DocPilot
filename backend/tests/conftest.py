@@ -56,9 +56,9 @@ def test_storage():
     shutil.rmtree(os.environ["LOCAL_UPLOAD_DIR"], ignore_errors=True)
     from app.services.storage_service import storage_service
 
-    if not storage_service._s3_available:
+    s3 = storage_service._client
+    if s3 is None:
         return
-    s3 = storage_service._s3_client
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=storage_service.bucket):
         for item in page.get("Contents", []):
             s3.delete_object(Bucket=storage_service.bucket, Key=item["Key"])

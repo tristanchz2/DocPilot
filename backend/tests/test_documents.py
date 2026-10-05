@@ -1,7 +1,13 @@
 import io
+import os
 from urllib.parse import quote
 
+import psycopg
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+from app.core.upload_limit import RequestSizeLimit
 
 
 def test_documents_requires_auth(client):
@@ -150,3 +156,181 @@ def test_upload_fails_when_llm_not_configured(signed_in):
     assert "LLM" in (doc.get("error_message") or "")
 
 
+def create_project(client) -> int:
+    return client.post("/api/projects", json={"title": "Docs"}).json()["id"]
+
+
+def upload_markdown(client, project_id: int, filename: str = "notes.md", body: bytes = b"# Notes\n\nSome body text."):
+    response = client.post(
+        f"/api/projects/{project_id}/documents",
+        files={"file": (filename, io.BytesIO(body), "text/markdown")},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["document"]
+
+
+def fetch_document(client, project_id: int, document_id: int) -> dict:
+    return client.get(f"/api/projects/{project_id}/documents/{document_id}").json()
+
+
+def fetch_chunks(client, project_id: int, document_id: int) -> list[dict]:
+    return client.get(f"/api/projects/{project_id}/documents/{document_id}/chunks").json()
+
+
+def test_files_over_the_limit_are_rejected(signed_in, monkeypatch):
+    monkeypatch.setattr("app.routers.documents.MAX_UPLOAD_BYTES", 32)
+    project_id = create_project(signed_in)
+
+    res = signed_in.post(
+        f"/api/projects/{project_id}/documents",
+        files={"file": ("big.md", io.BytesIO(b"x" * 33), "text/markdown")},
+    )
+
+    assert res.status_code == 413
+    assert "big.md" in res.json()["detail"]
+    assert "50 MB" in res.json()["detail"]
+    assert signed_in.get(f"/api/projects/{project_id}/documents").json() == []
+    assert upload_markdown(signed_in, project_id, body=b"x" * 32)["file_size"] == 32
+
+
+def test_oversized_requests_are_refused_before_the_body_is_read(client):
+    res = client.post(
+        "/api/projects/1/documents",
+        content=b"",
+        headers={
+            "content-type": "multipart/form-data; boundary=x",
+            "content-length": str(60 * 1024 * 1024),
+            "origin": "http://localhost:5173",
+        },
+    )
+
+    assert res.status_code == 413
+    assert res.json() == {"detail": "Files can be at most 50 MB."}
+    assert res.headers["access-control-allow-origin"] == "http://localhost:5173"
+
+
+def test_request_size_limit_also_counts_streamed_bodies():
+    seen = []
+    app = FastAPI()
+    app.add_middleware(RequestSizeLimit, max_bytes=8, detail="Too big.")
+
+    @app.post("/echo")
+    async def echo(request: Request):
+        seen.append(await request.body())
+        return {}
+
+    with TestClient(app) as test_client:
+        assert test_client.post("/echo", content=b"12345678").status_code == 200
+        declared = test_client.post("/echo", content=b"123456789")
+        streamed = test_client.post("/echo", content=iter([b"12345", b"6789"]))
+
+    assert declared.status_code == streamed.status_code == 413
+    assert declared.json() == streamed.json() == {"detail": "Too big."}
+    assert seen == [b"12345678"]
+
+
+def test_storage_keys_ignore_folders_in_the_filename(signed_in):
+    project_id = create_project(signed_in)
+
+    doc = upload_markdown(signed_in, project_id, filename="../../app/notes.md")
+
+    assert doc["filename"] == "../../app/notes.md"
+    assert doc["storage_key"].startswith(f"projects/{project_id}/")
+    assert doc["storage_key"].endswith("_notes.md")
+    assert ".." not in doc["storage_key"]
+    assert signed_in.get(f"/api/projects/{project_id}/documents/{doc['id']}/download").status_code == 200
+
+
+def test_a_failed_file_can_be_retried(signed_in, chat_model):
+    project_id = create_project(signed_in)
+    chat_model.error = "model offline"
+    doc = upload_markdown(signed_in, project_id)
+    assert fetch_document(signed_in, project_id, doc["id"])["status"] == "failed"
+
+    chat_model.error = None
+    res = signed_in.post(f"/api/projects/{project_id}/documents/{doc['id']}/retry")
+
+    assert res.status_code == 202
+    assert res.json()["status"] == "processing"
+    assert res.json()["processing_stage"] == "preprocessing"
+    assert res.json()["error_message"] is None
+    retried = fetch_document(signed_in, project_id, doc["id"])
+    assert retried["status"] == "ready"
+    assert retried["error_message"] is None
+    assert len(fetch_chunks(signed_in, project_id, doc["id"])) == retried["total_chunks"] >= 1
+
+
+def test_only_failed_files_can_be_retried(signed_in):
+    project_id = create_project(signed_in)
+    doc = upload_markdown(signed_in, project_id)
+
+    res = signed_in.post(f"/api/projects/{project_id}/documents/{doc['id']}/retry")
+
+    assert res.status_code == 409
+    assert fetch_document(signed_in, project_id, doc["id"])["status"] == "ready"
+
+
+def test_retry_is_limited_to_the_owner(signed_in, other_user, chat_model):
+    project_id = create_project(signed_in)
+    chat_model.error = "model offline"
+    doc = upload_markdown(signed_in, project_id)
+
+    other_user()
+
+    assert signed_in.post(f"/api/projects/{project_id}/documents/{doc['id']}/retry").status_code == 404
+
+
+def test_processing_cut_off_by_a_shutdown_fails_on_the_next_start(signed_in):
+    from app.main import app
+
+    project_id = create_project(signed_in)
+    doc = upload_markdown(signed_in, project_id)
+    with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
+        connection.execute(
+            "UPDATE project_documents SET status = 'processing', processing_stage = 'embedding' WHERE id = %s",
+            (doc["id"],),
+        )
+
+    with TestClient(app):
+        pass
+
+    interrupted = fetch_document(signed_in, project_id, doc["id"])
+    assert interrupted["status"] == "failed"
+    assert interrupted["processing_stage"] == "embedding"
+    assert "shut down" in interrupted["error_message"]
+
+    assert signed_in.post(f"/api/projects/{project_id}/documents/{doc['id']}/retry").status_code == 202
+    retried = fetch_document(signed_in, project_id, doc["id"])
+    assert retried["status"] == "ready"
+    assert len(fetch_chunks(signed_in, project_id, doc["id"])) == retried["total_chunks"]
+
+
+def test_retry_explains_when_the_original_file_is_gone(signed_in, chat_model):
+    from app.services.storage_service import storage_service
+
+    project_id = create_project(signed_in)
+    chat_model.error = "model offline"
+    doc = upload_markdown(signed_in, project_id)
+    storage_service.delete_file(doc["storage_key"])
+    chat_model.error = None
+
+    assert signed_in.post(f"/api/projects/{project_id}/documents/{doc['id']}/retry").status_code == 202
+
+    failed = fetch_document(signed_in, project_id, doc["id"])
+    assert failed["status"] == "failed"
+    assert failed["processing_stage"] == "preprocessing"
+    assert "missing from storage" in failed["error_message"]
+
+
+def test_unexpected_errors_never_leave_a_file_processing(signed_in, monkeypatch):
+    project_id = create_project(signed_in)
+
+    def broken_settings(user_id):
+        raise RuntimeError("settings table is locked")
+
+    monkeypatch.setattr("app.routers.documents.get_user_settings", broken_settings)
+    doc = upload_markdown(signed_in, project_id)
+
+    failed = fetch_document(signed_in, project_id, doc["id"])
+    assert failed["status"] == "failed"
+    assert "settings table is locked" in failed["error_message"]

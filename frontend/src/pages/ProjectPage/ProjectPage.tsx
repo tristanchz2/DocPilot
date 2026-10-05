@@ -16,6 +16,9 @@ import { SettingsDialog } from "../../components/dialogs/SettingsDialog";
 import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
 import { SourcesAccordion } from "./SourcesAccordion";
 
+const MAX_UPLOAD_MB = 50;
+const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+
 const STAGE_LABELS: Record<string, string> = {
   preprocessing: "Preprocessing...",
   chunking: "Chunking...",
@@ -79,6 +82,7 @@ export function ProjectPage({
   const [sourceUrl, setSourceUrl] = React.useState("");
   const [panelWidths, setPanelWidths] = React.useState({ right: 360 });
   const [activeChunkFile, setActiveChunkFile] = React.useState<ProjectSource | null>(null);
+  const [retryingIds, setRetryingIds] = React.useState<number[]>([]);
   const fileInput = React.useRef<HTMLInputElement>(null);
   const projectGrid = React.useRef<HTMLDivElement>(null);
   const chatContentRef = React.useRef<HTMLDivElement>(null);
@@ -195,10 +199,20 @@ export function ProjectPage({
 
   async function addFiles(files: FileList | null) {
     if (!files?.length) return;
+    const fileList = Array.from(files);
+    if (fileInput.current) fileInput.current.value = "";
+    const tooLarge = fileList.filter((file) => file.size > MAX_UPLOAD_BYTES);
+    const accepted = fileList.filter((file) => file.size <= MAX_UPLOAD_BYTES);
+    setSourceError(
+      tooLarge.length
+        ? `Files must be ${MAX_UPLOAD_MB} MB or smaller. Not uploaded: ${tooLarge.map((file) => file.name).join(", ")}.`
+        : ""
+    );
+    if (!accepted.length) return;
     if (project.id === 0) {
       const incoming: ProjectSource[] = [];
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i];
+      for (let i = 0; i < accepted.length; i++) {
+        const file = accepted[i];
         let content: string | undefined = undefined;
         if (file.name.toLowerCase().endsWith(".md") || file.name.toLowerCase().endsWith(".markdown")) {
           try {
@@ -219,11 +233,8 @@ export function ProjectPage({
       return;
     }
 
-    setSourceError("");
-    const fileList = Array.from(files);
-
     // 1. Immediately create optimistic cards on screen without freezing
-    const optimisticList = fileList.map((file, i) => ({
+    const optimisticList = accepted.map((file, i) => ({
       tempId: -1 * (Date.now() + i),
       file,
     }));
@@ -274,8 +285,24 @@ export function ProjectPage({
           setSources((current) => current.filter((s) => s.id !== tempId));
         });
     }
+  }
 
-    if (fileInput.current) fileInput.current.value = "";
+  async function retrySource(source: ProjectSource) {
+    setRetryingIds((current) => [...current, source.id]);
+    setSourceError("");
+    try {
+      const doc = await apiRequest<DocumentResponse>(
+        `/api/projects/${project.id}/documents/${source.id}/retry`,
+        { method: "POST" }
+      );
+      const updated = mapDocumentToSource(doc, source);
+      setSources((current) => current.map((item) => (item.id === doc.id ? updated : item)));
+      setActiveChunkFile((current) => (current?.id === doc.id ? updated : current));
+    } catch (err) {
+      setSourceError(err instanceof Error ? err.message : `Failed to retry ${source.name}.`);
+    } finally {
+      setRetryingIds((current) => current.filter((id) => id !== source.id));
+    }
   }
 
   async function removeSource(source: ProjectSource) {
@@ -698,6 +725,7 @@ export function ProjectPage({
                       aria-label={`View chunks for ${source.name}`}
                       onClick={() => setActiveChunkFile(source)}
                       onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           setActiveChunkFile(source);
@@ -728,8 +756,23 @@ export function ProjectPage({
                       </div>
                       <div className="fs-card-meta">
                         {source.status === "failed" ? (
-                          <span className="fs-status-pill failed">
-                            <span className="fs-status-dot failed" /> Failed
+                          <span className="fs-card-failed">
+                            <span className="fs-status-pill failed">
+                              <span className="fs-status-dot failed" /> Failed
+                            </span>
+                            <button
+                              type="button"
+                              className="fs-card-retry"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                retrySource(source);
+                              }}
+                              disabled={retryingIds.includes(source.id)}
+                              aria-label={`Retry ${source.name}`}
+                              title="Process this file again"
+                            >
+                              {retryingIds.includes(source.id) ? "Retrying…" : "Retry"}
+                            </button>
                           </span>
                         ) : source.status === "processing" ? (
                           <span className="fs-status-pill processing">
@@ -770,6 +813,8 @@ export function ProjectPage({
           projectId={project.id}
           onClose={() => setActiveChunkFile(null)}
           onOpenSettings={() => setShowSettings(true)}
+          onRetry={() => retrySource(activeChunkFile)}
+          retrying={retryingIds.includes(activeChunkFile.id)}
         />
       )}
       {askDialog}

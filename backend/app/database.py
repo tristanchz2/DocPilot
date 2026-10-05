@@ -615,6 +615,35 @@ def update_project_document_status(
         return connection.execute(sql, tuple(params)).fetchone()
 
 
+def fail_unfinished_documents(error_message: str, document_id: int | None = None) -> list[int]:
+    sql = """UPDATE project_documents
+             SET status = 'failed', error_message = %s, updated_at = CURRENT_TIMESTAMP
+             WHERE status = 'processing'"""
+    params: list = [error_message]
+    if document_id is not None:
+        sql += " AND id = %s"
+        params.append(document_id)
+    with connect() as connection:
+        rows = connection.execute(sql + " RETURNING id", tuple(params)).fetchall()
+    return [row["id"] for row in rows]
+
+
+def restart_failed_document(document_id: int) -> dict | None:
+    with connect() as connection:
+        document = connection.execute(
+            """UPDATE project_documents
+               SET status = 'processing', processing_stage = 'preprocessing', error_message = NULL,
+                   summary = NULL, total_chunks = 0, updated_at = CURRENT_TIMESTAMP
+               WHERE id = %s AND status = 'failed'
+               RETURNING id, project_id, user_id, filename, file_size, content_type,
+                         storage_key, total_chunks, status, processing_stage, error_message,
+                         summary, created_at, updated_at""",
+            (document_id,),
+        ).fetchone()
+        if document:
+            connection.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
+        return document
+
 
 def delete_project_document(document_id: int, user_id: int) -> dict | None:
     with connect() as connection:
