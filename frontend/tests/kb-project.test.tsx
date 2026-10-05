@@ -2,9 +2,10 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectPage, Workspace } from "../src/main";
-import { makeProject, makeUser, mockApi } from "./helpers";
+import { makeDocument, makeProject, makeUser, mockApi, mockUploads } from "./helpers";
 
 const user = makeUser();
+const noDocuments = { method: "GET", path: "/api/projects/1/documents", body: [] };
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -21,6 +22,7 @@ describe("Knowledge Base dashboard headings", () => {
 
 describe("ProjectPage LLM & File System Navigation", () => {
   it("renders two small buttons on the left: LLM and File System without unicode icons", () => {
+    mockApi({ extra: [noDocuments] });
     render(
       <ProjectPage
         user={user}
@@ -40,6 +42,7 @@ describe("ProjectPage LLM & File System Navigation", () => {
   });
 
   it("switches to File System view with top-left 'Add file' and top-right 'Filter...'", async () => {
+    mockApi({ extra: [noDocuments] });
     render(
       <ProjectPage
         user={user}
@@ -58,10 +61,11 @@ describe("ProjectPage LLM & File System Navigation", () => {
     // Verify top-right filter input
     expect(screen.getByPlaceholderText("Filter...")).toBeInTheDocument();
     // Empty message
-    expect(screen.getByText(/No files yet/i)).toBeInTheDocument();
+    expect(await screen.findByText(/No files yet/i)).toBeInTheDocument();
   });
 
   it("allows uploading files and switching back to LLM", async () => {
+    mockUploads(makeDocument({ id: 21, filename: "research_paper.pdf", content_type: "application/pdf", total_chunks: 3 }));
     const { container } = render(
       <ProjectPage
         user={user}

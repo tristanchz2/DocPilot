@@ -52,13 +52,12 @@ export function ChunkViewerDialog({
   const [isProcessing, setIsProcessing] = React.useState(
     docStatus === "processing" || file.id < 0
   );
-  const [loading, setLoading] = React.useState(!isProcessing && isMd && docStatus !== "failed");
+  const [unsupported, setUnsupported] = React.useState(!projectId && !isMd);
+  const [loading, setLoading] = React.useState(
+    !isProcessing && docStatus !== "failed" && (Boolean(projectId) || isMd)
+  );
   const [error, setError] = React.useState(
-    isMd
-      ? docStatus === "failed"
-        ? file.error_message || "Document processing failed."
-        : ""
-      : `Only Markdown (.md) and text (.txt) files are supported for chunking. "${file.name}" cannot be processed.`
+    docStatus === "failed" ? file.error_message || "Document processing failed." : ""
   );
   const [chunkResult, setChunkResult] = React.useState<ChunkResponse | null>(null);
 
@@ -73,9 +72,7 @@ export function ChunkViewerDialog({
       if (!isMd) {
         setIsProcessing(false);
         setLoading(false);
-        setError(
-          `Only Markdown (.md) and text (.txt) files are supported. "${file.name}" cannot be processed.`
-        );
+        setUnsupported(true);
         return;
       }
       setIsProcessing(false);
@@ -190,8 +187,11 @@ export function ChunkViewerDialog({
           })),
         });
         setLoading(false);
-      } catch {
-        await fallbackChunking();
+      } catch (err) {
+        if (cancelled) return;
+        setIsProcessing(false);
+        setLoading(false);
+        setError(err instanceof Error ? err.message : "Couldn't load the chunks for this file.");
       }
     }
 
@@ -340,15 +340,17 @@ export function ChunkViewerDialog({
                 </div>
               )}
             </div>
-          ) : !isMd ? (
+          ) : unsupported ? (
             <div className="chunk-error-banner" role="alert">
               <div className="chunk-error-icon">⚠️</div>
               <div className="chunk-error-text">
                 <h3>Unsupported File Format</h3>
                 <p>
-                  Currently, only <strong>Markdown (.md)</strong> and text (.txt) files are supported for chunking.
+                  Preview projects can only chunk <strong>Markdown (.md)</strong> and text (.txt) files.
                 </p>
-                <p className="chunk-error-sub">“{file.name}” is not a Markdown file.</p>
+                <p className="chunk-error-sub">
+                  “{file.name}” is not a Markdown file. Upload it to a saved project to convert it first.
+                </p>
                 <button type="button" className="chunk-close-btn" onClick={onClose}>
                   Close
                 </button>
