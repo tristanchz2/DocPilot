@@ -113,8 +113,9 @@ Open:
 - Backend API: http://localhost:8000
 - Swagger documentation: http://localhost:8000/docs
 - Health check: http://localhost:8000/api/health
+- File storage console (RustFS): http://localhost:9001/rustfs/console/ (sign in with `S3_ACCESS_KEY` and `S3_SECRET_KEY` from `.env`)
 
-The database, tables, pgvector extension, and Redis storage are created automatically on the first start. Each developer normally gets independent local Docker volumes and does not need to create a database manually. Sharing the same `.env` values does not share database contents; a shared remote database would require a reachable remote `DATABASE_URL` and separate deployment configuration.
+The database, tables, pgvector extension, Redis storage, and the file-storage bucket are created automatically on the first start. Each developer normally gets independent local Docker volumes and does not need to create a database manually. Sharing the same `.env` values does not share database contents; a shared remote database would require a reachable remote `DATABASE_URL` and separate deployment configuration.
 
 `make stop` keeps PostgreSQL, Redis, and uploaded-document volumes. It does not delete local application data.
 
@@ -148,6 +149,20 @@ To verify Gmail authentication without sending an email after the services start
 make smtp-check
 ```
 
+## Uploads
+
+Each file can be at most 50 MB. The browser refuses larger files before sending them, and the backend refuses larger requests before reading their body.
+
+Uploaded files are kept in RustFS. If it can't be reached, uploads and downloads fail with an error that names the storage address, and the backend waits 15 seconds before it tries to connect again. Nothing is written to the backend's disk instead. To keep files on the backend's disk on purpose, for example when running without RustFS, set `STORAGE_BACKEND=local` in `.env`. Files then go to `/app/uploads` in Docker, or `backend/uploads` with `make dev-backend`. `GET /api/health` reports whether storage is reachable.
+
+Files are processed inside the backend process. If the backend stops while a file is being processed (for example `make stop`, a container restart or a crash), that file is marked failed on the next start. **Retry** on the file card, or in the file's detail view, processes it again from the stored original (`POST /api/projects/{project_id}/documents/{document_id}/retry`). Only failed files can be retried. A code change that reloads the backend waits for running processing to finish before it restarts.
+
+## File pre-processing
+
+Uploads are converted to Markdown before chunking. PDF, Word (`.doc`, `.docx`), PowerPoint (`.ppt`, `.pptx`) and Excel (`.xls`, `.xlsx`) files go through [Docling](https://github.com/docling-project/docling-serve), which runs as a separate service. The older `.doc`, `.ppt` and `.xls` formats are first converted to the newer ones with LibreOffice, which is installed in the backend image. Markdown and plain text are tidied by the configured chat model. Each user can choose a different tool per file type under **Settings → Pre-processing**.
+
+Point the backend at a Docling service with `DOCLING_SERVE_URL` in `.env`. [docs/preprocessing.md](docs/preprocessing.md) explains how it works and how to add another tool such as MinerU.
+
 ## Tests
 
 ```bash
@@ -155,8 +170,11 @@ make test
 ```
 
 The backend suite runs inside the backend container with pytest. It creates and
-drops a throwaway `elec5623_test` database on the same PostgreSQL server, so it
-never touches development data, and Gmail SMTP is replaced by an in-memory
+drops a throwaway `elec5623_test` database on the same PostgreSQL server and
+stores uploads in a separate `knowledge-hub-test` bucket and a temporary folder
+that are deleted afterwards, so it never touches development data. The storage
+service has to be running: without it, tests that upload files fail with a
+"File storage … isn't reachable" error. Gmail SMTP is replaced by an in-memory
 mailbox that the tests read verification codes from. Test dependencies live in
 `backend/requirements-dev.txt` and are installed into the running container, so
 the production image stays unchanged and no rebuild is needed.

@@ -57,6 +57,30 @@ CREATE TABLE IF NOT EXISTS collection_projects (
     PRIMARY KEY (collection_id, project_id)
 );
 
+CREATE TABLE IF NOT EXISTS user_settings (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id BIGINT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    embedding_provider VARCHAR(50) NOT NULL DEFAULT 'ollama',
+    embedding_base_url TEXT NOT NULL DEFAULT 'http://localhost:11434',
+    embedding_model VARCHAR(100) NOT NULL DEFAULT 'nomic-embed-text',
+    embedding_dimension INT NOT NULL DEFAULT 768,
+    embedding_api_key TEXT NOT NULL DEFAULT '',
+    chat_provider VARCHAR(50) NOT NULL DEFAULT 'ollama',
+    chat_base_url TEXT NOT NULL DEFAULT 'http://localhost:11434',
+    chat_model VARCHAR(100) NOT NULL DEFAULT 'llama3.2',
+    chat_api_key TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS user_preprocessor_settings (
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    file_type VARCHAR(30) NOT NULL,
+    tool VARCHAR(50) NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, file_type)
+);
+
 CREATE TABLE IF NOT EXISTS project_documents (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

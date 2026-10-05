@@ -1,18 +1,21 @@
 import logging
-import os
 import urllib.request
 import uuid
 from typing import List
+from urllib.parse import quote
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile, status
 
+from ..core.upload_limit import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB
 from ..database import (
     create_project_document,
     delete_project_document,
+    fail_unfinished_documents,
     find_project_by_id,
     get_document_chunks,
     get_project_document,
     get_user_settings,
     list_project_documents,
+    restart_failed_document,
     save_document_chunks,
     update_project_document_status,
 )
@@ -24,12 +27,41 @@ from ..schemas.document import (
 )
 from ..services.chunking_service import chunk_markdown_with_chonkie
 from ..services.embedding_service import generate_embeddings_for_chunks
-from ..services.storage_service import storage_service
+from ..services.preprocessing import PreprocessingError, run_preprocessing
+from ..services.storage_service import StorageUnavailableError, storage_service
 from ..services.summary_service import check_llm_configured, generate_document_summary
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects/{project_id}/documents", tags=["documents"])
+
+INTERRUPTED_MESSAGE = (
+    "Processing stopped because the server shut down before it finished. Retry to process the file again."
+)
+
+
+def fail_interrupted_documents() -> None:
+    interrupted = fail_unfinished_documents(INTERRUPTED_MESSAGE)
+    if interrupted:
+        logger.warning("Marked %d document(s) cut off by the last shutdown as failed: %s", len(interrupted), interrupted)
+
+
+def _storage_name(filename: str) -> str:
+    return filename.replace("\\", "/").rsplit("/", 1)[-1] or "uploaded_file"
+
+
+def _storage_unreachable(consequence: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=f"File storage at {storage_service.endpoint_url} isn't reachable, so {consequence}",
+    )
+
+
+def _content_disposition(filename: str) -> str:
+    fallback = "".join(
+        ch for ch in filename.encode("ascii", "ignore").decode() if ch.isprintable() and ch not in '"\\'
+    ).strip() or "download"
+    return f"inline; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename)}"
 
 
 def _verify_project_access(project_id: int, user_id: int):
@@ -46,22 +78,46 @@ def _process_document_in_background(
     document_id: int,
     project_id: int,
     user_id: int,
-    file_bytes: bytes,
+    storage_key: str,
     filename: str,
     chunk_size: int = 512,
 ):
+    try:
+        _process_document(document_id, project_id, user_id, storage_key, filename, chunk_size)
+    except Exception as e:
+        logger.exception("Processing of document %s stopped unexpectedly", document_id)
+        fail_unfinished_documents(
+            f"Processing stopped unexpectedly ({e}). Retry to process the file again.", document_id
+        )
+
+
+def _process_document(
+    document_id: int,
+    project_id: int,
+    user_id: int,
+    storage_key: str,
+    filename: str,
+    chunk_size: int,
+):
     # ── Stage 1: Preprocessing ──
-    # User requirement: Convert pdf/ppt to md (conversion not implemented yet, backend can skip conversion for now).
-    # Non-md/txt files MUST report error at this stage, not during upload!
+    # Unsupported files MUST report their error at this stage, not during upload.
     update_project_document_status(
         document_id,
         total_chunks=0,
         status="processing",
         processing_stage="preprocessing",
     )
-    ext = os.path.splitext(filename)[1].lower()
-    if ext not in (".md", ".markdown", ".txt"):
-        err = f"Preprocessing failed: File format '{ext}' conversion to Markdown is not supported yet. Only Markdown (.md, .txt) files are currently supported."
+    user_settings = get_user_settings(user_id)
+    try:
+        file_bytes = storage_service.download_file(storage_key)
+    except (StorageUnavailableError, FileNotFoundError) as e:
+        if isinstance(e, StorageUnavailableError):
+            err = (
+                f"Preprocessing failed: file storage at {storage_service.endpoint_url} isn't reachable, "
+                "so the file couldn't be read. Retry once the storage service is running."
+            )
+        else:
+            err = "Preprocessing failed: the original file is missing from storage. Delete this file and upload it again."
         logger.warning("Document %s failed at preprocessing: %s", document_id, err)
         update_project_document_status(
             document_id,
@@ -71,13 +127,23 @@ def _process_document_in_background(
             error_message=err,
         )
         return
-
     try:
-        content = file_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        content = file_bytes.decode("utf-8", errors="replace")
-
-    user_settings = get_user_settings(user_id)
+        content = run_preprocessing(filename, file_bytes, user_id, user_settings).markdown
+    except Exception as e:
+        if isinstance(e, PreprocessingError):
+            err = f"Preprocessing failed: {e}"
+            logger.warning("Document %s failed at preprocessing: %s", document_id, err)
+        else:
+            err = f"Preprocessing failed: unexpected error ({e})."
+            logger.exception("Document %s failed at preprocessing", document_id)
+        update_project_document_status(
+            document_id,
+            total_chunks=0,
+            status="failed",
+            processing_stage="preprocessing",
+            error_message=err,
+        )
+        return
 
     # ── Stage 2: Chunking ──
     update_project_document_status(
@@ -187,7 +253,7 @@ def get_documents(
 
 
 @router.post("", response_model=DocumentUploadResponse, status_code=status.HTTP_201_CREATED)
-async def upload_document(
+def upload_document(
     project_id: int,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
@@ -197,17 +263,22 @@ async def upload_document(
     _verify_project_access(project_id, user["id"])
 
     filename = file.filename or "uploaded_file"
-    file_bytes = await file.read()
-    file_size = len(file_bytes)
+    file_size = file.size or 0
+    if file_size > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"“{filename}” is {file_size / (1024 * 1024):.1f} MB. Files can be at most {MAX_UPLOAD_MB} MB.",
+        )
 
     # 1. Save file to S3/MinIO immediately (fast)
-    unique_key = f"projects/{project_id}/{uuid.uuid4().hex[:8]}_{filename}"
+    unique_key = f"projects/{project_id}/{uuid.uuid4().hex[:8]}_{_storage_name(filename)}"
     content_type = file.content_type or "application/octet-stream"
-    storage_key = storage_service.upload_file(
-        file_bytes=file_bytes,
-        key=unique_key,
-        content_type=content_type,
-    )
+    try:
+        storage_key = storage_service.upload_file(file.file, key=unique_key, content_type=content_type)
+    except StorageUnavailableError:
+        raise _storage_unreachable(
+            f"“{filename}” wasn't uploaded. Check that the storage service is running, then try again."
+        )
 
     # 2. Create document record with status "processing" and stage "preprocessing"
     doc_record = create_project_document(
@@ -228,7 +299,7 @@ async def upload_document(
         doc_record["id"],
         project_id,
         user["id"],
-        file_bytes,
+        storage_key,
         filename,
         chunk_size,
     )
@@ -258,6 +329,39 @@ def get_single_document(
     return DocumentResponse(**doc)
 
 
+@router.post("/{document_id}/retry", response_model=DocumentResponse, status_code=status.HTTP_202_ACCEPTED)
+def retry_document(
+    project_id: int,
+    document_id: int,
+    background_tasks: BackgroundTasks,
+    chunk_size: int = 512,
+    user: dict = Depends(current_user),
+) -> DocumentResponse:
+    _verify_project_access(project_id, user["id"])
+    doc = get_project_document(document_id, user["id"])
+    if not doc or doc["project_id"] != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+    restarted = restart_failed_document(document_id)
+    if not restarted:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only files that failed can be retried.",
+        )
+    background_tasks.add_task(
+        _process_document_in_background,
+        document_id,
+        project_id,
+        user["id"],
+        restarted["storage_key"],
+        restarted["filename"],
+        chunk_size,
+    )
+    return DocumentResponse(**restarted)
+
+
 @router.get("/{document_id}/chunks", response_model=List[DocumentChunkResponse])
 def get_chunks_for_document(
     project_id: int,
@@ -284,6 +388,8 @@ def download_document(
         )
     try:
         data = storage_service.download_file(doc["storage_key"])
+    except StorageUnavailableError:
+        raise _storage_unreachable("the file can't be downloaded right now. Try again once it's running.")
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -292,7 +398,7 @@ def download_document(
     return Response(
         content=data,
         media_type=doc.get("content_type", "application/octet-stream"),
-        headers={"Content-Disposition": f'inline; filename="{doc["filename"]}"'},
+        headers={"Content-Disposition": _content_disposition(doc["filename"])},
     )
 
 
@@ -310,5 +416,13 @@ def remove_document(
             detail="Document not found",
         )
     # Also delete physical file from S3/MinIO
-    storage_service.delete_file(deleted["storage_key"])
+    try:
+        storage_service.delete_file(deleted["storage_key"])
+    except Exception:
+        logger.warning(
+            "Document %s was deleted, but its file %s couldn't be removed from storage",
+            document_id,
+            deleted["storage_key"],
+            exc_info=True,
+        )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

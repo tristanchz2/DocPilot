@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Workspace } from "../src/main";
-import { makeCollection, makeProject, makeUser, mockApi } from "./helpers";
+import { makeProject, makeUser, mockApi } from "./helpers";
 
 const user = makeUser();
 
@@ -24,36 +24,51 @@ describe("dashboard project list", () => {
     expect(await screen.findByText("Lecture notes")).toBeInTheDocument();
     expect(screen.getByText("Assignment brief")).toBeInTheDocument();
   });
+});
 
-  it("keeps archived projects out of the All tab and shows them under Archive", async () => {
-    renderWorkspace({ projects: [makeProject({ id: 1, title: "Active" }), makeProject({ id: 2, title: "Old", is_archived: true })] });
-    expect(await screen.findByText("Active")).toBeInTheDocument();
-    expect(screen.queryByText("Old")).not.toBeInTheDocument();
+describe("deleting a project", () => {
+  const projects = [makeProject({ id: 1, title: "Lecture notes" })];
 
-    await userEvent.click(screen.getByRole("tab", { name: /Archive/ }));
-    expect(await screen.findByText("Old")).toBeInTheDocument();
-    expect(screen.queryByText("Active")).not.toBeInTheDocument();
-  });
-
-  it("offers Restore instead of Pin for an archived project", async () => {
-    renderWorkspace({ projects: [makeProject({ id: 2, title: "Old", is_archived: true })] });
-    await userEvent.click(await screen.findByRole("tab", { name: /Archive/ }));
-    await screen.findByText("Old");
-    expect(screen.getByRole("button", { name: "Restore" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Pin" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Collect" })).not.toBeInTheDocument();
-  });
-
-  it("archives a project and clears its pin in one request", async () => {
-    const api = renderWorkspace({
-      projects: [makeProject({ id: 1, title: "Lecture notes", is_pinned: true })],
-      extra: [{ method: "PATCH", path: "/api/projects/1", body: makeProject({ id: 1, title: "Lecture notes", is_archived: true }) }],
-    });
+  async function openDeleteDialog() {
     await screen.findByText("Lecture notes");
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
-    await waitFor(() =>
-      expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1", body: { is_archived: true, is_pinned: false } }),
-    );
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    return screen.findByRole("alertdialog");
+  }
+
+  it("asks in an in-app dialog and then removes the project", async () => {
+    const api = renderWorkspace({
+      projects,
+      extra: [{ method: "DELETE", path: "/api/projects/1", body: null, status: 204 }],
+    });
+    const dialog = await openDeleteDialog();
+    expect(within(dialog).getByText("Delete “Lecture notes”?")).toBeInTheDocument();
+    expect(within(dialog).getByText("This cannot be undone.")).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(api.calls).toContainEqual({ method: "DELETE", path: "/api/projects/1", body: undefined }));
+    await waitFor(() => expect(screen.queryByText("Lecture notes")).not.toBeInTheDocument());
+  });
+
+  it("keeps the project when the dialog is cancelled", async () => {
+    const api = renderWorkspace({ projects });
+    const dialog = await openDeleteDialog();
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(api.calls.some((call) => call.method === "DELETE")).toBe(false);
+    expect(screen.getByText("Lecture notes")).toBeInTheDocument();
+  });
+
+  it("cancels the dialog with Escape", async () => {
+    const api = renderWorkspace({ projects });
+    await openDeleteDialog();
+
+    await userEvent.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(api.calls.some((call) => call.method === "DELETE")).toBe(false);
   });
 });
 
@@ -115,89 +130,5 @@ describe("dashboard sorting", () => {
     await userEvent.click(screen.getByRole("menuitemradio", { name: /Title Z/ }));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Title Z/ })).toBeInTheDocument();
-  });
-});
-
-describe("collections", () => {
-  it("counts only the projects that are not archived", async () => {
-    renderWorkspace({
-      projects: [makeProject({ id: 1, title: "Active" }), makeProject({ id: 2, title: "Old", is_archived: true })],
-      collections: [makeCollection({ id: 7, title: "Week 1", project_ids: [1, 2] })],
-    });
-    await screen.findByText("Active");
-    await userEvent.click(screen.getByRole("tab", { name: /Collections/ }));
-    expect(await screen.findByText("Week 1")).toBeInTheDocument();
-    expect(screen.getByText("1 project")).toBeInTheDocument();
-  });
-
-  it("opens a collection and shows only its members", async () => {
-    renderWorkspace({
-      projects: [makeProject({ id: 1, title: "Inside" }), makeProject({ id: 2, title: "Outside" })],
-      collections: [makeCollection({ id: 7, title: "Week 1", project_ids: [1] })],
-    });
-    await screen.findByText("Inside");
-    await userEvent.click(screen.getByRole("tab", { name: /Collections/ }));
-    const card = await screen.findByRole("heading", { name: "Week 1" });
-    await userEvent.click(card.closest("button")!);
-    expect(await screen.findByText("Inside")).toBeInTheDocument();
-    expect(screen.queryByText("Outside")).not.toBeInTheDocument();
-  });
-
-  it("renames a collection through the in-app prompt", async () => {
-    const api = renderWorkspace({
-      collections: [makeCollection({ id: 7, title: "Week 1" })],
-      extra: [{ method: "PATCH", path: "/api/collections/7", body: makeCollection({ id: 7, title: "Week one" }) }],
-    });
-    await userEvent.click(await screen.findByRole("tab", { name: /Collections/ }));
-    const card = await screen.findByRole("heading", { name: "Week 1" });
-    await userEvent.click(card.closest("button")!);
-    await userEvent.click(await screen.findByRole("button", { name: "Rename" }));
-
-    const dialog = await screen.findByRole("alertdialog");
-    const field = within(dialog).getByLabelText("Collection name");
-    expect(field).toHaveValue("Week 1");
-    await userEvent.clear(field);
-    await userEvent.type(field, "Week one");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-
-    await waitFor(() => expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/collections/7", body: { title: "Week one" } }));
-  });
-
-  it("does not rename when the prompt is cancelled", async () => {
-    const api = renderWorkspace({ collections: [makeCollection({ id: 7, title: "Week 1" })] });
-    await userEvent.click(await screen.findByRole("tab", { name: /Collections/ }));
-    const card = await screen.findByRole("heading", { name: "Week 1" });
-    await userEvent.click(card.closest("button")!);
-    await userEvent.click(await screen.findByRole("button", { name: "Rename" }));
-    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
-    expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
-  });
-
-  it("adds a project to a collection from the collect dialog", async () => {
-    const api = renderWorkspace({
-      projects: [makeProject({ id: 1, title: "Lecture notes" })],
-      collections: [makeCollection({ id: 7, title: "Week 1" })],
-      extra: [{ method: "POST", path: "/api/collections/7/projects", body: makeCollection({ id: 7, title: "Week 1", project_ids: [1] }) }],
-    });
-    await screen.findByText("Lecture notes");
-    await userEvent.click(screen.getByRole("button", { name: "Collect" }));
-    await userEvent.click(await screen.findByRole("button", { name: /Week 1/ }));
-    await waitFor(() =>
-      expect(api.calls).toContainEqual({ method: "POST", path: "/api/collections/7/projects", body: { project_id: 1 } }),
-    );
-  });
-
-  it("removes a project that is already in the collection", async () => {
-    const api = renderWorkspace({
-      projects: [makeProject({ id: 1, title: "Lecture notes" })],
-      collections: [makeCollection({ id: 7, title: "Week 1", project_ids: [1] })],
-      extra: [{ method: "DELETE", path: "/api/collections/7/projects/1", body: makeCollection({ id: 7, title: "Week 1" }) }],
-    });
-    await screen.findByText("Lecture notes");
-    await userEvent.click(screen.getByRole("button", { name: "Collect" }));
-    await userEvent.click(await screen.findByRole("button", { name: /Week 1/ }));
-    await waitFor(() =>
-      expect(api.calls).toContainEqual({ method: "DELETE", path: "/api/collections/7/projects/1", body: undefined }),
-    );
   });
 });

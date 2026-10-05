@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 from typing import Optional
 
+from ..core.endpoints import openai_compatible_url
 from ..core.security import get_ssl_context
 
 logger = logging.getLogger(__name__)
@@ -111,7 +112,7 @@ def generate_document_summary(
         if not api_key:
             raise RuntimeError("API Key is missing for online LLM. Please enter your API Key in Settings.")
 
-        endpoint = f"{base_url}/v1/chat/completions" if not base_url.endswith("/chat/completions") else base_url
+        endpoint = openai_compatible_url(base_url, "chat/completions")
         body = {
             "model": model or "gpt-4o-mini",
             "messages": [

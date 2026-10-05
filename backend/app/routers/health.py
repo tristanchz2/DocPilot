@@ -3,12 +3,14 @@ from fastapi import APIRouter
 import psycopg
 import redis
 
+from ..services.storage_service import storage_service
+
 router = APIRouter(prefix="/api", tags=["health"])
 
 
 @router.get("/health")
 def health() -> dict[str, object]:
-    checks = {"database": False, "redis": False}
+    checks = {"database": False, "redis": False, "storage": False}
     try:
         from ..database import connect
 
@@ -29,4 +31,5 @@ def health() -> dict[str, object]:
                 raise
     except (KeyError, redis.RedisError):
         pass
+    checks["storage"] = storage_service.is_available()
     return {"status": "ok" if all(checks.values()) else "degraded", "services": checks}

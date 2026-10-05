@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .core.security import get_ssl_context, validate_password_strength
+from .core.upload_limit import RequestSizeLimit
 from .database import initialize_database
 from .dependencies import current_user, public_user
 from .routers import (
@@ -14,10 +15,12 @@ from .routers import (
     collections_router,
     documents_router,
     health_router,
+    preprocessors_router,
     projects_router,
     retrieval_router,
     settings_router,
 )
+from .routers.documents import fail_interrupted_documents
 from .schemas import (
     ChunkItem,
     ChunkRequest,
@@ -51,10 +54,12 @@ from .services import (
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     initialize_database()
+    fail_interrupted_documents()
     yield
 
 
 app = FastAPI(title="ELEC5623 Multi-Expert Knowledge Assistant", lifespan=lifespan)
+app.add_middleware(RequestSizeLimit)
 
 origins = [value.strip() for value in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")]
 app.add_middleware(
@@ -67,6 +72,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(settings_router)
+app.include_router(preprocessors_router)
 app.include_router(projects_router)
 app.include_router(collections_router)
 app.include_router(documents_router)

@@ -9,28 +9,29 @@ def chunk_markdown_with_chonkie(content: str, chunk_size: int = 512) -> list[Chu
         return []
 
     try:
-        from chonkie import MarkdownChef
+        from chonkie import RecursiveChunker, RecursiveLevel, RecursiveRules
 
-        chef = MarkdownChef()
-        doc = chef.parse(content)
-        raw_chunks = doc.chunks if doc and doc.chunks else []
+        levels = [
+            RecursiveLevel(
+                delimiters=["\n# ", "\n## ", "\n### ", "\n#### ", "\n##### ", "\n###### "],
+                include_delim="next",
+            ),
+            RecursiveLevel(delimiters=["\n\n", "\r\n\r\n"], include_delim="prev"),
+            RecursiveLevel(delimiters=["\n", "\r\n"], include_delim="prev"),
+            RecursiveLevel(delimiters=[". ", "! ", "? "], include_delim="prev"),
+            RecursiveLevel(whitespace=True),
+        ]
+        try:
+            chunker = RecursiveChunker(tokenizer="gpt2", chunk_size=chunk_size, rules=RecursiveRules(levels=levels))
+        except Exception:
+            chunker = RecursiveChunker(tokenizer="word", chunk_size=chunk_size, rules=RecursiveRules(levels=levels))
+        refined = chunker(content)
     except Exception as exc:
-        logger.warning("MarkdownChef failed, falling back to RecursiveChunker: %s", exc)
-        raw_chunks = []
+        logger.warning("RecursiveChunker with markdown rules failed, falling back to basic chunker: %s", exc)
+        from chonkie import RecursiveChunker
 
-    from chonkie import RecursiveChunker
-
-    chunker = RecursiveChunker(chunk_size=chunk_size)
-    if not raw_chunks:
-        raw_chunks = chunker(content)
-
-    refined = []
-    for c in raw_chunks:
-        if len(c.text) > chunk_size:
-            sub = chunker(c.text)
-            refined.extend(sub)
-        else:
-            refined.append(c)
+        chunker = RecursiveChunker(chunk_size=chunk_size)
+        refined = chunker(content)
 
     items: list[ChunkItem] = []
     current_char_offset = 0

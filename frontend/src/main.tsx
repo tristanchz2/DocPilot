@@ -13,6 +13,9 @@ export type {
   AppRoute,
   User,
   UserSettings,
+  PreprocessorTool,
+  PreprocessorFileType,
+  PreprocessorSettings as PreprocessorSettingsData,
   TestEmbeddingResult,
   TestChatResult,
   Project,
@@ -45,6 +48,7 @@ export { ExpertNode } from "./components/common/ExpertNode";
 export { Onboarding } from "./components/dialogs/Onboarding";
 export { ProfileDialog } from "./components/dialogs/ProfileDialog";
 export { SettingsDialog, SettingsSidebar } from "./components/dialogs/SettingsDialog";
+export { PreprocessorSettings } from "./components/settings/PreprocessorSettings";
 export { ChunkViewerDialog } from "./components/dialogs/ChunkViewerDialog";
 
 // Re-export page components

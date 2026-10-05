@@ -31,24 +31,18 @@ def initialize_database() -> None:
             """
             CREATE TABLE IF NOT EXISTS users (
                 id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                username TEXT NOT NULL,
+                username TEXT NOT NULL DEFAULT '',
+                email VARCHAR(320),
                 password_hash TEXT NOT NULL,
                 is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                is_verified BOOLEAN NOT NULL DEFAULT TRUE,
+                phone VARCHAR(30),
+                birthday DATE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
             """
         )
-        connection.execute("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_username_key")
-        connection.execute("ALTER TABLE users ALTER COLUMN username TYPE TEXT")
-        connection.execute("ALTER TABLE users DROP COLUMN IF EXISTS display_name")
-        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(320)")
-        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT TRUE")
-        connection.execute("ALTER TABLE users ALTER COLUMN is_verified SET DEFAULT TRUE")
-        connection.execute("UPDATE users SET is_verified = TRUE WHERE is_verified = FALSE")
-        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(30)")
-        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS birthday DATE")
-        connection.execute("ALTER TABLE users ALTER COLUMN username SET DEFAULT ''")
         connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (lower(email)) WHERE email IS NOT NULL")
         connection.execute(
             """
@@ -65,26 +59,17 @@ def initialize_database() -> None:
         )
         connection.execute(
             """
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                name TEXT PRIMARY KEY,
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        )
-        connection.execute(
-            """
             CREATE TABLE IF NOT EXISTS projects (
                 id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 title VARCHAR(200) NOT NULL,
                 is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
+                is_archived BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
             """
         )
-        connection.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE")
-        connection.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS projects_user_updated_idx ON projects (user_id, updated_at DESC)"
         )
@@ -133,6 +118,17 @@ def initialize_database() -> None:
         )
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS user_preprocessor_settings (
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                file_type VARCHAR(30) NOT NULL,
+                tool VARCHAR(50) NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, file_type)
+            )
+            """
+        )
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS project_documents (
                 id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -143,6 +139,9 @@ def initialize_database() -> None:
                 storage_key TEXT NOT NULL,
                 total_chunks INT NOT NULL DEFAULT 0,
                 status VARCHAR(50) NOT NULL DEFAULT 'ready',
+                processing_stage VARCHAR(50) NOT NULL DEFAULT 'completed',
+                error_message TEXT,
+                summary TEXT,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
@@ -162,6 +161,7 @@ def initialize_database() -> None:
                     content TEXT NOT NULL,
                     token_count INT NOT NULL DEFAULT 0,
                     embedding vector,
+                    summary TEXT,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
                 """
@@ -177,6 +177,7 @@ def initialize_database() -> None:
                     content TEXT NOT NULL,
                     token_count INT NOT NULL DEFAULT 0,
                     embedding TEXT,
+                    summary TEXT,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
                 """
@@ -187,22 +188,12 @@ def initialize_database() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS document_chunks_project_idx ON document_chunks (project_id)"
         )
-        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS summary TEXT")
-        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS processing_stage VARCHAR(50) DEFAULT 'completed'")
-        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS error_message TEXT")
-        connection.execute("ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS summary TEXT")
         try:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS document_chunks_content_tsv_idx ON document_chunks USING gin(to_tsvector('english', content))"
             )
         except Exception:
             pass
-        migration = connection.execute(
-            """INSERT INTO schema_migrations (name) VALUES ('remove_default_test_user_v1')
-               ON CONFLICT (name) DO NOTHING RETURNING name"""
-        ).fetchone()
-        if migration:
-            connection.execute("DELETE FROM users WHERE lower(email) = 'user1@example.com'")
 
 
 def find_user_by_id(user_id: int) -> dict | None:
@@ -484,6 +475,27 @@ def update_user_settings(
         ).fetchone()
 
 
+def get_preprocessor_choices(user_id: int) -> dict[str, str]:
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT file_type, tool FROM user_preprocessor_settings WHERE user_id = %s",
+            (user_id,),
+        ).fetchall()
+        return {row["file_type"]: row["tool"] for row in rows}
+
+
+def set_preprocessor_choice(user_id: int, file_type: str, tool: str) -> None:
+    with connect() as connection:
+        connection.execute(
+            """INSERT INTO user_preprocessor_settings (user_id, file_type, tool)
+               VALUES (%s, %s, %s)
+               ON CONFLICT (user_id, file_type) DO UPDATE SET
+                   tool = EXCLUDED.tool,
+                   updated_at = CURRENT_TIMESTAMP""",
+            (user_id, file_type, tool),
+        )
+
+
 def create_project_document(
     project_id: int,
     user_id: int,
@@ -582,6 +594,35 @@ def update_project_document_status(
                             summary, created_at, updated_at"""
         return connection.execute(sql, tuple(params)).fetchone()
 
+
+def fail_unfinished_documents(error_message: str, document_id: int | None = None) -> list[int]:
+    sql = """UPDATE project_documents
+             SET status = 'failed', error_message = %s, updated_at = CURRENT_TIMESTAMP
+             WHERE status = 'processing'"""
+    params: list = [error_message]
+    if document_id is not None:
+        sql += " AND id = %s"
+        params.append(document_id)
+    with connect() as connection:
+        rows = connection.execute(sql + " RETURNING id", tuple(params)).fetchall()
+    return [row["id"] for row in rows]
+
+
+def restart_failed_document(document_id: int) -> dict | None:
+    with connect() as connection:
+        document = connection.execute(
+            """UPDATE project_documents
+               SET status = 'processing', processing_stage = 'preprocessing', error_message = NULL,
+                   summary = NULL, total_chunks = 0, updated_at = CURRENT_TIMESTAMP
+               WHERE id = %s AND status = 'failed'
+               RETURNING id, project_id, user_id, filename, file_size, content_type,
+                         storage_key, total_chunks, status, processing_stage, error_message,
+                         summary, created_at, updated_at""",
+            (document_id,),
+        ).fetchone()
+        if document:
+            connection.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
+        return document
 
 
 def delete_project_document(document_id: int, user_id: int) -> dict | None:
