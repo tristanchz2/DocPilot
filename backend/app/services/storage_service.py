@@ -73,23 +73,25 @@ class StorageService:
         return key
 
     def download_file(self, key: str) -> bytes:
-        path = self._local_path(key)
-        if path is not None and path.is_file():
-            return path.read_bytes()
-        if self.backend == "s3":
-            try:
-                return self._call("get_object", Key=key)["Body"].read()
-            except ClientError as e:
-                if _error_code(e) not in MISSING_OBJECT_CODES:
-                    raise
+        if self.backend == "local":
+            path = self._local_path(key)
+            if path is not None and path.is_file():
+                return path.read_bytes()
+            raise FileNotFoundError(f"File {key} not found in local storage.")
+        try:
+            return self._call("get_object", Key=key)["Body"].read()
+        except ClientError as e:
+            if _error_code(e) not in MISSING_OBJECT_CODES:
+                raise
         raise FileNotFoundError(f"File {key} not found in storage.")
 
     def delete_file(self, key: str) -> None:
-        path = self._local_path(key)
-        if path is not None:
-            path.unlink(missing_ok=True)
-        if self.backend == "s3":
-            self._call("delete_object", Key=key)
+        if self.backend == "local":
+            path = self._local_path(key)
+            if path is not None:
+                path.unlink(missing_ok=True)
+            return
+        self._call("delete_object", Key=key)
 
     def is_available(self) -> bool:
         if self.backend == "local":

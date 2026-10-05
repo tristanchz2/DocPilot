@@ -4,7 +4,7 @@ import pytest
 from botocore.client import Config
 
 from app.services import storage_service as storage_module
-from app.services.storage_service import StorageService
+from app.services.storage_service import StorageService, StorageUnavailableError
 
 UNREACHABLE = "http://127.0.0.1:9"
 
@@ -152,13 +152,14 @@ def test_local_storage_refuses_keys_outside_its_folder(tmp_path):
     assert not (tmp_path / "outside.md").exists()
 
 
-def test_files_written_to_disk_by_the_old_fallback_can_still_be_read(tmp_path):
+def test_s3_storage_does_not_read_from_local_disk(tmp_path):
     service = unreachable_storage(tmp_path)
     legacy = tmp_path / "projects/1/abc_old.md"
     legacy.parent.mkdir(parents=True)
     legacy.write_bytes(b"old")
 
-    assert service.download_file("projects/1/abc_old.md") == b"old"
+    with pytest.raises(StorageUnavailableError):
+        service.download_file("projects/1/abc_old.md")
 
 
 def test_unknown_storage_backends_are_rejected():

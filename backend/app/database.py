@@ -31,24 +31,18 @@ def initialize_database() -> None:
             """
             CREATE TABLE IF NOT EXISTS users (
                 id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                username TEXT NOT NULL,
+                username TEXT NOT NULL DEFAULT '',
+                email VARCHAR(320),
                 password_hash TEXT NOT NULL,
                 is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                is_verified BOOLEAN NOT NULL DEFAULT TRUE,
+                phone VARCHAR(30),
+                birthday DATE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
             """
         )
-        connection.execute("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_username_key")
-        connection.execute("ALTER TABLE users ALTER COLUMN username TYPE TEXT")
-        connection.execute("ALTER TABLE users DROP COLUMN IF EXISTS display_name")
-        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(320)")
-        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT TRUE")
-        connection.execute("ALTER TABLE users ALTER COLUMN is_verified SET DEFAULT TRUE")
-        connection.execute("UPDATE users SET is_verified = TRUE WHERE is_verified = FALSE")
-        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(30)")
-        connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS birthday DATE")
-        connection.execute("ALTER TABLE users ALTER COLUMN username SET DEFAULT ''")
         connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (lower(email)) WHERE email IS NOT NULL")
         connection.execute(
             """
@@ -65,26 +59,17 @@ def initialize_database() -> None:
         )
         connection.execute(
             """
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                name TEXT PRIMARY KEY,
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        )
-        connection.execute(
-            """
             CREATE TABLE IF NOT EXISTS projects (
                 id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 title VARCHAR(200) NOT NULL,
                 is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
+                is_archived BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
             """
         )
-        connection.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE")
-        connection.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS projects_user_updated_idx ON projects (user_id, updated_at DESC)"
         )
@@ -154,6 +139,9 @@ def initialize_database() -> None:
                 storage_key TEXT NOT NULL,
                 total_chunks INT NOT NULL DEFAULT 0,
                 status VARCHAR(50) NOT NULL DEFAULT 'ready',
+                processing_stage VARCHAR(50) NOT NULL DEFAULT 'completed',
+                error_message TEXT,
+                summary TEXT,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
@@ -173,6 +161,7 @@ def initialize_database() -> None:
                     content TEXT NOT NULL,
                     token_count INT NOT NULL DEFAULT 0,
                     embedding vector,
+                    summary TEXT,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
                 """
@@ -188,6 +177,7 @@ def initialize_database() -> None:
                     content TEXT NOT NULL,
                     token_count INT NOT NULL DEFAULT 0,
                     embedding TEXT,
+                    summary TEXT,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
                 """
@@ -198,22 +188,12 @@ def initialize_database() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS document_chunks_project_idx ON document_chunks (project_id)"
         )
-        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS summary TEXT")
-        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS processing_stage VARCHAR(50) DEFAULT 'completed'")
-        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS error_message TEXT")
-        connection.execute("ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS summary TEXT")
         try:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS document_chunks_content_tsv_idx ON document_chunks USING gin(to_tsvector('english', content))"
             )
         except Exception:
             pass
-        migration = connection.execute(
-            """INSERT INTO schema_migrations (name) VALUES ('remove_default_test_user_v1')
-               ON CONFLICT (name) DO NOTHING RETURNING name"""
-        ).fetchone()
-        if migration:
-            connection.execute("DELETE FROM users WHERE lower(email) = 'user1@example.com'")
 
 
 def find_user_by_id(user_id: int) -> dict | None:
