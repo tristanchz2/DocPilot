@@ -11,6 +11,8 @@ from ..database import get_user_settings
 from ..schemas.chat import ChatMessageItem, ChatResponse, ChatSourceItem
 from .retrieval_service import retrieve_project_chunks
 from .summary_service import check_llm_configured
+from ..core.document_chat import ModelLimits
+from .bounded_llm_service import bounded_chat
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,8 @@ def execute_rag_chat(
     history: Optional[List[ChatMessageItem]] = None,
     top_k: int = 4,
     mode: str = "hybrid",
+    document_ids: list[int] | None = None,
+    limits: ModelLimits | None = None,
 ) -> ChatResponse:
     """
     Execute full RAG pipeline:
@@ -30,6 +34,11 @@ def execute_rag_chat(
     3. Construct grounded prompt with citations context.
     4. Call LLM (Ollama or OpenAI) and return answer with sources.
     """
+    # Missing optional routing configuration still uses cancellable legacy-sized
+    # generation when called inside the routed HTTP request. Retrieval is unchanged.
+    from .cancellable_chat_service import CURRENT_TRANSPORT
+    if limits is None and CURRENT_TRANSPORT.get() is not None:
+        limits = ModelLimits(32768, 1200, 40)
     history = history or []
     user_settings = get_user_settings(user_id)
 
@@ -40,6 +49,7 @@ def execute_rag_chat(
         query=query,
         top_k=top_k,
         mode=mode,
+        document_ids=document_ids,
     )
     sources = [
         ChatSourceItem(
@@ -63,7 +73,7 @@ def execute_rag_chat(
     api_key = (user_settings.get("chat_api_key") or os.environ.get("OPENAI_API_KEY", "")).strip()
 
     # Fast mock for unit test environment
-    if os.environ.get("PYTEST_CURRENT_TEST") and not user_settings.get("_force_test_failure"):
+    if limits is None and os.environ.get("PYTEST_CURRENT_TEST") and not user_settings.get("_force_test_failure"):
         cited = f" [Cited: {sources[0].filename}]" if sources else ""
         return ChatResponse(
             answer=f"Synthesized RAG response for '{query}'. Grounded in project knowledge.{cited}",
@@ -95,9 +105,15 @@ def execute_rag_chat(
     )
 
     llm_messages = [{"role": "system", "content": system_content}]
-    for msg in history[-6:]:
-        llm_messages.append({"role": msg.role, "content": msg.content})
+    for msg in (history if limits is not None else history[-6:]):
+        role = msg.role if msg.role in ("user", "assistant") else "user"
+        llm_messages.append({"role": role, "content": msg.content})
     llm_messages.append({"role": "user", "content": query})
+
+    # The opt-in route keeps Top-K retrieval but uses its configured, bounded transport.
+    if limits is not None:
+        answer = bounded_chat(llm_messages, user_settings, limits)
+        return ChatResponse(answer=answer, sources=sources, model=model, provider=provider)
 
     # 4. Invoke LLM
     if provider in ("openai", "custom", "online"):

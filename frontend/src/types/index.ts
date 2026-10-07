@@ -153,7 +153,7 @@ export type ChatSource = {
   filename: string;
   chunk_index: number;
   content: string;
-  score: number;
+  score: number | null;
 };
 
 export type ChatMessage = {

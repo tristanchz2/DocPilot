@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+from .core.document_chat import feature_enabled
 
 import psycopg
 from psycopg.rows import dict_row
@@ -9,13 +11,26 @@ def connect() -> psycopg.Connection:
         "DATABASE_URL",
         f"postgresql://elec5623:change-me-for-local-development@localhost:{os.environ.get('DB_PORT', '5433')}/elec5623",
     )
+    from .services.cancellable_chat_service import CURRENT_TRANSPORT
+    transport = CURRENT_TRANSPORT.get()
+    kwargs = {'row_factory': dict_row}
+    if transport is not None:
+        if transport.stopped.is_set():
+            raise RuntimeError('Document chat was cancelled.')
+        # Bound connection startup and query waits in cancellable Chat workers only.
+        kwargs.update(connect_timeout=2, options='-c statement_timeout=5000')
+    def open_connection(target):
+        connection = psycopg.connect(target, **kwargs)
+        if transport is not None:
+            transport.register_connection(connection)
+        return connection
     try:
-        return psycopg.connect(url, row_factory=dict_row)
+        return open_connection(url)
     except psycopg.OperationalError:
         if "@db:" in url or "@db/" in url:
             port = os.environ.get("DB_PORT", "5433")
             local_url = url.replace("@db:5432", f"@localhost:{port}").replace("@db/", f"@localhost:{port}/")
-            return psycopg.connect(local_url, row_factory=dict_row)
+            return open_connection(local_url)
         raise
 
 
@@ -194,6 +209,9 @@ def initialize_database() -> None:
             )
         except Exception:
             pass
+
+        if feature_enabled("DOCUMENT_FULLTEXT_ENABLED") or feature_enabled("DOCUMENT_FULLTEXT_CHAT_ENABLED"):
+            connection.execute(Path(__file__).with_name("fulltext_schema.sql").read_text())
 
 
 def find_user_by_id(user_id: int) -> dict | None:
@@ -622,6 +640,8 @@ def restart_failed_document(document_id: int) -> dict | None:
         ).fetchone()
         if document:
             connection.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
+            if connection.execute("SELECT to_regclass('document_fulltexts') AS name").fetchone()["name"]:
+                connection.execute("DELETE FROM document_fulltexts WHERE document_id = %s", (document_id,))
         return document
 
 
@@ -719,6 +739,7 @@ def hybrid_search_chunks(
     rrf_k: int = 60,
     dense_weight: float = 1.0,
     sparse_weight: float = 1.0,
+    document_ids: list[int] | None = None,
 ) -> list[dict]:
     """
     Hybrid Search combining:
@@ -727,6 +748,10 @@ def hybrid_search_chunks(
     3. RRF (Reciprocal Rank Fusion) ranking:
        RRF_Score = (dense_weight / (rrf_k + dense_rank)) + (sparse_weight / (rrf_k + sparse_rank))
     """
+    if document_ids == []:
+        return []
+    scope_sql = " AND c.document_id = ANY(%s::bigint[])" if document_ids is not None else ""
+    scope_args = (document_ids,) if document_ids is not None else ()
     has_vector = query_vector is not None and len(query_vector) > 0
     clean_query = (query_text or "").strip()
     candidate_limit = max(limit * 5, 40)
@@ -736,7 +761,7 @@ def hybrid_search_chunks(
         if has_vector and clean_query:
             vec_str = f"[{','.join(str(float(x)) for x in query_vector)}]"
             try:
-                sql = """
+                sql = f"""
                 WITH dense_matches AS (
                     SELECT c.id,
                            ROW_NUMBER() OVER (ORDER BY (c.embedding <=> %s) ASC) AS dense_rank,
@@ -744,7 +769,7 @@ def hybrid_search_chunks(
                     FROM document_chunks c
                     JOIN project_documents d ON d.id = c.document_id
                     JOIN projects p ON p.id = d.project_id
-                    WHERE c.project_id = %s AND p.user_id = %s AND c.embedding IS NOT NULL
+                    WHERE c.project_id = %s AND p.user_id = %s{scope_sql} AND c.embedding IS NOT NULL
                     ORDER BY dense_distance ASC
                     LIMIT %s
                 ),
@@ -763,7 +788,7 @@ def hybrid_search_chunks(
                     FROM document_chunks c
                     JOIN project_documents d ON d.id = c.document_id
                     JOIN projects p ON p.id = d.project_id
-                    WHERE c.project_id = %s AND p.user_id = %s
+                    WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
                       AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ plainto_tsquery('english', %s)
                     ORDER BY sparse_score DESC
                     LIMIT %s
@@ -799,8 +824,8 @@ def hybrid_search_chunks(
                 LIMIT %s
                 """
                 params = (
-                    vec_str, vec_str, project_id, user_id, candidate_limit,
-                    clean_query, clean_query, project_id, user_id, clean_query, candidate_limit,
+                    vec_str, vec_str, project_id, user_id, *scope_args, candidate_limit,
+                    clean_query, clean_query, project_id, user_id, *scope_args, clean_query, candidate_limit,
                     dense_weight, rrf_k,
                     sparse_weight, rrf_k,
                     limit,
@@ -809,19 +834,19 @@ def hybrid_search_chunks(
                 if results:
                     return results
             except Exception:
-                pass  # Fallback to decoupled execution
+                connection.rollback()  # Recover before issuing fallback SQL.
 
         # Fallback / Decoupled execution if CTE or syntax had edge cases
         try:
             all_chunks = connection.execute(
-                """SELECT c.id, c.document_id, c.project_id, c.chunk_index,
+                f"""SELECT c.id, c.document_id, c.project_id, c.chunk_index,
                           c.content, c.token_count, d.filename, d.summary AS document_summary,
                           c.embedding
                    FROM document_chunks c
                    JOIN project_documents d ON d.id = c.document_id
                    JOIN projects p ON p.id = d.project_id
-                   WHERE c.project_id = %s AND p.user_id = %s""",
-                (project_id, user_id),
+                   WHERE c.project_id = %s AND p.user_id = %s{scope_sql}""",
+                (project_id, user_id, *scope_args),
             ).fetchall()
 
             if not all_chunks:
@@ -834,20 +859,20 @@ def hybrid_search_chunks(
                 try:
                     vec_str = f"[{','.join(str(float(x)) for x in query_vector)}]"
                     dense_rows = connection.execute(
-                        """SELECT c.id, (c.embedding <=> %s) AS distance
+                        f"""SELECT c.id, (c.embedding <=> %s) AS distance
                            FROM document_chunks c
                            JOIN project_documents d ON d.id = c.document_id
                            JOIN projects p ON p.id = d.project_id
-                           WHERE c.project_id = %s AND p.user_id = %s AND c.embedding IS NOT NULL
+                           WHERE c.project_id = %s AND p.user_id = %s{scope_sql} AND c.embedding IS NOT NULL
                            ORDER BY distance ASC
                            LIMIT %s""",
-                        (vec_str, project_id, user_id, candidate_limit),
+                        (vec_str, project_id, user_id, *scope_args, candidate_limit),
                     ).fetchall()
                     for rank_idx, row in enumerate(dense_rows, 1):
                         dense_ranks[row["id"]] = rank_idx
                         dense_distances[row["id"]] = float(row["distance"])
                 except Exception:
-                    pass
+                    connection.rollback()
 
             # 2. Rank by sparse keyword search
             sparse_ranks = {}
@@ -855,7 +880,7 @@ def hybrid_search_chunks(
             if clean_query:
                 try:
                     sparse_rows = connection.execute(
-                        """SELECT c.id,
+                        f"""SELECT c.id,
                                   ts_rank_cd(
                                       to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
                                       plainto_tsquery('english', %s)
@@ -863,16 +888,17 @@ def hybrid_search_chunks(
                            FROM document_chunks c
                            JOIN project_documents d ON d.id = c.document_id
                            JOIN projects p ON p.id = d.project_id
-                           WHERE c.project_id = %s AND p.user_id = %s
+                           WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
                              AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ plainto_tsquery('english', %s)
                            ORDER BY score DESC
                            LIMIT %s""",
-                        (clean_query, project_id, user_id, clean_query, candidate_limit),
+                        (clean_query, project_id, user_id, *scope_args, clean_query, candidate_limit),
                     ).fetchall()
                     for rank_idx, row in enumerate(sparse_rows, 1):
                         sparse_ranks[row["id"]] = rank_idx
                         sparse_scores[row["id"]] = float(row["score"])
                 except Exception:
+                    connection.rollback()
                     q_tokens = [t.lower() for t in clean_query.split() if len(t) > 1]
                     scored = []
                     for c in all_chunks:

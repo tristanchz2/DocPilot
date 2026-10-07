@@ -143,7 +143,8 @@ class DoclingServePreprocessor(Preprocessor):
         notes = []
         if "partial_success" in (task_state, document_state):
             notes.append("Docling converted only part of the file; some pages or elements were skipped.")
-        return PreprocessResult(markdown=markdown, tool=self.id, notes=notes)
+        return PreprocessResult(markdown=markdown, tool=self.id, notes=notes,
+                                completeness="partial" if notes else "complete")
 
     def _request(
         self,

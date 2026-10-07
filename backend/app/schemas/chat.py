@@ -19,7 +19,7 @@ class ChatSourceItem(BaseModel):
     filename: str
     chunk_index: int
     content: str
-    score: float
+    score: Optional[float] = None
 
 
 class ChatResponse(BaseModel):
