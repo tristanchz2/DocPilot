@@ -24,10 +24,10 @@ If references or requested files are unclear, return clarify/unclear/[]; never i
 Do not answer the question."""
 
 
-def _response(answer: str, settings: dict, sources=None) -> ChatResponse:
+def _response(answer: str, settings: dict, sources=None, answer_path=None) -> ChatResponse:
     return ChatResponse(answer=answer, sources=sources or [],
                         model=settings.get('chat_model') or 'llama3.2',
-                        provider=settings.get('chat_provider') or 'ollama')
+                        provider=settings.get('chat_provider') or 'ollama', answer_path=answer_path)
 
 
 def parse_route(text: str) -> dict:
@@ -143,8 +143,10 @@ def _execute_project_chat(project_id: int, user_id: int, query: str, history=Non
         if CURRENT_BUDGET.get() is None:
             HierarchyConfig.load()
             raise RuntimeError('Hierarchical processing requires valid shared budget configuration.')
+        answer_path = 'fulltext_hierarchical'
         answer = answer_hierarchy(record, query, history_data, settings, limits, validate_version)
     else:
+        answer_path = 'fulltext_direct'
         answer = bounded_chat(messages, settings, limits)
     # Reject answers made against deleted, retried, replaced or now-inaccessible files.
     latest = get_fulltext(ids[0], project_id, user_id)
@@ -154,7 +156,7 @@ def _execute_project_chat(project_id: int, user_id: int, query: str, history=Non
     sources = [ChatSourceItem(document_id=ids[0], filename=record['filename'],
                               chunk_index=c['chunk_index'], content=c['content'], score=None)
                for c in chunks]
-    return _response(answer, settings, sources)
+    return _response(answer, settings, sources, answer_path=answer_path)
 
 
 def execute_project_chat(project_id: int, user_id: int, query: str, history=None,

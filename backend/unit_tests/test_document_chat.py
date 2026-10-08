@@ -75,6 +75,18 @@ class ChatTests(OfflineCase):
         self.assertEqual([s.chunk_index for s in result.sources], [0, 1])
         self.assertTrue(all(s.score is None for s in result.sources))
         self.rag.assert_not_called()
+        self.assertEqual(result.answer_path, "fulltext_direct")
+
+    def test_direct_generation_failure_has_no_success_response(self):
+        self.llm.side_effect = [route(), RuntimeError('possibly truncated')]
+        with self.assertRaisesRegex(RuntimeError, 'possibly truncated'):
+            self.call()
+
+    def test_legacy_response_without_path_is_valid(self):
+        from app.schemas.chat import ChatResponse
+        result = ChatResponse.model_validate({'answer': 'old answer', 'sources': [],
+                                              'model': 'mock', 'provider': 'mock'})
+        self.assertIsNone(result.answer_path)
 
     def test_analysis_uses_same_single_fulltext_call(self):
         self.llm.side_effect = [route('analysis'), 'analysis']
@@ -112,6 +124,7 @@ class ChatTests(OfflineCase):
         result = self.call(query='Summarize the file')
         self.assertIn('请明确', result.answer)
         self.assertEqual(result.sources, [])
+        self.assertIsNone(result.answer_path)
         self.full.assert_not_called()
         self.rag.assert_not_called()
 
@@ -204,7 +217,9 @@ class ChatTests(OfflineCase):
         self.chunks.return_value = chunks
         self.full.return_value = {**RECORD, 'markdown': text, 'sha256': fulltext.content_hash(text),
                                   'total_chunks': 1, 'source_ranges': [{'chunk_index': 0, 'start': 0, 'end': len(text)}]}
-        self.assertIn('不会截掉', self.call().answer)
+        result = self.call()
+        self.assertIn('不会截掉', result.answer)
+        self.assertIsNone(result.answer_path)
         self.assertEqual(self.llm.call_count, 1)
 
     def test_oversized_catalog_no_model(self):
@@ -458,6 +473,7 @@ class PersistenceTests(OfflineCase):
         self.assertIn('real fact', llm.call_args.args[0][0]['content'])
         self.assertEqual(llm.call_args.args[2], limits)
         self.assertEqual(result.sources[0].score, 0.25)
+        self.assertEqual(result.answer_path, 'rag')
 
     def test_empty_scope_does_not_query(self):
         with patch.object(database, 'connect') as connect:
@@ -494,7 +510,7 @@ class HttpCompatibilityTests(OfflineCase):
         with patch('app.routers.chat.find_project_by_id', return_value={'id': 3}), patch('app.routers.chat.execute_project_chat', return_value=chat._response('answer', SETTINGS, [ChatSourceItem(document_id=7, filename='a.md', chunk_index=0, content=TEXT, score=None)])) as service:
             response = self.client.post('/api/projects/3/chat', json={'query': 'q', 'history': [], 'top_k': 4, 'mode': 'hybrid'})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(set(response.json()), {'answer', 'sources', 'model', 'provider'})
+        self.assertEqual(set(response.json()), {'answer', 'sources', 'model', 'provider', 'answer_path'})
         self.assertIsNone(response.json()['sources'][0]['score'])
         self.assertEqual(service.call_args.kwargs['top_k'], 4)
 
@@ -511,6 +527,7 @@ class HttpCompatibilityTests(OfflineCase):
             response = self.client.post('/api/projects/3/chat', json={'query': 'q'})
         self.assertEqual(response.status_code, 400)
         self.assertIn('truncated', response.json()['detail'])
+        self.assertNotIn('answer_path', response.json())
 
 
 if __name__ == '__main__':

@@ -27,3 +27,4 @@ class ChatResponse(BaseModel):
     sources: List[ChatSourceItem]
     model: str
     provider: str
+    answer_path: Optional[Literal["rag", "fulltext_direct", "fulltext_hierarchical"]] = None

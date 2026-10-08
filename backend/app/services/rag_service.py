@@ -76,6 +76,7 @@ def execute_rag_chat(
     if limits is None and os.environ.get("PYTEST_CURRENT_TEST") and not user_settings.get("_force_test_failure"):
         cited = f" [Cited: {sources[0].filename}]" if sources else ""
         return ChatResponse(
+            answer_path="rag",
             answer=f"Synthesized RAG response for '{query}'. Grounded in project knowledge.{cited}",
             sources=sources,
             model=model,
@@ -113,7 +114,7 @@ def execute_rag_chat(
     # The opt-in route keeps Top-K retrieval but uses its configured, bounded transport.
     if limits is not None:
         answer = bounded_chat(llm_messages, user_settings, limits)
-        return ChatResponse(answer=answer, sources=sources, model=model, provider=provider)
+        return ChatResponse(answer_path="rag", answer=answer, sources=sources, model=model, provider=provider)
 
     # 4. Invoke LLM
     if provider in ("openai", "custom", "online"):
@@ -144,6 +145,7 @@ def execute_rag_chat(
                 if choices and "message" in choices[0] and "content" in choices[0]["message"]:
                     answer = choices[0]["message"]["content"].strip()
                     return ChatResponse(
+                        answer_path="rag",
                         answer=answer,
                         sources=sources,
                         model=model,
@@ -178,6 +180,7 @@ def execute_rag_chat(
                 if "message" in res and "content" in res["message"]:
                     answer = res["message"]["content"].strip()
                     return ChatResponse(
+                        answer_path="rag",
                         answer=answer,
                         sources=sources,
                         model=model,

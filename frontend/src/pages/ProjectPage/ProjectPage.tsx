@@ -5,6 +5,7 @@ import type {
   ProjectSource,
   DocumentResponse,
   ChatMessage,
+  ChatAnswerPath,
   ChatSource,
   DocumentUploadResponse,
 } from "../../types";
@@ -371,6 +372,7 @@ export function ProjectPage({
       const res = await apiRequest<{
         answer: string;
         sources: ChatSource[];
+        answer_path?: ChatAnswerPath | null;
         model: string;
         provider: string;
       }>(`/api/projects/${project.id}/chat`, {
@@ -390,6 +392,7 @@ export function ProjectPage({
         role: "assistant",
         text: res.answer,
         sources: res.sources,
+        answer_path: res.answer_path,
       };
 
       setMessages((current) => [...current, assistantMsg]);
@@ -552,8 +555,8 @@ export function ProjectPage({
                               ⚙️ Configure LLM in Settings
                             </button>
                           )}
-                          {item.sources && item.sources.length > 0 && (
-                            <SourcesAccordion sources={item.sources} />
+                          {!item.isError && (
+                            <SourcesAccordion sources={item.sources ?? []} answerPath={item.answer_path} />
                           )}
                         </div>
                       </article>
