@@ -156,7 +156,7 @@ class LlmMarkdownPreprocessor(Preprocessor):
         rewritable = sum(1 for section in sections if any(not block.protected for block in section))
         if kept_as_written:
             notes.append(f"{kept_as_written} of {rewritable} sections were kept as written so their wording stays exactly as uploaded.")
-        return PreprocessResult(markdown="\n\n".join(output).strip() + "\n", tool=self.id, notes=notes)
+        return PreprocessResult(markdown="\n\n".join(output).strip() + "\n", tool=self.id, notes=notes, completeness="complete")
 
     def _normalize_section(self, section: list[Block], user_settings: dict | None) -> str | None:
         if all(block.protected for block in section):

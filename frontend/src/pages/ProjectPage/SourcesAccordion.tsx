@@ -1,8 +1,11 @@
 import React from "react";
-import type { ChatSource } from "../../types";
+import type { ChatAnswerPath, ChatSource } from "../../types";
 
-export function SourcesAccordion({ sources }: { sources: ChatSource[] }) {
+export function SourcesAccordion({ sources, answerPath }: { sources: ChatSource[]; answerPath?: ChatAnswerPath | null }) {
   const [expanded, setExpanded] = React.useState(false);
+  if (answerPath === "fulltext_direct" || answerPath === "fulltext_hierarchical") {
+    return <div className="chat-sources-accordion">Answered based on the full document.</div>;
+  }
   if (!sources || sources.length === 0) return null;
 
   return (

@@ -9,15 +9,34 @@ export function apiError(payload: unknown, fallback: string): string {
 }
 
 export async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, {
-    ...options,
-    credentials: "include",
-    headers: options?.body ? { "Content-Type": "application/json", ...options.headers } : options?.headers,
-  });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(apiError(payload, "Unable to complete the request."));
+  const isChat = /^\/api\/projects\/\d+\/chat$/.test(path);
+  const controller = isChat ? new AbortController() : undefined;
+  let timedOut = false;
+  const abort = () => controller?.abort();
+  options?.signal?.addEventListener("abort", abort, { once: true });
+  if (options?.signal?.aborted) abort();
+  const timer = controller ? setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 210_000) : undefined;
+  try {
+    const response = await fetch(`${API_URL}${path}`, {
+      ...options,
+      signal: controller?.signal ?? options?.signal,
+      credentials: "include",
+      headers: options?.body ? { "Content-Type": "application/json", ...options.headers } : options?.headers,
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(apiError(payload, "Unable to complete the request."));
+    }
+    if (response.status === 204) return undefined as T;
+    return await response.json() as T;
+  } catch (error) {
+    if (timedOut) throw new Error("Document processing timed out. Please narrow the question scope.");
+    throw error;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    options?.signal?.removeEventListener("abort", abort);
   }
-  if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
 }

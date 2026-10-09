@@ -29,6 +29,8 @@ from ..services.chunking_service import chunk_markdown_with_chonkie
 from ..services.embedding_service import generate_embeddings_for_chunks
 from ..services.preprocessing import PreprocessingError, run_preprocessing
 from ..services.storage_service import StorageUnavailableError, storage_service
+from ..core.document_chat import feature_enabled
+from ..services.fulltext_service import save_fulltext, locate_chunks, save_ranges
 from ..services.summary_service import check_llm_configured, generate_document_summary
 
 logger = logging.getLogger(__name__)
@@ -128,7 +130,9 @@ def _process_document(
         )
         return
     try:
-        content = run_preprocessing(filename, file_bytes, user_id, user_settings).markdown
+        preprocessed = run_preprocessing(filename, file_bytes, user_id, user_settings)
+        content = preprocessed.markdown
+        fulltext_version = save_fulltext(document_id, preprocessed) if feature_enabled("DOCUMENT_FULLTEXT_ENABLED") else None
     except Exception as e:
         if isinstance(e, PreprocessingError):
             err = f"Preprocessing failed: {e}"
@@ -154,6 +158,8 @@ def _process_document(
     )
     try:
         raw_chunks = chunk_markdown_with_chonkie(content, chunk_size=chunk_size)
+        if fulltext_version:
+            save_ranges(document_id, fulltext_version, locate_chunks(content, raw_chunks))
     except Exception as e:
         logger.exception("Chunking failed for document %s: %s", document_id, e)
         update_project_document_status(
@@ -369,6 +375,9 @@ def get_chunks_for_document(
     user: dict = Depends(current_user),
 ) -> List[DocumentChunkResponse]:
     _verify_project_access(project_id, user["id"])
+    doc = get_project_document(document_id, user["id"])
+    if not doc or doc["project_id"] != project_id:
+        raise HTTPException(status_code=404, detail="Document not found")
     chunks = get_document_chunks(document_id, user["id"])
     return [DocumentChunkResponse(**chunk) for chunk in chunks]
 

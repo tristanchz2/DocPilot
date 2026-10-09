@@ -153,14 +153,17 @@ export type ChatSource = {
   filename: string;
   chunk_index: number;
   content: string;
-  score: number;
+  score: number | null;
 };
+
+export type ChatAnswerPath = "rag" | "fulltext_direct" | "fulltext_hierarchical";
 
 export type ChatMessage = {
   id: number;
   role: "user" | "assistant";
   text: string;
   sources?: ChatSource[];
+  answer_path?: ChatAnswerPath | null;
   isError?: boolean;
 };
 

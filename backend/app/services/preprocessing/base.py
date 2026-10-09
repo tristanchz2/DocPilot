@@ -25,6 +25,7 @@ class PreprocessResult:
     markdown: str
     tool: str
     notes: list[str] = field(default_factory=list)
+    completeness: str = "unknown"
 
 
 class Preprocessor(ABC):

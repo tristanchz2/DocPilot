@@ -17,6 +17,7 @@ def retrieve_project_chunks(
     dense_weight: float = 1.0,
     sparse_weight: float = 1.0,
     mode: str = "hybrid",
+    document_ids: list[int] | None = None,
 ) -> RetrievalResponse:
     """
     Execute Hybrid Retrieval (Dense Semantic + Sparse Keyword with Document Summary).
@@ -57,6 +58,7 @@ def retrieve_project_chunks(
         rrf_k=rrf_k,
         dense_weight=d_weight,
         sparse_weight=s_weight,
+        document_ids=document_ids,
     )
 
     # 4. Format into RetrievedChunk models

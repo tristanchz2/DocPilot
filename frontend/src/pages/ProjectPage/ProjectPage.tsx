@@ -5,6 +5,7 @@ import type {
   ProjectSource,
   DocumentResponse,
   ChatMessage,
+  ChatAnswerPath,
   ChatSource,
   DocumentUploadResponse,
 } from "../../types";
@@ -89,6 +90,11 @@ export function ProjectPage({
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const savedTitle = React.useRef(project.title);
+  const chatAbort = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => {
+    chatAbort.current?.abort();
+    chatAbort.current = null;
+  }, [project.id]);
 
   React.useEffect(() => {
     if (messages.length > 0 || isChatGenerating) {
@@ -354,6 +360,8 @@ export function ProjectPage({
       textareaRef.current.style.height = "auto";
     }
     setIsChatGenerating(true);
+    const controller = new AbortController();
+    chatAbort.current = controller;
 
     try {
       const historyPayload = messages.slice(-6).map((m) => ({
@@ -364,10 +372,12 @@ export function ProjectPage({
       const res = await apiRequest<{
         answer: string;
         sources: ChatSource[];
+        answer_path?: ChatAnswerPath | null;
         model: string;
         provider: string;
       }>(`/api/projects/${project.id}/chat`, {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify({
           query: prompt,
           history: historyPayload,
@@ -376,15 +386,18 @@ export function ProjectPage({
         }),
       });
 
+      if (controller.signal.aborted) return;
       const assistantMsg: ChatMessage = {
         id: assistantMsgId,
         role: "assistant",
         text: res.answer,
         sources: res.sources,
+        answer_path: res.answer_path,
       };
 
       setMessages((current) => [...current, assistantMsg]);
     } catch (err) {
+      if (controller.signal.aborted) return;
       const errMsg = err instanceof Error ? err.message : "Failed to generate answer.";
       const errorMsg: ChatMessage = {
         id: assistantMsgId,
@@ -394,7 +407,10 @@ export function ProjectPage({
       };
       setMessages((current) => [...current, errorMsg]);
     } finally {
-      setIsChatGenerating(false);
+      if (chatAbort.current === controller) {
+        chatAbort.current = null;
+        setIsChatGenerating(false);
+      }
     }
   }
 
@@ -539,8 +555,8 @@ export function ProjectPage({
                               ⚙️ Configure LLM in Settings
                             </button>
                           )}
-                          {item.sources && item.sources.length > 0 && (
-                            <SourcesAccordion sources={item.sources} />
+                          {!item.isError && (
+                            <SourcesAccordion sources={item.sources ?? []} answerPath={item.answer_path} />
                           )}
                         </div>
                       </article>

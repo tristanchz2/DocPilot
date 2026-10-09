@@ -11,4 +11,4 @@ class OriginalMarkdownPreprocessor(Preprocessor):
         text = decode_text(data)
         if not text.strip():
             raise PreprocessingError("The file is empty.")
-        return PreprocessResult(markdown=text, tool=self.id)
+        return PreprocessResult(markdown=text, tool=self.id, completeness="complete")

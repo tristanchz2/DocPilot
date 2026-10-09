@@ -1,10 +1,14 @@
 import logging
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from ..database import find_project_by_id
 from ..dependencies import current_user
 from ..schemas.chat import ChatRequest, ChatResponse
-from ..services.rag_service import execute_rag_chat
+from ..services.document_chat_service import execute_project_chat
+from ..services.cancellable_chat_service import execute_cancellable
+from ..core.document_chat import feature_enabled
+from ..core.document_hierarchy import HierarchyConfig
+from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +26,9 @@ def _verify_project_access(project_id: int, user_id: int):
 
 
 @router.post("", response_model=ChatResponse)
-def project_chat_query(
+async def project_chat_query(
     project_id: int,
+    request: Request,
     payload: ChatRequest,
     user: dict = Depends(current_user),
 ) -> ChatResponse:
@@ -31,9 +36,9 @@ def project_chat_query(
     Execute full RAG query:
     Retrieve context using hybrid search, build prompt, and query configured LLM.
     """
-    _verify_project_access(project_id, user["id"])
+    await run_in_threadpool(_verify_project_access, project_id, user["id"])
     try:
-        return execute_rag_chat(
+        operation = lambda: execute_project_chat(
             project_id=project_id,
             user_id=user["id"],
             query=payload.query,
@@ -41,6 +46,15 @@ def project_chat_query(
             top_k=payload.top_k,
             mode=payload.mode,
         )
+        if feature_enabled('DOCUMENT_CHAT_ROUTING_ENABLED'):
+            timeout = 180
+            if feature_enabled('DOCUMENT_HIERARCHY_ENABLED'):
+                try:
+                    timeout = HierarchyConfig.load().total_seconds
+                except RuntimeError:
+                    pass  # Invalid hierarchy config is reported only on that path.
+            return await execute_cancellable(operation, request.is_disconnected, timeout)
+        return await run_in_threadpool(operation)
     except RuntimeError as e:
         logger.warning("RAG query failed for project %s: %s", project_id, e)
         raise HTTPException(

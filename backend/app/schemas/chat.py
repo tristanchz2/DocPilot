@@ -19,7 +19,7 @@ class ChatSourceItem(BaseModel):
     filename: str
     chunk_index: int
     content: str
-    score: float
+    score: Optional[float] = None
 
 
 class ChatResponse(BaseModel):
@@ -27,3 +27,4 @@ class ChatResponse(BaseModel):
     sources: List[ChatSourceItem]
     model: str
     provider: str
+    answer_path: Optional[Literal["rag", "fulltext_direct", "fulltext_hierarchical"]] = None
