@@ -109,6 +109,9 @@ def test_explanations_are_private_to_the_owner(signed_in, other_user):
     question = generated(signed_in, project_id, "quiz", count=1)[0]
     attempt(signed_in, project_id, question["id"], selected=1)
     assert review(signed_in, project_id, concept).status_code == 200
+    elsewhere = create_project(signed_in, "Elsewhere")
+    assert signed_in.get(f"/api/projects/{elsewhere}/study/concepts/{concept}/review").status_code == 404
+    assert review(signed_in, elsewhere, concept).status_code == 404
 
     other_user()
 

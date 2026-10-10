@@ -242,6 +242,7 @@ def initialize_database() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS concept_chunks_document_idx ON concept_chunks (document_id)"
         )
+        connection.execute("CREATE INDEX IF NOT EXISTS concept_chunks_chunk_idx ON concept_chunks (chunk_id)")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS concept_topics (
@@ -260,6 +261,8 @@ def initialize_database() -> None:
             "ALTER TABLE concepts ADD COLUMN IF NOT EXISTS parent_id BIGINT REFERENCES concepts(id) ON DELETE SET NULL"
         )
         connection.execute("ALTER TABLE concepts ADD COLUMN IF NOT EXISTS position INT NOT NULL DEFAULT 0")
+        connection.execute("CREATE INDEX IF NOT EXISTS concepts_topic_idx ON concepts (topic_id)")
+        connection.execute("CREATE INDEX IF NOT EXISTS concepts_parent_idx ON concepts (parent_id)")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS study_items (
@@ -275,6 +278,7 @@ def initialize_database() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS study_items_project_idx ON study_items (project_id, kind, created_at)"
         )
+        connection.execute("CREATE INDEX IF NOT EXISTS study_items_concept_idx ON study_items (concept_id)")
         connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS starred BOOLEAN NOT NULL DEFAULT FALSE")
         connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS mistake BOOLEAN NOT NULL DEFAULT FALSE")
         connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS verified BOOLEAN NOT NULL DEFAULT FALSE")
@@ -304,6 +308,7 @@ def initialize_database() -> None:
             )
             """
         )
+        connection.execute("CREATE INDEX IF NOT EXISTS study_item_sources_chunk_idx ON study_item_sources (chunk_id)")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS study_attempts (
@@ -777,6 +782,7 @@ def delete_project_document(document_id: int, user_id: int) -> dict | None:
         ).fetchone()
         if not doc:
             return None
+        _lock_project(connection, doc["project_id"])
         connection.execute(
             "DELETE FROM project_documents WHERE id = %s",
             (document_id,),
@@ -823,6 +829,10 @@ def _vector_literal(embedding) -> str | None:
     return None
 
 
+def _lock_project(connection, project_id: int) -> None:
+    connection.execute("SELECT pg_advisory_xact_lock(%s)", (project_id,))
+
+
 def _prune_ungrounded_study_data(connection, project_id: int) -> None:
     connection.execute(
         """DELETE FROM study_items i
@@ -836,10 +846,17 @@ def _prune_ungrounded_study_data(connection, project_id: int) -> None:
              AND NOT EXISTS (SELECT 1 FROM concept_chunks cc WHERE cc.concept_id = c.id)""",
         (project_id,),
     )
+    connection.execute(
+        """DELETE FROM concept_topics t
+           WHERE t.project_id = %s
+             AND NOT EXISTS (SELECT 1 FROM concepts c WHERE c.topic_id = t.id)""",
+        (project_id,),
+    )
 
 
 def save_document_concepts(project_id: int, document_id: int, concepts: list[dict]) -> None:
     with connect() as connection:
+        _lock_project(connection, project_id)
         for concept in concepts:
             concept_id = connection.execute(
                 """INSERT INTO concepts (project_id, name, name_key, description, embedding)
@@ -899,8 +916,28 @@ def list_concept_topics(project_id: int, user_id: int) -> list[dict]:
         ).fetchall()
 
 
+def count_processing_documents(project_id: int) -> int:
+    with connect() as connection:
+        return connection.execute(
+            "SELECT COUNT(*) AS total FROM project_documents WHERE project_id = %s AND status = 'processing'",
+            (project_id,),
+        ).fetchone()["total"]
+
+
+def count_unsorted_concepts(project_id: int) -> int:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT COUNT(*) AS total
+               FROM concepts c
+               WHERE c.project_id = %s AND c.topic_id IS NULL
+                 AND EXISTS (SELECT 1 FROM concept_chunks cc WHERE cc.concept_id = c.id)""",
+            (project_id,),
+        ).fetchone()["total"]
+
+
 def replace_concept_tree(project_id: int, topics: list[dict]) -> None:
     with connect() as connection:
+        _lock_project(connection, project_id)
         connection.execute("DELETE FROM concept_topics WHERE project_id = %s", (project_id,))
         connection.execute("UPDATE concepts SET parent_id = NULL, position = 0 WHERE project_id = %s", (project_id,))
         for position, topic in enumerate(topics):

@@ -1,9 +1,12 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from ..database import (
     create_project,
     delete_project,
     find_project_by_id,
+    list_project_documents,
     list_projects,
     update_project,
 )
@@ -13,6 +16,9 @@ from ..schemas.project import (
     ProjectResponse,
     ProjectUpdateRequest,
 )
+from ..services.storage_service import storage_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -50,5 +56,11 @@ def patch_project(project_id: int, payload: ProjectUpdateRequest, user: dict = D
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_project(project_id: int, user: dict = Depends(current_user)) -> None:
+    storage_keys = [doc["storage_key"] for doc in list_project_documents(project_id, user["id"])]
     if not delete_project(project_id, user["id"]):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    for key in storage_keys:
+        try:
+            storage_service.delete_file(key)
+        except Exception:
+            logger.warning("Project %s was deleted, but its file %s couldn't be removed from storage", project_id, key, exc_info=True)

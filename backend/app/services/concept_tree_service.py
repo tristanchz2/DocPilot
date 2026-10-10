@@ -69,25 +69,33 @@ def parse_reply(reply: str, known: set[int]) -> list[TopicPlan]:
         if not name:
             continue
         plan = TopicPlan(name=name)
-        for position, node in enumerate(topic.concepts):
-            _place(node, None, position, 1, known, placed, plan)
+        for node in topic.concepts:
+            _place(node, None, 1, known, placed, plan)
         if plan.placements:
+            _number(plan.placements)
             plans.append(plan)
         if len(plans) >= MAX_TOPICS:
             break
     return plans
 
 
-def _place(node: TreeNodeItem, parent_id: int | None, position: int, depth: int, known: set[int], placed: set[int], plan: TopicPlan) -> None:
+def _place(node: TreeNodeItem, parent_id: int | None, depth: int, known: set[int], placed: set[int], plan: TopicPlan) -> None:
     if node.id not in known or node.id in placed:
-        for child_position, child in enumerate(node.children):
-            _place(child, parent_id, len(plan.placements) + child_position, depth, known, placed, plan)
+        for child in node.children:
+            _place(child, parent_id, depth, known, placed, plan)
         return
     placed.add(node.id)
-    plan.placements.append({"concept_id": node.id, "parent_id": parent_id, "position": position})
+    plan.placements.append({"concept_id": node.id, "parent_id": parent_id})
     next_parent = node.id if depth < MAX_DEPTH else parent_id
-    for child_position, child in enumerate(node.children):
-        _place(child, next_parent, child_position, min(depth + 1, MAX_DEPTH), known, placed, plan)
+    for child in node.children:
+        _place(child, next_parent, min(depth + 1, MAX_DEPTH), known, placed, plan)
+
+
+def _number(placements: list[dict]) -> None:
+    siblings: dict[int | None, int] = {}
+    for placement in placements:
+        placement["position"] = siblings.get(placement["parent_id"], 0)
+        siblings[placement["parent_id"]] = placement["position"] + 1
 
 
 def organise_concepts(project_id: int, user_id: int, user_settings: dict | None, complete=None) -> dict:

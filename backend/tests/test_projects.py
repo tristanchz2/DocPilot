@@ -104,6 +104,28 @@ def test_project_can_be_deleted(signed_in):
     assert signed_in.get(f"/api/projects/{project['id']}").status_code == 404
 
 
+def test_deleting_a_project_removes_its_files_from_storage(signed_in):
+    import io
+
+    import pytest
+
+    from app.services.storage_service import storage_service
+
+    project = create_project(signed_in)
+    uploaded = signed_in.post(
+        f"/api/projects/{project['id']}/documents",
+        files={"file": ("notes.md", io.BytesIO(b"# Notes\n\nSome notes."), "text/markdown")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    key = uploaded.json()["document"]["storage_key"]
+    assert storage_service.download_file(key)
+
+    assert signed_in.delete(f"/api/projects/{project['id']}").status_code == 204
+
+    with pytest.raises(FileNotFoundError):
+        storage_service.download_file(key)
+
+
 def test_deleting_a_missing_project_is_a_404(signed_in):
     assert signed_in.delete("/api/projects/999999").status_code == 404
 

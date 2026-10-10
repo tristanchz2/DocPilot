@@ -218,6 +218,19 @@ def test_explicit_concepts_split_the_requested_count(signed_in, study_model):
     assert generate(signed_in, project_id, "quiz", concept_ids=[gradient["id"], 999999]).status_code == 404
 
 
+def test_ids_beyond_the_database_range_are_rejected(signed_in):
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "week1.md", GRADIENT)
+    gradient = concepts(signed_in, project_id)["Gradient Descent"]
+    huge = 2**63
+
+    assert generate(signed_in, project_id, "quiz", concept_ids=[huge]).status_code == 422
+    assert generate(signed_in, project_id, "quiz", concept_ids=[gradient["id"]] * 21).status_code == 422
+    assert attempt(signed_in, project_id, huge, selected=0).status_code == 422
+    assert signed_in.patch(f"/api/projects/{project_id}/study/items/{huge}", json={"starred": True}).status_code == 422
+    assert signed_in.delete(f"/api/projects/{project_id}/study/items/{huge}").status_code == 422
+
+
 def test_generation_needs_a_configured_chat_model(signed_in):
     project_id = create_project(signed_in)
     upload(signed_in, project_id, "week1.md", GRADIENT)

@@ -1,8 +1,11 @@
 import io
 import json
+import os
 
+import psycopg
 import pytest
 
+from app.database import create_project_document
 from app.services.concept_tree_service import ConceptTreeError, build_prompt, parse_reply
 
 GRADIENT = b"# Gradient Descent\n\nGradient descent minimises the loss by stepping against the gradient."
@@ -135,6 +138,77 @@ def test_deleting_a_file_detaches_its_concepts_from_the_tree(signed_in, concept_
     assert remaining["Momentum"]["topic_id"] is not None
 
 
+def pending_document(client, project_id: int) -> int:
+    owner_id = client.get("/api/auth/me").json()["id"]
+    return create_project_document(project_id, owner_id, "later.md", 0, "text/markdown", "later", status="processing", processing_stage="chunking")["id"]
+
+
+def finish(document_id: int, status: str = "failed") -> None:
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as connection:
+        connection.execute("UPDATE project_documents SET status = %s WHERE id = %s", (status, document_id))
+
+
+def test_organising_waits_for_the_last_file_of_a_batch(signed_in, concept_model, tree_model):
+    project_id = create_project(signed_in)
+    pending = pending_document(signed_in, project_id)
+    concept_model.replies = [concept_reply(("Gradient Descent", [0])), concept_reply(("Backpropagation", [0]))]
+
+    upload(signed_in, project_id, "week1.md", GRADIENT)
+
+    assert tree_model.calls == []
+    assert topics(signed_in, project_id) == []
+    finish(pending, "ready")
+
+    upload(signed_in, project_id, "week2.md", BACKPROP)
+
+    assert len(tree_model.calls) == 1
+    assert "Gradient Descent" in tree_model.calls[0] and "Backpropagation" in tree_model.calls[0]
+    placed = {concept["topic_id"] for concept in concepts(signed_in, project_id).values()}
+    assert placed == {topics(signed_in, project_id)[0]["id"]}
+
+
+def test_a_failed_file_still_organises_the_concepts_waiting_on_it(signed_in, tree_model):
+    project_id = create_project(signed_in)
+    pending = pending_document(signed_in, project_id)
+    upload(signed_in, project_id, "week1.md", GRADIENT)
+    assert tree_model.calls == []
+    finish(pending)
+
+    response = signed_in.post(f"/api/projects/{project_id}/documents", files={"file": ("archive.zip", io.BytesIO(b"PK"), "application/zip")})
+
+    assert response.status_code == 201, response.text
+    assert signed_in.get(f"/api/projects/{project_id}/documents/{response.json()['document']['id']}").json()["status"] == "failed"
+    assert len(tree_model.calls) == 1
+    assert [topic["name"] for topic in topics(signed_in, project_id)] == ["Course topics"]
+
+
+def test_files_without_new_concepts_leave_the_tree_alone(signed_in, tree_model):
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "week1.md", GRADIENT)
+    first = topics(signed_in, project_id)
+
+    upload(signed_in, project_id, "week1-copy.md", GRADIENT)
+
+    assert len(tree_model.calls) == 1
+    assert topics(signed_in, project_id) == first
+
+
+def test_deleting_the_last_file_of_a_topic_removes_the_topic(signed_in, concept_model, tree_model):
+    project_id = create_project(signed_in)
+    concept_model.replies = [concept_reply(("Gradient Descent", [0])), concept_reply(("Backpropagation", [0]))]
+    first = upload(signed_in, project_id, "week1.md", GRADIENT)
+    second = upload(signed_in, project_id, "week2.md", BACKPROP)
+    named = concepts(signed_in, project_id)
+    tree_model.replies = [tree_reply(("Training", [node(named["Gradient Descent"]["id"])]), ("Networks", [node(named["Backpropagation"]["id"])]))]
+    assert organise(signed_in, project_id).status_code == 200
+
+    assert signed_in.delete(f"/api/projects/{project_id}/documents/{first['id']}").status_code == 204
+
+    assert [topic["name"] for topic in topics(signed_in, project_id)] == ["Networks"]
+    assert signed_in.delete(f"/api/projects/{project_id}/documents/{second['id']}").status_code == 204
+    assert topics(signed_in, project_id) == []
+
+
 def test_organising_reports_model_problems(signed_in, tree_model):
     project_id = create_project(signed_in)
     upload(signed_in, project_id, "week1.md", GRADIENT)
@@ -181,8 +255,8 @@ def test_replies_are_cleaned_before_they_reach_the_database():
         {"concept_id": 1, "parent_id": None, "position": 0},
         {"concept_id": 2, "parent_id": 1, "position": 0},
         {"concept_id": 3, "parent_id": 2, "position": 0},
-        {"concept_id": 4, "parent_id": 2, "position": 0},
-        {"concept_id": 5, "parent_id": 2, "position": 0},
+        {"concept_id": 4, "parent_id": 2, "position": 1},
+        {"concept_id": 5, "parent_id": 2, "position": 2},
     ]
     assert plans[1].placements == [{"concept_id": 6, "parent_id": None, "position": 0}]
 

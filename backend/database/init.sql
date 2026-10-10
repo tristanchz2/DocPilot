@@ -156,6 +156,15 @@ CREATE TABLE IF NOT EXISTS concept_chunks (
 CREATE INDEX IF NOT EXISTS concept_chunks_document_idx
     ON concept_chunks (document_id);
 
+CREATE INDEX IF NOT EXISTS concept_chunks_chunk_idx
+    ON concept_chunks (chunk_id);
+
+CREATE INDEX IF NOT EXISTS concepts_topic_idx
+    ON concepts (topic_id);
+
+CREATE INDEX IF NOT EXISTS concepts_parent_idx
+    ON concepts (parent_id);
+
 CREATE TABLE IF NOT EXISTS study_items (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -172,11 +181,17 @@ CREATE TABLE IF NOT EXISTS study_items (
 CREATE INDEX IF NOT EXISTS study_items_project_idx
     ON study_items (project_id, kind, created_at);
 
+CREATE INDEX IF NOT EXISTS study_items_concept_idx
+    ON study_items (concept_id);
+
 CREATE TABLE IF NOT EXISTS study_item_sources (
     item_id BIGINT NOT NULL REFERENCES study_items(id) ON DELETE CASCADE,
     chunk_id BIGINT NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
     PRIMARY KEY (item_id, chunk_id)
 );
+
+CREATE INDEX IF NOT EXISTS study_item_sources_chunk_idx
+    ON study_item_sources (chunk_id);
 
 CREATE TABLE IF NOT EXISTS study_attempts (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

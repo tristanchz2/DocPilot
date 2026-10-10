@@ -1,10 +1,11 @@
 import logging
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
 
 from ..database import (
     delete_study_item,
+    find_concept,
     find_project_by_id,
     get_concept_review,
     get_study_item,
@@ -16,6 +17,7 @@ from ..database import (
 )
 from ..dependencies import current_user
 from ..schemas.study import (
+    BIGINT_MAX,
     ConceptProgressResponse,
     ConceptReviewRequest,
     ConceptReviewResponse,
@@ -41,6 +43,8 @@ from ..services.study_service import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects/{project_id}/study", tags=["study"])
+
+ItemId = Annotated[int, Path(ge=1, le=BIGINT_MAX)]
 
 
 def _verify_project_access(project_id: int, user_id: int):
@@ -118,7 +122,7 @@ def get_items(
 @router.patch("/items/{item_id}", response_model=StudyItemResponse)
 def update_item(
     project_id: int,
-    item_id: int,
+    item_id: ItemId,
     payload: StudyItemUpdateRequest,
     user: dict = Depends(current_user),
 ) -> StudyItemResponse:
@@ -131,7 +135,7 @@ def update_item(
 
 
 @router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-def remove_item(project_id: int, item_id: int, user: dict = Depends(current_user)):
+def remove_item(project_id: int, item_id: ItemId, user: dict = Depends(current_user)):
     _verify_project_access(project_id, user["id"])
     if not delete_study_item(item_id, project_id, user["id"]):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study item not found")
@@ -141,7 +145,7 @@ def remove_item(project_id: int, item_id: int, user: dict = Depends(current_user
 @router.post("/items/{item_id}/attempts", response_model=StudyAttemptResponse)
 def answer_item(
     project_id: int,
-    item_id: int,
+    item_id: ItemId,
     payload: StudyAttemptRequest,
     user: dict = Depends(current_user),
 ) -> StudyAttemptResponse:
@@ -196,6 +200,8 @@ def _review_response(row: dict) -> ConceptReviewResponse:
 @router.get("/concepts/{concept_id}/review", response_model=ConceptReviewResponse)
 def get_review(project_id: int, concept_id: int, user: dict = Depends(current_user)) -> ConceptReviewResponse:
     _verify_project_access(project_id, user["id"])
+    if not find_concept(concept_id, project_id, user["id"]):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Concept not found")
     review = get_concept_review(concept_id, user["id"])
     if not review:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No explanation yet")

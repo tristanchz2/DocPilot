@@ -1,14 +1,18 @@
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, Field
 
 StudyKind = Literal["flashcard", "quiz"]
 FlashcardRating = Literal["again", "hard", "good", "easy"]
+BIGINT_MAX = 2**63 - 1
+MAX_CONCEPTS_PER_REQUEST = 20
+
+RowId = Annotated[int, Field(ge=1, le=BIGINT_MAX)]
 
 
 class StudyGenerateRequest(BaseModel):
     kind: StudyKind
-    concept_ids: Optional[list[int]] = None
+    concept_ids: Optional[list[RowId]] = Field(default=None, max_length=MAX_CONCEPTS_PER_REQUEST)
     count: int = Field(default=5, ge=1, le=20)
 
 

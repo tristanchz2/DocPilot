@@ -197,6 +197,7 @@ def test_deleting_a_project_removes_its_concepts(signed_in):
 def test_name_key_ignores_case_width_and_spacing():
     assert name_key("  Ｇradient   Descent ") == "gradient descent"
     assert name_key("Backpropagation") == "backpropagation"
+    assert len(name_key("ß" * 80)) == 120
 
 
 def test_concepts_without_a_listed_chunk_are_dropped():

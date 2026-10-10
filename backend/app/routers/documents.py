@@ -7,6 +7,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Re
 
 from ..core.upload_limit import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB
 from ..database import (
+    count_processing_documents,
+    count_unsorted_concepts,
     create_project_document,
     delete_project_document,
     fail_unfinished_documents,
@@ -94,6 +96,16 @@ def _process_document_in_background(
         fail_unfinished_documents(
             f"Processing stopped unexpectedly ({e}). Retry to process the file again.", document_id
         )
+    _organise_when_idle(project_id, user_id)
+
+
+def _organise_when_idle(project_id: int, user_id: int) -> None:
+    if count_processing_documents(project_id) or not count_unsorted_concepts(project_id):
+        return
+    try:
+        organise_concepts(project_id, user_id, get_user_settings(user_id))
+    except Exception as e:
+        logger.warning("Couldn't organise the concept map for project %s: %s", project_id, e)
 
 
 def _process_document(
@@ -289,10 +301,6 @@ def _process_document(
         processing_stage="completed",
         summary=doc_summary,
     )
-    try:
-        organise_concepts(project_id, user_id, user_settings)
-    except Exception as e:
-        logger.warning("Couldn't organise the concept map for project %s after document %s: %s", project_id, document_id, e)
 
 
 @router.get("", response_model=List[DocumentResponse])
@@ -465,7 +473,8 @@ def remove_document(
     user: dict = Depends(current_user),
 ):
     _verify_project_access(project_id, user["id"])
-    deleted = delete_project_document(document_id, user["id"])
+    doc = get_project_document(document_id, user["id"])
+    deleted = delete_project_document(document_id, user["id"]) if doc and doc["project_id"] == project_id else None
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

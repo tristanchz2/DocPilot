@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 BATCH_CHARS = int(os.environ.get("CONCEPT_BATCH_CHARS", "12000"))
 MAX_NAME_CHARS = 80
+MAX_KEY_CHARS = 120
 MAX_DESCRIPTION_CHARS = 300
 MAX_CONCEPTS_PER_BATCH = 60
 CALL_TIMEOUT_SECONDS = 120
@@ -55,7 +56,7 @@ class ExtractedConcept:
 
 
 def name_key(name: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", name).split()).casefold()
+    return " ".join(unicodedata.normalize("NFKC", name).split()).casefold()[:MAX_KEY_CHARS]
 
 
 def batch_chunks(texts: list[str], budget: int | None = None) -> list[list[int]]:
