@@ -122,6 +122,28 @@ CREATE INDEX IF NOT EXISTS document_chunks_project_idx
 CREATE INDEX IF NOT EXISTS document_chunks_content_tsv_idx
     ON document_chunks USING gin(to_tsvector('english', content));
 
+CREATE TABLE IF NOT EXISTS concepts (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name VARCHAR(80) NOT NULL,
+    name_key VARCHAR(120) NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    embedding vector,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (project_id, name_key)
+);
+
+CREATE TABLE IF NOT EXISTS concept_chunks (
+    concept_id BIGINT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    chunk_id BIGINT NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
+    document_id BIGINT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+    PRIMARY KEY (concept_id, chunk_id)
+);
+
+CREATE INDEX IF NOT EXISTS concept_chunks_document_idx
+    ON concept_chunks (document_id);
+
 
 
 -- Additive and idempotent. Existing documents are deliberately not backfilled.

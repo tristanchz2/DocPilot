@@ -209,6 +209,34 @@ def initialize_database() -> None:
             )
         except Exception:
             pass
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS concepts (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                name VARCHAR(80) NOT NULL,
+                name_key VARCHAR(120) NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                embedding vector,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (project_id, name_key)
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS concept_chunks (
+                concept_id BIGINT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+                chunk_id BIGINT NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
+                document_id BIGINT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+                PRIMARY KEY (concept_id, chunk_id)
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS concept_chunks_document_idx ON concept_chunks (document_id)"
+        )
 
         if feature_enabled("DOCUMENT_FULLTEXT_ENABLED") or feature_enabled("DOCUMENT_FULLTEXT_CHAT_ENABLED"):
             connection.execute(Path(__file__).with_name("fulltext_schema.sql").read_text())
@@ -660,6 +688,7 @@ def delete_project_document(document_id: int, user_id: int) -> dict | None:
             "DELETE FROM project_documents WHERE id = %s",
             (document_id,),
         )
+        _prune_orphan_concepts(connection, doc["project_id"])
         return doc
 
 
@@ -667,9 +696,10 @@ def save_document_chunks(
     document_id: int,
     project_id: int,
     chunks: list[dict],
-) -> None:
+) -> list[int]:
     if not chunks:
-        return
+        return []
+    chunk_ids = []
     with connect() as connection:
         for chunk in chunks:
             chunk_index = chunk.get("chunk_index", 0)
@@ -683,12 +713,105 @@ def save_document_chunks(
             else:
                 vec_str = None
 
-            connection.execute(
+            row = connection.execute(
                 """INSERT INTO document_chunks (
                        document_id, project_id, chunk_index, content, token_count, embedding, summary
-                   ) VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                   ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                   RETURNING id""",
                 (document_id, project_id, chunk_index, content, token_count, vec_str, summary),
-            )
+            ).fetchone()
+            chunk_ids.append(row["id"])
+    return chunk_ids
+
+
+def _vector_literal(embedding) -> str | None:
+    if embedding and isinstance(embedding, list):
+        return f"[{','.join(str(float(x)) for x in embedding)}]"
+    return None
+
+
+def _prune_orphan_concepts(connection, project_id: int) -> None:
+    connection.execute(
+        """DELETE FROM concepts c
+           WHERE c.project_id = %s
+             AND NOT EXISTS (SELECT 1 FROM concept_chunks cc WHERE cc.concept_id = c.id)""",
+        (project_id,),
+    )
+
+
+def save_document_concepts(project_id: int, document_id: int, concepts: list[dict]) -> None:
+    with connect() as connection:
+        for concept in concepts:
+            concept_id = connection.execute(
+                """INSERT INTO concepts (project_id, name, name_key, description, embedding)
+                   VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT (project_id, name_key) DO UPDATE SET
+                       description = CASE WHEN concepts.description = '' THEN EXCLUDED.description
+                                          ELSE concepts.description END,
+                       embedding = COALESCE(concepts.embedding, EXCLUDED.embedding),
+                       updated_at = CURRENT_TIMESTAMP
+                   RETURNING id""",
+                (
+                    project_id,
+                    concept["name"],
+                    concept["name_key"],
+                    concept["description"],
+                    _vector_literal(concept.get("embedding")),
+                ),
+            ).fetchone()["id"]
+            for chunk_id in concept["chunk_ids"]:
+                connection.execute(
+                    """INSERT INTO concept_chunks (concept_id, chunk_id, document_id)
+                       VALUES (%s, %s, %s)
+                       ON CONFLICT DO NOTHING""",
+                    (concept_id, chunk_id, document_id),
+                )
+        _prune_orphan_concepts(connection, project_id)
+
+
+def list_project_concepts(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT c.id, c.project_id, c.name, c.description,
+                      COUNT(cc.chunk_id) AS chunk_count,
+                      COALESCE(ARRAY_AGG(DISTINCT cc.document_id) FILTER (WHERE cc.document_id IS NOT NULL), '{}')
+                          AS document_ids,
+                      c.created_at, c.updated_at
+               FROM concepts c
+               JOIN projects p ON p.id = c.project_id
+               LEFT JOIN concept_chunks cc ON cc.concept_id = c.id
+               WHERE c.project_id = %s AND p.user_id = %s
+               GROUP BY c.id
+               HAVING COUNT(cc.chunk_id) > 0
+               ORDER BY chunk_count DESC, c.name ASC""",
+            (project_id, user_id),
+        ).fetchall()
+
+
+def find_concept(concept_id: int, project_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT c.id, c.project_id, c.name, c.description
+               FROM concepts c
+               JOIN projects p ON p.id = c.project_id
+               WHERE c.id = %s AND c.project_id = %s AND p.user_id = %s""",
+            (concept_id, project_id, user_id),
+        ).fetchone()
+
+
+def get_concept_chunks(concept_id: int, project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT ch.id, ch.document_id, d.filename, ch.chunk_index, ch.content, ch.token_count
+               FROM concept_chunks cc
+               JOIN concepts c ON c.id = cc.concept_id
+               JOIN projects p ON p.id = c.project_id
+               JOIN document_chunks ch ON ch.id = cc.chunk_id
+               JOIN project_documents d ON d.id = ch.document_id
+               WHERE cc.concept_id = %s AND c.project_id = %s AND p.user_id = %s
+               ORDER BY d.created_at ASC, ch.chunk_index ASC""",
+            (concept_id, project_id, user_id),
+        ).fetchall()
 
 
 def get_document_chunks(document_id: int, user_id: int) -> list[dict]:

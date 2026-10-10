@@ -25,6 +25,7 @@ const STAGE_LABELS: Record<string, string> = {
   chunking: "Chunking...",
   summary: "Summarizing...",
   embedding: "Embedding vectors...",
+  concepts: "Extracting concepts...",
   completed: "Ready",
 };
 
@@ -799,6 +800,8 @@ export function ProjectPage({
                               ? "Summarizing..."
                               : source.processing_stage === "embedding"
                               ? "Embedding..."
+                              : source.processing_stage === "concepts"
+                              ? "Extracting concepts..."
                               : "Preprocessing..."}
                           </span>
                         ) : (

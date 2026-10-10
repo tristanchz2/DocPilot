@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shutil
@@ -91,6 +92,38 @@ class FakeChatModel:
 def chat_model(monkeypatch):
     model = FakeChatModel()
     monkeypatch.setattr("app.services.preprocessing.llm_markdown.chat_complete", model)
+    return model
+
+
+def concepts_from_prompt(prompt: str) -> str:
+    concepts = []
+    for match in re.finditer(r'<chunk index="(\d+)">\n(.*?)\n</chunk>', prompt, re.S):
+        index, text = int(match.group(1)), match.group(2)
+        first = next((line.strip().lstrip("#").strip() for line in text.splitlines() if line.strip()), f"Chunk {index}")
+        concepts.append({"name": first[:80], "description": f"Explained in chunk {index}.", "chunks": [index]})
+    return json.dumps({"concepts": concepts})
+
+
+class FakeConceptModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.extract = concepts_from_prompt
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        return self.extract(user)
+
+
+@pytest.fixture(autouse=True)
+def concept_model(monkeypatch):
+    model = FakeConceptModel()
+    monkeypatch.setattr("app.services.concept_service.chat_complete", model)
     return model
 
 

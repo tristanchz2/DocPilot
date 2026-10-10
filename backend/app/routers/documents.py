@@ -17,6 +17,7 @@ from ..database import (
     list_project_documents,
     restart_failed_document,
     save_document_chunks,
+    save_document_concepts,
     update_project_document_status,
 )
 from ..dependencies import current_user
@@ -26,6 +27,7 @@ from ..schemas.document import (
     DocumentUploadResponse,
 )
 from ..services.chunking_service import chunk_markdown_with_chonkie
+from ..services.concept_service import embed_concepts, extract_concepts
 from ..services.embedding_service import generate_embeddings_for_chunks
 from ..services.preprocessing import PreprocessingError, run_preprocessing
 from ..services.storage_service import StorageUnavailableError, storage_service
@@ -225,7 +227,7 @@ def _process_document(
                 "embedding": emb,
                 "summary": None,
             })
-        save_document_chunks(document_id, project_id, chunks_to_insert)
+        chunk_ids = save_document_chunks(document_id, project_id, chunks_to_insert)
     except Exception as e:
         logger.exception("Embedding failed for document %s: %s", document_id, e)
         update_project_document_status(
@@ -238,7 +240,47 @@ def _process_document(
         )
         return
 
-    # ── Stage 5: Completed ──
+    # ── Stage 5: Concepts ──
+    update_project_document_status(
+        document_id,
+        total_chunks=len(raw_chunks),
+        status="processing",
+        processing_stage="concepts",
+        summary=doc_summary,
+    )
+    try:
+        extracted = extract_concepts(chunk_texts, user_settings)
+        concept_embeddings = embed_concepts(extracted, user_settings)
+        save_document_concepts(
+            project_id,
+            document_id,
+            [
+                {
+                    "name": concept.name,
+                    "name_key": concept.key,
+                    "description": concept.description,
+                    "embedding": concept_embeddings[index] if index < len(concept_embeddings) else None,
+                    "chunk_ids": [chunk_ids[position] for position in sorted(concept.chunk_indices)],
+                }
+                for index, concept in enumerate(extracted)
+            ],
+        )
+    except Exception as e:
+        if isinstance(e, RuntimeError):
+            logger.warning("Concept extraction failed for document %s: %s", document_id, e)
+        else:
+            logger.exception("Concept extraction failed for document %s", document_id)
+        update_project_document_status(
+            document_id,
+            total_chunks=len(raw_chunks),
+            status="failed",
+            processing_stage="concepts",
+            summary=doc_summary,
+            error_message=f"Concept extraction failed: {e}",
+        )
+        return
+
+    # ── Stage 6: Completed ──
     update_project_document_status(
         document_id,
         total_chunks=len(raw_chunks),

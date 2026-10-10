@@ -134,6 +134,21 @@ You can verify the connection status under **Settings → Pre-processing** in th
 
 ---
 
+## Study Concepts
+
+After a file has been chunked and embedded, the backend extracts the key concepts it teaches and links each one to the chunks it appears in. Concepts are shared across the files of a project: the same concept in two lectures is one row with two sources. Quiz, flashcard and mind-map generation build on this table.
+
+* Extraction uses the chat model from **Settings → LLM**. Chunks are sent in batches of about `CONCEPT_BATCH_CHARS` characters (default 12,000), one model call per batch. The model has to return JSON that names the chunks each concept comes from; concepts that don't point at a chunk are dropped, so every concept can be traced back to a passage.
+* If the model can't be reached, or doesn't return usable JSON twice in a row, the file fails at the `concepts` stage with the reason and can be retried from the file card.
+* Deleting a file removes the concepts that only it mentioned.
+
+```text
+GET /api/projects/{project_id}/concepts                      Concepts ranked by how many chunks mention them, with the files they appear in
+GET /api/projects/{project_id}/concepts/{concept_id}/chunks  The passages a concept was extracted from
+```
+
+---
+
 ## Useful Development Commands
 
 ```text
