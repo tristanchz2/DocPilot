@@ -28,6 +28,7 @@ from ..schemas.document import (
 )
 from ..services.chunking_service import chunk_markdown_with_chonkie
 from ..services.concept_service import embed_concepts, extract_concepts
+from ..services.concept_tree_service import organise_concepts
 from ..services.embedding_service import generate_embeddings_for_chunks
 from ..services.preprocessing import PreprocessingError, run_preprocessing
 from ..services.storage_service import StorageUnavailableError, storage_service
@@ -288,6 +289,10 @@ def _process_document(
         processing_stage="completed",
         summary=doc_summary,
     )
+    try:
+        organise_concepts(project_id, user_id, user_settings)
+    except Exception as e:
+        logger.warning("Couldn't organise the concept map for project %s after document %s: %s", project_id, document_id, e)
 
 
 @router.get("", response_model=List[DocumentResponse])

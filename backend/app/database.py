@@ -240,6 +240,24 @@ def initialize_database() -> None:
         )
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS concept_topics (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                name VARCHAR(80) NOT NULL,
+                position INT NOT NULL DEFAULT 0,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            "ALTER TABLE concepts ADD COLUMN IF NOT EXISTS topic_id BIGINT REFERENCES concept_topics(id) ON DELETE SET NULL"
+        )
+        connection.execute(
+            "ALTER TABLE concepts ADD COLUMN IF NOT EXISTS parent_id BIGINT REFERENCES concepts(id) ON DELETE SET NULL"
+        )
+        connection.execute("ALTER TABLE concepts ADD COLUMN IF NOT EXISTS position INT NOT NULL DEFAULT 0")
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS study_items (
                 id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -820,7 +838,7 @@ def save_document_concepts(project_id: int, document_id: int, concepts: list[dic
 def list_project_concepts(project_id: int, user_id: int) -> list[dict]:
     with connect() as connection:
         return connection.execute(
-            """SELECT c.id, c.project_id, c.name, c.description,
+            """SELECT c.id, c.project_id, c.name, c.description, c.topic_id, c.parent_id, c.position,
                       COUNT(cc.chunk_id) AS chunk_count,
                       COALESCE(ARRAY_AGG(DISTINCT cc.document_id) FILTER (WHERE cc.document_id IS NOT NULL), '{}')
                           AS document_ids,
@@ -834,6 +852,35 @@ def list_project_concepts(project_id: int, user_id: int) -> list[dict]:
                ORDER BY chunk_count DESC, c.name ASC""",
             (project_id, user_id),
         ).fetchall()
+
+
+def list_concept_topics(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT t.id, t.project_id, t.name, t.position, t.created_at
+               FROM concept_topics t
+               JOIN projects p ON p.id = t.project_id
+               WHERE t.project_id = %s AND p.user_id = %s
+               ORDER BY t.position ASC, t.id ASC""",
+            (project_id, user_id),
+        ).fetchall()
+
+
+def replace_concept_tree(project_id: int, topics: list[dict]) -> None:
+    with connect() as connection:
+        connection.execute("DELETE FROM concept_topics WHERE project_id = %s", (project_id,))
+        connection.execute("UPDATE concepts SET parent_id = NULL, position = 0 WHERE project_id = %s", (project_id,))
+        for position, topic in enumerate(topics):
+            topic_id = connection.execute(
+                "INSERT INTO concept_topics (project_id, name, position) VALUES (%s, %s, %s) RETURNING id",
+                (project_id, topic["name"], position),
+            ).fetchone()["id"]
+            for placement in topic["placements"]:
+                connection.execute(
+                    """UPDATE concepts SET topic_id = %s, parent_id = %s, position = %s
+                       WHERE id = %s AND project_id = %s""",
+                    (topic_id, placement["parent_id"], placement["position"], placement["concept_id"], project_id),
+                )
 
 
 def find_concept(concept_id: int, project_id: int, user_id: int) -> dict | None:

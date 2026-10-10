@@ -24,6 +24,10 @@ export type {
   DocumentResponse,
   DocumentUploadResponse,
   DocumentChunkResponse,
+  Concept,
+  ConceptChunk,
+  ConceptTopic,
+  ConceptTree,
   StudyKind,
   StudySource,
   StudyItemStats,
@@ -59,6 +63,8 @@ export { SettingsDialog, SettingsSidebar } from "./components/dialogs/SettingsDi
 export { PreprocessorSettings } from "./components/settings/PreprocessorSettings";
 export { ChunkViewerDialog } from "./components/dialogs/ChunkViewerDialog";
 export { StudyPanel } from "./components/study/StudyPanel";
+export { MindMapPanel } from "./components/map/MindMapPanel";
+export { buildMindMap, masteryBand, linkPath } from "./components/map/layout";
 
 // Re-export page components
 export { Landing, LandingPage } from "./pages/LandingPage";

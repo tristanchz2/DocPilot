@@ -127,6 +127,34 @@ def concept_model(monkeypatch):
     return model
 
 
+def tree_from_prompt(prompt: str) -> str:
+    ids = [int(match) for match in re.findall(r"^- (\d+):", prompt, re.M)]
+    return json.dumps({"topics": [{"name": "Course topics", "concepts": [{"id": concept_id, "children": []} for concept_id in ids]}]})
+
+
+class FakeTreeModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.extract = tree_from_prompt
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        return self.extract(user)
+
+
+@pytest.fixture(autouse=True)
+def tree_model(monkeypatch):
+    model = FakeTreeModel()
+    monkeypatch.setattr("app.services.concept_tree_service.chat_complete", model)
+    return model
+
+
 class FakeStudyModel:
     def __init__(self) -> None:
         self.calls: list[str] = []

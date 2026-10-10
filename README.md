@@ -168,6 +168,17 @@ GET    /api/projects/{project_id}/study/progress               Per-concept pract
 
 Generation sends concept batches of about `STUDY_BATCH_CHARS` characters (default 12,000) per model call and asks the model once more if a reply isn't usable JSON; after that the request fails with the reason.
 
+### Concept map
+
+The **Mind Map** view (`/projects/{id}/map`) draws the project's concepts as a tree in one of two structures:
+
+* **By topic** (default once the concepts have been organised): the project at the root, the model's topics underneath, and inside each topic the concepts nested under the concept they belong to, up to three levels deep. Concepts the model didn't place sit under **Unsorted**.
+* **By file**: one branch per file with the file's concepts as leaves. A concept that appears in several files sits under the first one and is joined to the others with a dashed link.
+
+Organising happens automatically after every file finishes processing (one chat-model call with every concept's name and description; a failure only logs a warning) and on demand with **Organise** / `POST /api/projects/{project_id}/concepts/organise`, which replaces the previous topics. The result is stored on the concepts themselves (`topic_id`, `parent_id`, `position`) plus a `concept_topics` table, read through `GET /api/projects/{project_id}/concepts/topics`.
+
+Leaves are coloured by mastery from the progress endpoint (not practised, under 50%, 50–79%, 80% or more) and always show the percentage, so the colour never carries the meaning alone. Clicking a topic, file or a concept's round toggle folds that branch; clicking a concept opens a drawer with its description, the passages it came from and a study panel scoped to that concept, so flashcards and questions can be generated and answered for it without leaving the map.
+
 ---
 
 ## Useful Development Commands

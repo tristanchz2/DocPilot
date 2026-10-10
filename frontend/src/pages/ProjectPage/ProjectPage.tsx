@@ -2,6 +2,7 @@ import React from "react";
 import type {
   User,
   Project,
+  ProjectView,
   ProjectSource,
   DocumentResponse,
   ChatMessage,
@@ -11,7 +12,8 @@ import type {
 } from "../../types";
 import { API_URL, apiRequest, apiError } from "../../api/client";
 import { PanelHeader } from "../../components/common/PanelHeader";
-import { ChatSvg, FolderSvg } from "../../components/common/Icons";
+import { ChatSvg, FolderSvg, MapSvg } from "../../components/common/Icons";
+import { MindMapPanel } from "../../components/map/MindMapPanel";
 import { useAskDialog } from "../../hooks/useAskDialog";
 import { SettingsDialog } from "../../components/dialogs/SettingsDialog";
 import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
@@ -65,13 +67,13 @@ export function ProjectPage({
 }: {
   user: User;
   project: Project;
-  initialView?: "chat" | "files";
-  onViewChange?: (view: "chat" | "files") => void;
+  initialView?: ProjectView;
+  onViewChange?: (view: ProjectView) => void;
   onBack: () => void;
   onProjectUpdated: (project: Project) => void;
 }) {
   const [title, setTitle] = React.useState(project.title);
-  const [activeView, setActiveView] = React.useState<"chat" | "files">(initialView);
+  const [activeView, setActiveView] = React.useState<ProjectView>(initialView);
   const [sources, setSources] = React.useState<ProjectSource[]>([]);
   const [sourcesLoading, setSourcesLoading] = React.useState(false);
   const [sourceError, setSourceError] = React.useState("");
@@ -162,7 +164,7 @@ export function ProjectPage({
     setActiveView(initialView);
   }, [initialView]);
 
-  function switchView(view: "chat" | "files") {
+  function switchView(view: ProjectView) {
     setActiveView(view);
     onViewChange?.(view);
   }
@@ -524,10 +526,23 @@ export function ProjectPage({
             >
               <FolderSvg className="kb-btn-svg" />
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-label="Mind Map"
+              aria-selected={activeView === "map"}
+              className={`kb-btn ${activeView === "map" ? "active" : ""}`}
+              onClick={() => switchView("map")}
+              title="Mind Map"
+            >
+              <MapSvg className="kb-btn-svg" />
+            </button>
           </div>
         </section>
 
-        {activeView === "chat" ? (
+        {activeView === "map" ? (
+          <MindMapPanel projectId={project.id} title={title} onOpenSettings={() => setShowSettings(true)} />
+        ) : activeView === "chat" ? (
           <>
             <section className="project-panel chat-panel">
               <PanelHeader title="Chat" action="⋮" />

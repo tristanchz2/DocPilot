@@ -122,6 +122,14 @@ CREATE INDEX IF NOT EXISTS document_chunks_project_idx
 CREATE INDEX IF NOT EXISTS document_chunks_content_tsv_idx
     ON document_chunks USING gin(to_tsvector('english', content));
 
+CREATE TABLE IF NOT EXISTS concept_topics (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name VARCHAR(80) NOT NULL,
+    position INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS concepts (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -129,6 +137,9 @@ CREATE TABLE IF NOT EXISTS concepts (
     name_key VARCHAR(120) NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     embedding vector,
+    topic_id BIGINT REFERENCES concept_topics(id) ON DELETE SET NULL,
+    parent_id BIGINT REFERENCES concepts(id) ON DELETE SET NULL,
+    position INT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (project_id, name_key)

@@ -34,6 +34,7 @@ describe("Web Endpoint Route Parser", () => {
     expect(parseRoute("/projects/12", "")).toEqual({ type: "project", projectId: 12, view: "chat" });
     expect(parseRoute("/projects/12/chat", "")).toEqual({ type: "project", projectId: 12, view: "chat" });
     expect(parseRoute("/projects/12/files", "")).toEqual({ type: "project", projectId: 12, view: "files" });
+    expect(parseRoute("/projects/12/map", "")).toEqual({ type: "project", projectId: 12, view: "map" });
   });
 
   it("generates correct endpoint URLs", () => {
@@ -44,6 +45,7 @@ describe("Web Endpoint Route Parser", () => {
     expect(urls.reset()).toBe("/reset");
     expect(urls.project(7, "chat")).toBe("/projects/7/chat");
     expect(urls.project(7, "files")).toBe("/projects/7/files");
+    expect(urls.project(7, "map")).toBe("/projects/7/map");
   });
 });
 

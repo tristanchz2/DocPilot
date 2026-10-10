@@ -167,6 +167,42 @@ export type ChatMessage = {
   isError?: boolean;
 };
 
+export type Concept = {
+  id: number;
+  project_id: number;
+  name: string;
+  description: string;
+  chunk_count: number;
+  document_ids: number[];
+  topic_id: number | null;
+  parent_id: number | null;
+  position: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ConceptTopic = {
+  id: number;
+  project_id: number;
+  name: string;
+  position: number;
+  created_at: string;
+};
+
+export type ConceptTree = {
+  topics: ConceptTopic[];
+  concepts: Concept[];
+};
+
+export type ConceptChunk = {
+  id: number;
+  document_id: number;
+  filename: string;
+  chunk_index: number;
+  content: string;
+  token_count: number;
+};
+
 export type StudyKind = "flashcard" | "quiz";
 
 export type StudySource = {

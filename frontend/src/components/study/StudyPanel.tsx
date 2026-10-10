@@ -27,7 +27,29 @@ function summarise(progress: ConceptProgress[]) {
   return parts.join(" · ");
 }
 
-export function StudyPanel({ projectId, onOpenSettings }: { projectId: number; onOpenSettings?: () => void }) {
+function summariseConcept(row: ConceptProgress | undefined) {
+  if (!row) return "This concept has no passages left to study.";
+  const parts = [
+    `${row.flashcards} card${row.flashcards === 1 ? "" : "s"}`,
+    `${row.quizzes} question${row.quizzes === 1 ? "" : "s"}`,
+  ];
+  parts.push(row.attempts ? `${Math.round((row.correct / row.attempts) * 100)}% correct` : "not practised yet");
+  return parts.join(" · ");
+}
+
+export function StudyPanel({
+  projectId,
+  conceptId,
+  embedded = false,
+  onOpenSettings,
+  onActivity,
+}: {
+  projectId: number;
+  conceptId?: number;
+  embedded?: boolean;
+  onOpenSettings?: () => void;
+  onActivity?: () => void;
+}) {
   const [kind, setKind] = React.useState<StudyKind>("flashcard");
   const [view, setView] = React.useState<View>("all");
   const [items, setItems] = React.useState<StudyItem[]>([]);
@@ -46,6 +68,11 @@ export function StudyPanel({ projectId, onOpenSettings }: { projectId: number; o
       return;
     }
   }, [projectId]);
+
+  function changed() {
+    loadProgress();
+    onActivity?.();
+  }
 
   React.useEffect(() => {
     if (!projectId) return;
@@ -84,12 +111,12 @@ export function StudyPanel({ projectId, onOpenSettings }: { projectId: number; o
     try {
       const created = await apiRequest<StudyItem[]>(`/api/projects/${projectId}/study/generate`, {
         method: "POST",
-        body: JSON.stringify({ kind, count }),
+        body: JSON.stringify(conceptId ? { kind, count, concept_ids: [conceptId] } : { kind, count }),
       });
       setItems((current) => [...current, ...created]);
       setView("all");
       setRound((current) => ({ ids: created.map((item) => item.id), key: current.key + 1 }));
-      loadProgress();
+      changed();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't generate study material.");
     } finally {
@@ -113,7 +140,7 @@ export function StudyPanel({ projectId, onOpenSettings }: { projectId: number; o
     try {
       await apiRequest<void>(`/api/projects/${projectId}/study/items/${item.id}`, { method: "DELETE" });
       setItems((current) => current.filter((candidate) => candidate.id !== item.id));
-      loadProgress();
+      changed();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't remove it.");
     }
@@ -133,7 +160,7 @@ export function StudyPanel({ projectId, onOpenSettings }: { projectId: number; o
 
   function answered(result: StudyAttemptResult) {
     setItems((current) => current.map((item) => (item.id === result.item.id ? result.item : item)));
-    loadProgress();
+    changed();
   }
 
   if (!projectId) {
@@ -153,7 +180,8 @@ export function StudyPanel({ projectId, onOpenSettings }: { projectId: number; o
 
   const active = KINDS.find((entry) => entry.kind === kind) ?? KINDS[0];
   const needsSettings = /settings|api key|llm|ollama/i.test(error);
-  const kindItems = items.filter((item) => item.kind === kind);
+  const scopedProgress = conceptId ? progress.filter((row) => row.concept_id === conceptId) : progress;
+  const kindItems = items.filter((item) => item.kind === kind && (!conceptId || item.concept_id === conceptId));
   const counts: Record<View, number> = {
     all: kindItems.length,
     starred: kindItems.filter((item) => item.starred).length,
@@ -165,88 +193,109 @@ export function StudyPanel({ projectId, onOpenSettings }: { projectId: number; o
   const visible = batch.length ? batch : viewItems;
   const onReviewAll = visible.length < viewItems.length ? reviewAll : undefined;
 
+  const tabs = (
+    <div className="study-tabs" role="tablist" aria-label="Study modes">
+      {KINDS.map((entry) => (
+        <button type="button" role="tab" key={entry.kind} aria-selected={kind === entry.kind} onClick={() => switchKind(entry.kind)}>
+          {entry.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const body = (
+    <div className="study-panel-body">
+      <p className="study-summary">{conceptId ? summariseConcept(scopedProgress[0]) : summarise(progress)}</p>
+      <div className="study-toolbar">
+        <button
+          type="button"
+          className={`study-generate ${generating ? "is-busy" : ""}`}
+          onClick={generate}
+          disabled={generating || !scopedProgress.length}
+          aria-busy={generating}
+        >
+          {generating ? "Generating…" : `Generate ${count} ${active.plural}`}
+        </button>
+        <CountPicker value={count} onChange={setCount} disabled={generating} />
+      </div>
+      {kindItems.length > 0 && (
+        <div className="study-views" role="tablist" aria-label="Which items to show">
+          {views.map((entry) => (
+            <button type="button" role="tab" key={entry} aria-selected={view === entry} onClick={() => setView(entry)}>
+              {entry === "starred" && <StarSvg filled />}
+              {VIEW_LABELS[entry]}
+              <b>{counts[entry]}</b>
+            </button>
+          ))}
+        </div>
+      )}
+      {error && (
+        <div className="study-error" role="alert">
+          {error}
+          {needsSettings && onOpenSettings && (
+            <button type="button" className="chat-fix-btn" onClick={onOpenSettings}>
+              ⚙️ Configure LLM in Settings
+            </button>
+          )}
+        </div>
+      )}
+      {loading ? (
+        <p className="study-summary">Loading…</p>
+      ) : kind === "flashcard" ? (
+        <FlashcardDeck
+          key={`flashcard-${view}-${round.key}`}
+          projectId={projectId}
+          items={visible.filter((item): item is FlashcardItem => item.kind === "flashcard")}
+          total={viewItems.length}
+          count={count}
+          view={view}
+          onReviewAll={onReviewAll}
+          onAnswered={answered}
+          onRemove={remove}
+          onError={setError}
+          onStar={(item) => setFlags(item, { starred: !item.starred })}
+          onGenerate={generate}
+        />
+      ) : (
+        <QuizRunner
+          key={`quiz-${view}-${round.key}`}
+          projectId={projectId}
+          items={visible.filter((item): item is QuizItem => item.kind === "quiz")}
+          total={viewItems.length}
+          count={count}
+          view={view}
+          onReviewAll={onReviewAll}
+          onAnswered={answered}
+          onRemove={remove}
+          onError={setError}
+          onStar={(item) => setFlags(item, { starred: !item.starred })}
+          onMistake={(item, mistake) => setFlags(item, { mistake })}
+          onGenerate={generate}
+        />
+      )}
+    </div>
+  );
+
+  if (embedded) {
+    return (
+      <div className="study-embedded">
+        <div className="study-embedded-head">
+          <h4>Practise this concept</h4>
+          {tabs}
+        </div>
+        {body}
+        {dialog}
+      </div>
+    );
+  }
+
   return (
     <section className="project-panel studio-panel">
       <header className="panel-header">
         <h2>Study</h2>
-        <div className="study-tabs" role="tablist" aria-label="Study modes">
-          {KINDS.map((entry) => (
-            <button type="button" role="tab" key={entry.kind} aria-selected={kind === entry.kind} onClick={() => switchKind(entry.kind)}>
-              {entry.label}
-            </button>
-          ))}
-        </div>
+        {tabs}
       </header>
-      <div className="study-panel-body">
-        <p className="study-summary">{summarise(progress)}</p>
-        <div className="study-toolbar">
-          <button
-            type="button"
-            className={`study-generate ${generating ? "is-busy" : ""}`}
-            onClick={generate}
-            disabled={generating || !progress.length}
-            aria-busy={generating}
-          >
-            {generating ? "Generating…" : `Generate ${count} ${active.plural}`}
-          </button>
-          <CountPicker value={count} onChange={setCount} disabled={generating} />
-        </div>
-        {kindItems.length > 0 && (
-          <div className="study-views" role="tablist" aria-label="Which items to show">
-            {views.map((entry) => (
-              <button type="button" role="tab" key={entry} aria-selected={view === entry} onClick={() => setView(entry)}>
-                {entry === "starred" && <StarSvg filled />}
-                {VIEW_LABELS[entry]}
-                <b>{counts[entry]}</b>
-              </button>
-            ))}
-          </div>
-        )}
-        {error && (
-          <div className="study-error" role="alert">
-            {error}
-            {needsSettings && onOpenSettings && (
-              <button type="button" className="chat-fix-btn" onClick={onOpenSettings}>
-                ⚙️ Configure LLM in Settings
-              </button>
-            )}
-          </div>
-        )}
-        {loading ? (
-          <p className="study-summary">Loading…</p>
-        ) : kind === "flashcard" ? (
-          <FlashcardDeck
-            key={`flashcard-${view}-${round.key}`}
-            projectId={projectId}
-            items={visible.filter((item): item is FlashcardItem => item.kind === "flashcard")}
-            total={viewItems.length}
-            count={count}
-            view={view}
-            onReviewAll={onReviewAll}
-            onAnswered={answered}
-            onRemove={remove}
-            onError={setError}
-            onStar={(item) => setFlags(item, { starred: !item.starred })}
-            onGenerate={generate}
-          />
-        ) : (
-          <QuizRunner
-            key={`quiz-${view}-${round.key}`}
-            projectId={projectId}
-            items={visible.filter((item): item is QuizItem => item.kind === "quiz")}
-            total={viewItems.length}
-            count={count}
-            view={view}
-            onReviewAll={onReviewAll}
-            onAnswered={answered}
-            onRemove={remove}
-            onError={setError}
-            onStar={(item) => setFlags(item, { starred: !item.starred })}
-            onMistake={(item, mistake) => setFlags(item, { mistake })}
-            onGenerate={generate}
-          />
-        )}
-      </div>
+      {body}
       {dialog}
     </section>
   );
