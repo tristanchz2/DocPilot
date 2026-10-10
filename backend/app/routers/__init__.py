@@ -9,6 +9,7 @@ from .preprocessors import router as preprocessors_router
 from .projects import router as projects_router
 from .retrieval import router as retrieval_router
 from .settings import router as settings_router
+from .study import router as study_router
 
 __all__ = [
     "auth_router",
@@ -22,5 +23,6 @@ __all__ = [
     "projects_router",
     "retrieval_router",
     "settings_router",
+    "study_router",
 ]
 

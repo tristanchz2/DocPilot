@@ -1,0 +1,176 @@
+import logging
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+
+from ..database import (
+    delete_study_item,
+    find_project_by_id,
+    get_study_item,
+    get_user_settings,
+    list_study_items,
+    record_study_attempt,
+    study_progress,
+    update_study_item_flags,
+)
+from ..dependencies import current_user
+from ..schemas.study import (
+    ConceptProgressResponse,
+    StudyAttemptRequest,
+    StudyAttemptResponse,
+    StudyGenerateRequest,
+    StudyItemResponse,
+    StudyItemStats,
+    StudyItemUpdateRequest,
+    StudyKind,
+)
+from ..services.study_service import (
+    StudyGenerationError,
+    UnknownConceptError,
+    generate_study_items,
+    grade,
+    public_payload,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/projects/{project_id}/study", tags=["study"])
+
+RECENT_ATTEMPTS = 5
+
+
+def _verify_project_access(project_id: int, user_id: int):
+    project = find_project_by_id(project_id, user_id)
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    return project
+
+
+def _item_response(row: dict, reveal: bool = False) -> StudyItemResponse:
+    payload = dict(row["payload"]) if reveal else public_payload(row["kind"], row["payload"])
+    return StudyItemResponse(
+        id=row["id"],
+        project_id=row["project_id"],
+        concept_id=row["concept_id"],
+        concept_name=row["concept_name"],
+        kind=row["kind"],
+        payload=payload,
+        sources=row["sources"],
+        stats=StudyItemStats(
+            attempts=row["attempts"],
+            correct=row["correct"],
+            last_correct=row["last_correct"],
+            last_attempt_at=row["last_attempt_at"],
+        ),
+        starred=row["starred"],
+        mistake=row["mistake"],
+        created_at=row["created_at"],
+    )
+
+
+def _require_item(item_id: int, project_id: int, user_id: int) -> dict:
+    item = get_study_item(item_id, project_id, user_id)
+    if not item:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study item not found")
+    return item
+
+
+@router.post("/generate", response_model=list[StudyItemResponse], status_code=status.HTTP_201_CREATED)
+def generate(
+    project_id: int,
+    payload: StudyGenerateRequest,
+    user: dict = Depends(current_user),
+) -> list[StudyItemResponse]:
+    _verify_project_access(project_id, user["id"])
+    try:
+        item_ids = generate_study_items(
+            project_id, user["id"], payload.kind, payload.concept_ids, payload.count, get_user_settings(user["id"])
+        )
+    except UnknownConceptError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except RuntimeError as exc:
+        logger.warning("Study generation failed for project %s: %s", project_id, exc)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if not isinstance(item_ids, list):
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Generation returned nothing.")
+    return [_item_response(row) for row in list_study_items(project_id, user["id"], item_ids=item_ids)]
+
+
+@router.get("/items", response_model=list[StudyItemResponse])
+def get_items(
+    project_id: int,
+    kind: Optional[StudyKind] = None,
+    concept_id: Optional[int] = None,
+    user: dict = Depends(current_user),
+) -> list[StudyItemResponse]:
+    _verify_project_access(project_id, user["id"])
+    return [_item_response(row) for row in list_study_items(project_id, user["id"], kind=kind, concept_id=concept_id)]
+
+
+@router.patch("/items/{item_id}", response_model=StudyItemResponse)
+def update_item(
+    project_id: int,
+    item_id: int,
+    payload: StudyItemUpdateRequest,
+    user: dict = Depends(current_user),
+) -> StudyItemResponse:
+    _verify_project_access(project_id, user["id"])
+    if payload.starred is None and payload.mistake is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide starred or mistake to update")
+    if not update_study_item_flags(item_id, project_id, user["id"], payload.starred, payload.mistake):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study item not found")
+    return _item_response(_require_item(item_id, project_id, user["id"]))
+
+
+@router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_item(project_id: int, item_id: int, user: dict = Depends(current_user)):
+    _verify_project_access(project_id, user["id"])
+    if not delete_study_item(item_id, project_id, user["id"]):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study item not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/items/{item_id}/attempts", response_model=StudyAttemptResponse)
+def answer_item(
+    project_id: int,
+    item_id: int,
+    payload: StudyAttemptRequest,
+    user: dict = Depends(current_user),
+) -> StudyAttemptResponse:
+    _verify_project_access(project_id, user["id"])
+    item = _require_item(item_id, project_id, user["id"])
+    try:
+        correct, response = grade(item["kind"], item["payload"], payload.selected, payload.rating)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    record_study_attempt(item_id, user["id"], correct, response)
+    refreshed = _require_item(item_id, project_id, user["id"])
+    return StudyAttemptResponse(
+        correct=correct,
+        answer=item["payload"].get("answer") if item["kind"] == "quiz" else None,
+        explanation=item["payload"].get("explanation") if item["kind"] == "quiz" else None,
+        item=_item_response(refreshed, reveal=True),
+    )
+
+
+@router.get("/progress", response_model=list[ConceptProgressResponse])
+def get_progress(project_id: int, user: dict = Depends(current_user)) -> list[ConceptProgressResponse]:
+    _verify_project_access(project_id, user["id"])
+    progress = []
+    for row in study_progress(project_id, user["id"]):
+        results = row["results"]
+        recent = results[:RECENT_ATTEMPTS]
+        progress.append(
+            ConceptProgressResponse(
+                concept_id=row["concept_id"],
+                name=row["name"],
+                chunk_count=row["chunk_count"],
+                flashcards=row["flashcards"],
+                quizzes=row["quizzes"],
+                attempts=len(results),
+                correct=sum(1 for result in results if result),
+                mastery=round(sum(1 for result in recent if result) / len(recent), 2) if recent else None,
+                last_attempt_at=row["last_attempt_at"],
+            )
+        )
+    return progress

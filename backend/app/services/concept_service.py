@@ -1,13 +1,12 @@
-import json
 import logging
 import os
-import re
 import unicodedata
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field, ValidationError
 
 from .embedding_service import generate_embeddings_for_chunks
+from .llm_json import JsonReplyError, ask_json, json_object
 from .llm_service import chat_complete
 
 logger = logging.getLogger(__name__)
@@ -29,10 +28,8 @@ Rules:
 - chunks: the indices of every chunk that explains or uses the concept. Use only the indices given.
 - At most 6 concepts per chunk. Merge repeats into one entry."""
 
-RETRY_NOTE = "\n\nYour previous reply wasn't a valid JSON object in the required shape. Reply with the JSON object only."
 
-
-class ConceptExtractionError(RuntimeError):
+class ConceptExtractionError(JsonReplyError):
     pass
 
 
@@ -83,12 +80,9 @@ def build_prompt(texts: list[str], indices: list[int]) -> str:
 
 
 def parse_reply(reply: str, allowed: set[int]) -> list[ExtractedConcept]:
-    start, end = reply.find("{"), reply.rfind("}")
-    if start < 0 or end <= start:
-        raise ConceptExtractionError("The reply contains no JSON object.")
     try:
-        parsed = ConceptReply.model_validate(json.loads(reply[start : end + 1]))
-    except (json.JSONDecodeError, ValidationError) as exc:
+        parsed = ConceptReply.model_validate(json_object(reply))
+    except (JsonReplyError, ValidationError) as exc:
         raise ConceptExtractionError(str(exc).splitlines()[0]) from None
 
     concepts: dict[str, ExtractedConcept] = {}
@@ -115,20 +109,21 @@ def extract_concepts(texts: list[str], user_settings: dict | None, complete=None
     merged: dict[str, ExtractedConcept] = {}
     batches = batch_chunks(texts)
     for number, indices in enumerate(batches, start=1):
-        prompt = build_prompt(texts, indices)
         allowed = set(indices)
         try:
-            concepts = parse_reply(complete(SYSTEM_PROMPT, prompt, user_settings, timeout=CALL_TIMEOUT_SECONDS), allowed)
-        except ConceptExtractionError as problem:
-            logger.warning("Concept reply for part %d of %d wasn't usable (%s); asking once more", number, len(batches), problem)
-            try:
-                reply = complete(SYSTEM_PROMPT, prompt + RETRY_NOTE, user_settings, timeout=CALL_TIMEOUT_SECONDS)
-                concepts = parse_reply(reply, allowed)
-            except ConceptExtractionError:
-                raise ConceptExtractionError(
-                    f"The chat model didn't return usable concept JSON for part {number} of {len(batches)}. "
-                    "Retry the file, or choose a stronger chat model in Settings."
-                ) from None
+            concepts = ask_json(
+                SYSTEM_PROMPT,
+                build_prompt(texts, indices),
+                user_settings,
+                lambda reply: parse_reply(reply, allowed),
+                complete=complete,
+                timeout=CALL_TIMEOUT_SECONDS,
+                part=number,
+                total=len(batches),
+                what="concept",
+            )
+        except JsonReplyError as exc:
+            raise ConceptExtractionError(str(exc)) from None
         for concept in concepts:
             existing = merged.get(concept.key)
             if existing is None:

@@ -147,6 +147,27 @@ GET /api/projects/{project_id}/concepts                      Concepts ranked by 
 GET /api/projects/{project_id}/concepts/{concept_id}/chunks  The passages a concept was extracted from
 ```
 
+### Flashcards and quizzes
+
+The **Study** panel next to the chat generates flashcards and multiple-choice questions from the concepts. Each item is generated from the passages its concept was extracted from and keeps those passages as its sources, so the answer side of a card and the explanation of a question can be checked against the file.
+
+* Without a concept selection, generation picks the concepts with the fewest items of that kind first, then the ones mentioned most often, so repeated generation spreads over the material instead of repeating the same topic. Existing items for a concept are sent to the model so it doesn't repeat them.
+* Quiz answers are graded on the server: the item list never includes the correct option or the explanation, and both come back only after an answer is submitted. Flashcards are self-rated (`again`, `hard`, `good`, `easy`); `good` and `easy` count as correct.
+* Every answer is stored. `GET …/study/progress` reports attempts, correct answers and a mastery score per concept (share of the last five answers that were correct).
+* Any card or question can be starred, and a question answered wrongly can be added to the mistakes list; both are flags on the item (`starred`, `mistake`) and the panel filters by them. Finishing a round of cards or questions offers another round of the same size.
+* Deleting a file removes the items whose sources all came from it. Removing an item removes its answer history.
+
+```text
+POST   /api/projects/{project_id}/study/generate               {"kind": "flashcard" | "quiz", "count": 1-20, "concept_ids": [...]?}
+GET    /api/projects/{project_id}/study/items                  All items with their sources and answer statistics
+PATCH  /api/projects/{project_id}/study/items/{item_id}        {"starred": bool?, "mistake": bool?}
+DELETE /api/projects/{project_id}/study/items/{item_id}
+POST   /api/projects/{project_id}/study/items/{item_id}/attempts  {"selected": index} for quizzes, {"rating": "..."} for flashcards
+GET    /api/projects/{project_id}/study/progress               Per-concept practice statistics and mastery
+```
+
+Generation sends concept batches of about `STUDY_BATCH_CHARS` characters (default 12,000) per model call and asks the model once more if a reply isn't usable JSON; after that the request fails with the reason.
+
 ---
 
 ## Useful Development Commands

@@ -20,6 +20,7 @@ from .routers import (
     projects_router,
     retrieval_router,
     settings_router,
+    study_router,
 )
 from .routers.documents import fail_interrupted_documents
 from .schemas import (
@@ -78,6 +79,7 @@ app.include_router(projects_router)
 app.include_router(collections_router)
 app.include_router(documents_router)
 app.include_router(concepts_router)
+app.include_router(study_router)
 app.include_router(retrieval_router)
 app.include_router(chat_router)
 app.include_router(chunking_router)

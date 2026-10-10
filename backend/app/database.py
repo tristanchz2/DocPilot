@@ -4,6 +4,7 @@ from .core.document_chat import feature_enabled
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 
 def connect() -> psycopg.Connection:
@@ -236,6 +237,47 @@ def initialize_database() -> None:
         )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS concept_chunks_document_idx ON concept_chunks (document_id)"
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS study_items (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                concept_id BIGINT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+                kind VARCHAR(20) NOT NULL CHECK (kind IN ('flashcard', 'quiz')),
+                payload JSONB NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS study_items_project_idx ON study_items (project_id, kind, created_at)"
+        )
+        connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS starred BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS mistake BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS study_item_sources (
+                item_id BIGINT NOT NULL REFERENCES study_items(id) ON DELETE CASCADE,
+                chunk_id BIGINT NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
+                PRIMARY KEY (item_id, chunk_id)
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS study_attempts (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                item_id BIGINT NOT NULL REFERENCES study_items(id) ON DELETE CASCADE,
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                correct BOOLEAN NOT NULL,
+                response JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS study_attempts_item_idx ON study_attempts (item_id, created_at)"
         )
 
         if feature_enabled("DOCUMENT_FULLTEXT_ENABLED") or feature_enabled("DOCUMENT_FULLTEXT_CHAT_ENABLED"):
@@ -688,7 +730,7 @@ def delete_project_document(document_id: int, user_id: int) -> dict | None:
             "DELETE FROM project_documents WHERE id = %s",
             (document_id,),
         )
-        _prune_orphan_concepts(connection, doc["project_id"])
+        _prune_ungrounded_study_data(connection, doc["project_id"])
         return doc
 
 
@@ -730,7 +772,13 @@ def _vector_literal(embedding) -> str | None:
     return None
 
 
-def _prune_orphan_concepts(connection, project_id: int) -> None:
+def _prune_ungrounded_study_data(connection, project_id: int) -> None:
+    connection.execute(
+        """DELETE FROM study_items i
+           WHERE i.project_id = %s
+             AND NOT EXISTS (SELECT 1 FROM study_item_sources s WHERE s.item_id = i.id)""",
+        (project_id,),
+    )
     connection.execute(
         """DELETE FROM concepts c
            WHERE c.project_id = %s
@@ -766,7 +814,7 @@ def save_document_concepts(project_id: int, document_id: int, concepts: list[dic
                        ON CONFLICT DO NOTHING""",
                     (concept_id, chunk_id, document_id),
                 )
-        _prune_orphan_concepts(connection, project_id)
+        _prune_ungrounded_study_data(connection, project_id)
 
 
 def list_project_concepts(project_id: int, user_id: int) -> list[dict]:
@@ -811,6 +859,203 @@ def get_concept_chunks(concept_id: int, project_id: int, user_id: int) -> list[d
                WHERE cc.concept_id = %s AND c.project_id = %s AND p.user_id = %s
                ORDER BY d.created_at ASC, ch.chunk_index ASC""",
             (concept_id, project_id, user_id),
+        ).fetchall()
+
+
+def select_study_concepts(
+    project_id: int, user_id: int, kind: str, concept_ids: list[int] | None, limit: int
+) -> list[dict]:
+    with connect() as connection:
+        if concept_ids:
+            return connection.execute(
+                """SELECT c.id, c.name, c.description
+                   FROM concepts c
+                   JOIN projects p ON p.id = c.project_id
+                   WHERE c.project_id = %s AND p.user_id = %s AND c.id = ANY(%s::bigint[])
+                   ORDER BY array_position(%s::bigint[], c.id)""",
+                (project_id, user_id, concept_ids, concept_ids),
+            ).fetchall()
+        return connection.execute(
+            """SELECT c.id, c.name, c.description
+               FROM concepts c
+               JOIN projects p ON p.id = c.project_id
+               LEFT JOIN study_items i ON i.concept_id = c.id AND i.kind = %s
+               WHERE c.project_id = %s AND p.user_id = %s
+                 AND EXISTS (SELECT 1 FROM concept_chunks cc WHERE cc.concept_id = c.id)
+               GROUP BY c.id
+               ORDER BY COUNT(i.id) ASC,
+                        (SELECT COUNT(*) FROM concept_chunks cc WHERE cc.concept_id = c.id) DESC,
+                        c.name ASC
+               LIMIT %s""",
+            (kind, project_id, user_id, limit),
+        ).fetchall()
+
+
+def get_concept_passages(project_id: int, concept_ids: list[int], limit_per_concept: int) -> dict[int, list[dict]]:
+    with connect() as connection:
+        rows = connection.execute(
+            """SELECT cc.concept_id, ch.id AS chunk_id, ch.document_id, d.filename, ch.chunk_index, ch.content
+               FROM concept_chunks cc
+               JOIN document_chunks ch ON ch.id = cc.chunk_id
+               JOIN project_documents d ON d.id = ch.document_id
+               WHERE cc.concept_id = ANY(%s::bigint[]) AND ch.project_id = %s
+               ORDER BY cc.concept_id, d.created_at ASC, ch.chunk_index ASC""",
+            (concept_ids, project_id),
+        ).fetchall()
+    passages: dict[int, list[dict]] = {}
+    for row in rows:
+        group = passages.setdefault(row["concept_id"], [])
+        if len(group) < limit_per_concept:
+            group.append({key: value for key, value in row.items() if key != "concept_id"})
+    return passages
+
+
+def list_study_texts(project_id: int, concept_ids: list[int], kind: str, limit_per_concept: int) -> dict[int, list[str]]:
+    with connect() as connection:
+        rows = connection.execute(
+            """SELECT concept_id, payload
+               FROM study_items
+               WHERE project_id = %s AND kind = %s AND concept_id = ANY(%s::bigint[])
+               ORDER BY created_at DESC, id DESC""",
+            (project_id, kind, concept_ids),
+        ).fetchall()
+    texts: dict[int, list[str]] = {}
+    for row in rows:
+        group = texts.setdefault(row["concept_id"], [])
+        text = row["payload"].get("front") or row["payload"].get("question") or ""
+        if text and len(group) < limit_per_concept:
+            group.append(text)
+    return texts
+
+
+def create_study_items(project_id: int, kind: str, items: list[dict]) -> list[int]:
+    item_ids = []
+    with connect() as connection:
+        for item in items:
+            item_id = connection.execute(
+                """INSERT INTO study_items (project_id, concept_id, kind, payload)
+                   VALUES (%s, %s, %s, %s)
+                   RETURNING id""",
+                (project_id, item["concept_id"], kind, Jsonb(item["payload"])),
+            ).fetchone()["id"]
+            for chunk_id in item["sources"]:
+                connection.execute(
+                    "INSERT INTO study_item_sources (item_id, chunk_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (item_id, chunk_id),
+                )
+            item_ids.append(item_id)
+    return item_ids
+
+
+def list_study_items(
+    project_id: int,
+    user_id: int,
+    kind: str | None = None,
+    concept_id: int | None = None,
+    item_ids: list[int] | None = None,
+) -> list[dict]:
+    filters = ["i.project_id = %s", "p.user_id = %s"]
+    params: list = [user_id, user_id, user_id, user_id, project_id, user_id]
+    if kind is not None:
+        filters.append("i.kind = %s")
+        params.append(kind)
+    if concept_id is not None:
+        filters.append("i.concept_id = %s")
+        params.append(concept_id)
+    if item_ids is not None:
+        filters.append("i.id = ANY(%s::bigint[])")
+        params.append(item_ids)
+    with connect() as connection:
+        return connection.execute(
+            f"""SELECT i.id, i.project_id, i.concept_id, c.name AS concept_name, i.kind, i.payload,
+                       i.starred, i.mistake, i.created_at,
+                       COALESCE((SELECT json_agg(json_build_object(
+                                     'chunk_id', ch.id, 'document_id', ch.document_id, 'filename', d.filename,
+                                     'chunk_index', ch.chunk_index, 'content', ch.content)
+                                     ORDER BY d.created_at, ch.chunk_index)
+                                 FROM study_item_sources s
+                                 JOIN document_chunks ch ON ch.id = s.chunk_id
+                                 JOIN project_documents d ON d.id = ch.document_id
+                                 WHERE s.item_id = i.id), '[]'::json) AS sources,
+                       (SELECT COUNT(*) FROM study_attempts a WHERE a.item_id = i.id AND a.user_id = %s) AS attempts,
+                       (SELECT COUNT(*) FROM study_attempts a WHERE a.item_id = i.id AND a.user_id = %s AND a.correct) AS correct,
+                       (SELECT a.correct FROM study_attempts a WHERE a.item_id = i.id AND a.user_id = %s
+                        ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS last_correct,
+                       (SELECT MAX(a.created_at) FROM study_attempts a WHERE a.item_id = i.id AND a.user_id = %s) AS last_attempt_at
+                FROM study_items i
+                JOIN concepts c ON c.id = i.concept_id
+                JOIN projects p ON p.id = i.project_id
+                WHERE {' AND '.join(filters)}
+                ORDER BY i.created_at ASC, i.id ASC""",
+            tuple(params),
+        ).fetchall()
+
+
+def get_study_item(item_id: int, project_id: int, user_id: int) -> dict | None:
+    rows = list_study_items(project_id, user_id, item_ids=[item_id])
+    return rows[0] if rows else None
+
+
+def update_study_item_flags(
+    item_id: int, project_id: int, user_id: int, starred: bool | None, mistake: bool | None
+) -> bool:
+    with connect() as connection:
+        updated = connection.execute(
+            """UPDATE study_items i
+               SET starred = COALESCE(%s, i.starred), mistake = COALESCE(%s, i.mistake)
+               FROM projects p
+               WHERE i.id = %s AND i.project_id = %s AND p.id = i.project_id AND p.user_id = %s
+               RETURNING i.id""",
+            (starred, mistake, item_id, project_id, user_id),
+        ).fetchone()
+        return updated is not None
+
+
+def delete_study_item(item_id: int, project_id: int, user_id: int) -> bool:
+    with connect() as connection:
+        deleted = connection.execute(
+            """DELETE FROM study_items i
+               USING projects p
+               WHERE i.id = %s AND i.project_id = %s AND p.id = i.project_id AND p.user_id = %s
+               RETURNING i.id""",
+            (item_id, project_id, user_id),
+        ).fetchone()
+        return deleted is not None
+
+
+def record_study_attempt(item_id: int, user_id: int, correct: bool, response: dict) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """INSERT INTO study_attempts (item_id, user_id, correct, response)
+               VALUES (%s, %s, %s, %s)
+               RETURNING id, item_id, user_id, correct, response, created_at""",
+            (item_id, user_id, correct, Jsonb(response)),
+        ).fetchone()
+
+
+def study_progress(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT c.id AS concept_id, c.name,
+                      (SELECT COUNT(*) FROM concept_chunks cc WHERE cc.concept_id = c.id) AS chunk_count,
+                      COUNT(i.id) FILTER (WHERE i.kind = 'flashcard') AS flashcards,
+                      COUNT(i.id) FILTER (WHERE i.kind = 'quiz') AS quizzes,
+                      COALESCE((SELECT json_agg(a.correct ORDER BY a.created_at DESC, a.id DESC)
+                                FROM study_attempts a
+                                JOIN study_items si ON si.id = a.item_id
+                                WHERE si.concept_id = c.id AND a.user_id = %s), '[]'::json) AS results,
+                      (SELECT MAX(a.created_at)
+                       FROM study_attempts a
+                       JOIN study_items si ON si.id = a.item_id
+                       WHERE si.concept_id = c.id AND a.user_id = %s) AS last_attempt_at
+               FROM concepts c
+               JOIN projects p ON p.id = c.project_id
+               LEFT JOIN study_items i ON i.concept_id = c.id
+               WHERE c.project_id = %s AND p.user_id = %s
+                 AND EXISTS (SELECT 1 FROM concept_chunks cc WHERE cc.concept_id = c.id)
+               GROUP BY c.id
+               ORDER BY chunk_count DESC, c.name ASC""",
+            (user_id, user_id, project_id, user_id),
         ).fetchall()
 
 

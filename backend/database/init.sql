@@ -144,6 +144,38 @@ CREATE TABLE IF NOT EXISTS concept_chunks (
 CREATE INDEX IF NOT EXISTS concept_chunks_document_idx
     ON concept_chunks (document_id);
 
+CREATE TABLE IF NOT EXISTS study_items (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    concept_id BIGINT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    kind VARCHAR(20) NOT NULL CHECK (kind IN ('flashcard', 'quiz')),
+    payload JSONB NOT NULL,
+    starred BOOLEAN NOT NULL DEFAULT FALSE,
+    mistake BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS study_items_project_idx
+    ON study_items (project_id, kind, created_at);
+
+CREATE TABLE IF NOT EXISTS study_item_sources (
+    item_id BIGINT NOT NULL REFERENCES study_items(id) ON DELETE CASCADE,
+    chunk_id BIGINT NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
+    PRIMARY KEY (item_id, chunk_id)
+);
+
+CREATE TABLE IF NOT EXISTS study_attempts (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    item_id BIGINT NOT NULL REFERENCES study_items(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    correct BOOLEAN NOT NULL,
+    response JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS study_attempts_item_idx
+    ON study_attempts (item_id, created_at);
+
 
 
 -- Additive and idempotent. Existing documents are deliberately not backfilled.

@@ -167,6 +167,66 @@ export type ChatMessage = {
   isError?: boolean;
 };
 
+export type StudyKind = "flashcard" | "quiz";
+
+export type StudySource = {
+  chunk_id: number;
+  document_id: number;
+  filename: string;
+  chunk_index: number;
+  content: string;
+};
+
+export type StudyItemStats = {
+  attempts: number;
+  correct: number;
+  last_correct: boolean | null;
+  last_attempt_at: string | null;
+};
+
+type StudyItemBase = {
+  id: number;
+  project_id: number;
+  concept_id: number;
+  concept_name: string;
+  sources: StudySource[];
+  stats: StudyItemStats;
+  starred: boolean;
+  mistake: boolean;
+  created_at: string;
+};
+
+export type FlashcardItem = StudyItemBase & {
+  kind: "flashcard";
+  payload: { front: string; back: string };
+};
+
+export type QuizItem = StudyItemBase & {
+  kind: "quiz";
+  payload: { question: string; options: string[]; answer?: number; explanation?: string };
+};
+
+export type StudyItem = FlashcardItem | QuizItem;
+
+export type StudyAttemptResult = {
+  correct: boolean;
+  answer: number | null;
+  explanation: string | null;
+  item: StudyItem;
+};
+
+export type ConceptProgress = {
+  concept_id: number;
+  name: string;
+  chunk_count: number;
+  flashcards: number;
+  quizzes: number;
+  attempts: number;
+  correct: number;
+  mastery: number | null;
+  last_attempt_at: string | null;
+};
+
 export type Ripple = {
   id: number;
   x: number;

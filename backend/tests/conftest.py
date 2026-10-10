@@ -127,6 +127,48 @@ def concept_model(monkeypatch):
     return model
 
 
+class FakeStudyModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.error: str | None = None
+        self.serial = 0
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        self.serial += 1
+        return self.generate("quiz" if '"question"' in system else "flashcard", user)
+
+    def generate(self, kind: str, prompt: str) -> str:
+        per_concept = int(re.search(r"^Make (\d+)", prompt).group(1))
+        items = []
+        for match in re.finditer(r'<concept id="(\d+)" name="([^"]*)">(.*?)</concept>', prompt, re.S):
+            concept_id, name, block = int(match.group(1)), match.group(2), match.group(3)
+            passage = int(re.search(r'<passage id="(\d+)"', block).group(1))
+            for number in range(1, per_concept + 1):
+                label = f"#{self.serial}-{number}"
+                if kind == "flashcard":
+                    items.append({"concept_id": concept_id, "front": f"What is {name}? {label}",
+                                  "back": f"{name} as explained in passage {passage}.", "sources": [passage]})
+                else:
+                    items.append({"concept_id": concept_id, "question": f"Which statement describes {name}? {label}",
+                                  "options": [f"The passage's definition of {name}", "An unrelated claim",
+                                              "The opposite of the passage", "A detail from another topic"],
+                                  "answer": 0, "explanation": f"Passage {passage} defines {name}.", "sources": [passage]})
+        return json.dumps({"items": items})
+
+
+@pytest.fixture(autouse=True)
+def study_model(monkeypatch):
+    model = FakeStudyModel()
+    monkeypatch.setattr("app.services.study_service.chat_complete", model)
+    return model
+
+
 @pytest.fixture()
 def mailbox():
     return []

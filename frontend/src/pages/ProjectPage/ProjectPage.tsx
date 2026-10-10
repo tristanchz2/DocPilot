@@ -15,6 +15,7 @@ import { ChatSvg, FolderSvg } from "../../components/common/Icons";
 import { useAskDialog } from "../../hooks/useAskDialog";
 import { SettingsDialog } from "../../components/dialogs/SettingsDialog";
 import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
+import { StudyPanel } from "../../components/study/StudyPanel";
 import { SourcesAccordion } from "./SourcesAccordion";
 
 const MAX_UPLOAD_MB = 50;
@@ -77,7 +78,6 @@ export function ProjectPage({
   const [sourceQuery, setSourceQuery] = React.useState("");
   const [message, setMessage] = React.useState("");
   const [messages, setMessages] = React.useState<ChatMessage[]>([]);
-  const [savedOutputs, setSavedOutputs] = React.useState<ChatMessage[]>([]);
   const [isChatGenerating, setIsChatGenerating] = React.useState(false);
   const [showSettings, setShowSettings] = React.useState(false);
   const { confirm, dialog: askDialog } = useAskDialog();
@@ -638,7 +638,7 @@ export function ProjectPage({
             <div
               className="panel-resizer"
               role="separator"
-              aria-label="Resize expert studio panel"
+              aria-label="Resize study panel"
               aria-orientation="vertical"
               aria-valuemin={280}
               aria-valuenow={panelWidths.right}
@@ -649,28 +649,7 @@ export function ProjectPage({
               <span />
             </div>
 
-            <section className="project-panel studio-panel">
-              <PanelHeader title="Expert Studio" />
-              <div className="studio-output">
-                {savedOutputs.length ? (
-                  <div className="output-list">
-                    <p className="studio-label">SAVED OUTPUTS</p>
-                    {savedOutputs.map((output) => (
-                      <article key={output.id}>
-                        <span>EA</span>
-                        <p>{output.text}</p>
-                      </article>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="studio-empty">
-                    <span>✦</span>
-                    <strong>Expert outputs will be saved here</strong>
-                    <p>Saved expert outputs and notes will appear here.</p>
-                  </div>
-                )}
-              </div>
-            </section>
+            <StudyPanel projectId={project.id} onOpenSettings={() => setShowSettings(true)} />
           </>
         ) : (
           <section className="project-panel files-panel">
