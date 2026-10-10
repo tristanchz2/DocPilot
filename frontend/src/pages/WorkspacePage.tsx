@@ -1,6 +1,8 @@
 import React from "react";
 import type { User, Project } from "../types";
 import { apiRequest } from "../api/client";
+import { EXPERTS } from "../experts";
+import { CheckSvg, ChevronSvg } from "../components/common/Icons";
 import { useRoute, navigate, urls } from "../router";
 import { useAskDialog } from "../hooks/useAskDialog";
 import { Brand } from "../components/common/Brand";
@@ -198,7 +200,9 @@ export function Workspace({
         key={project.id}
       >
         <div className="recent-card-top">
-          <span className="mini-book">AI</span>
+          <span className={`mini-book expert-${project.expert}`} title={EXPERTS[project.expert].label}>
+            {EXPERTS[project.expert].initial}
+          </span>
           <div className="project-card-actions">
             <button
               className={project.is_pinned ? "pin active" : "pin"}
@@ -213,7 +217,9 @@ export function Workspace({
         </div>
         <button className="project-card-open" onClick={() => openProject(project.id)}>
           <h3>{project.title}</h3>
-          <p>Updated {formatProjectDate(project.updated_at)}</p>
+          <p>
+            {EXPERTS[project.expert].short} · Updated {formatProjectDate(project.updated_at)}
+          </p>
         </button>
       </article>
     );
@@ -317,7 +323,7 @@ export function Workspace({
                 aria-expanded={sortOpen}
                 onClick={() => setSortOpen((open) => !open)}
               >
-                {activeSort.label} <span>{"\u25be"}</span>
+                {activeSort.label} <span><ChevronSvg direction="down" /></span>
               </button>
               {sortOpen && (
                 <ul className="sort-options" role="menu">
@@ -333,6 +339,7 @@ export function Workspace({
                         }}
                       >
                         {option.label}
+                        {option.id === sortId && <CheckSvg />}
                       </button>
                     </li>
                   ))}

@@ -1,9 +1,13 @@
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel, Field, field_validator
+
+Expert = Literal["academic", "requirement", "enterprise"]
 
 
 class ProjectCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
+    expert: Expert = "academic"
 
     @field_validator("title")
     @classmethod
@@ -15,6 +19,7 @@ class ProjectCreateRequest(BaseModel):
 
 class ProjectUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
+    expert: Expert | None = None
     is_pinned: bool | None = None
     is_archived: bool | None = None
 
@@ -31,6 +36,7 @@ class ProjectUpdateRequest(BaseModel):
 class ProjectResponse(BaseModel):
     id: int
     title: str
+    expert: Expert
     is_pinned: bool
     is_archived: bool
     created_at: datetime

@@ -24,7 +24,7 @@ def get_projects(user: dict = Depends(current_user)) -> list[dict]:
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 def post_project(payload: ProjectCreateRequest, user: dict = Depends(current_user)) -> dict:
-    return create_project(user["id"], payload.title)
+    return create_project(user["id"], payload.title, payload.expert)
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
@@ -37,12 +37,12 @@ def get_project(project_id: int, user: dict = Depends(current_user)) -> dict:
 
 @router.patch("/{project_id}", response_model=ProjectResponse)
 def patch_project(project_id: int, payload: ProjectUpdateRequest, user: dict = Depends(current_user)) -> dict:
-    if payload.title is None and payload.is_pinned is None and payload.is_archived is None:
+    if payload.title is None and payload.expert is None and payload.is_pinned is None and payload.is_archived is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Provide a title, pinned state or archived state to update",
         )
-    project = update_project(project_id, user["id"], payload.title, payload.is_pinned, payload.is_archived)
+    project = update_project(project_id, user["id"], payload.title, payload.is_pinned, payload.is_archived, payload.expert)
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     return project

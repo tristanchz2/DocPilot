@@ -79,12 +79,16 @@ def initialize_database() -> None:
                 id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 title VARCHAR(200) NOT NULL,
+                expert VARCHAR(20) NOT NULL DEFAULT 'academic',
                 is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
                 is_archived BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
             """
+        )
+        connection.execute(
+            "ALTER TABLE projects ADD COLUMN IF NOT EXISTS expert VARCHAR(20) NOT NULL DEFAULT 'academic'"
         )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS projects_user_updated_idx ON projects (user_id, updated_at DESC)"
@@ -372,13 +376,16 @@ def update_password(user_id: int, password_hash: str) -> None:
         )
 
 
+PROJECT_COLUMNS = "id, title, expert, is_pinned, is_archived, created_at, updated_at"
+
+
 def list_projects(user_id: int) -> list[dict]:
     with connect() as connection:
         return connection.execute(
-            """SELECT id, title, is_pinned, is_archived, created_at, updated_at
-               FROM projects
-               WHERE user_id = %s
-               ORDER BY is_pinned DESC, updated_at DESC, id DESC""",
+            f"""SELECT {PROJECT_COLUMNS}
+                FROM projects
+                WHERE user_id = %s
+                ORDER BY is_pinned DESC, updated_at DESC, id DESC""",
             (user_id,),
         ).fetchall()
 
@@ -386,34 +393,42 @@ def list_projects(user_id: int) -> list[dict]:
 def find_project_by_id(project_id: int, user_id: int) -> dict | None:
     with connect() as connection:
         return connection.execute(
-            """SELECT id, title, is_pinned, is_archived, created_at, updated_at
-               FROM projects
-               WHERE id = %s AND user_id = %s""",
+            f"""SELECT {PROJECT_COLUMNS}
+                FROM projects
+                WHERE id = %s AND user_id = %s""",
             (project_id, user_id),
         ).fetchone()
 
 
-def create_project(user_id: int, title: str) -> dict:
+def create_project(user_id: int, title: str, expert: str = "academic") -> dict:
     with connect() as connection:
         return connection.execute(
-            """INSERT INTO projects (user_id, title)
-               VALUES (%s, %s)
-               RETURNING id, title, is_pinned, is_archived, created_at, updated_at""",
-            (user_id, title),
+            f"""INSERT INTO projects (user_id, title, expert)
+                VALUES (%s, %s, %s)
+                RETURNING {PROJECT_COLUMNS}""",
+            (user_id, title, expert),
         ).fetchone()
 
 
-def update_project(project_id: int, user_id: int, title: str | None, is_pinned: bool | None, is_archived: bool | None) -> dict | None:
+def update_project(
+    project_id: int,
+    user_id: int,
+    title: str | None,
+    is_pinned: bool | None,
+    is_archived: bool | None,
+    expert: str | None = None,
+) -> dict | None:
     with connect() as connection:
         return connection.execute(
-            """UPDATE projects
-               SET title = COALESCE(%s, title),
-                   is_pinned = COALESCE(%s, is_pinned),
-                   is_archived = COALESCE(%s, is_archived),
-                   updated_at = CURRENT_TIMESTAMP
-               WHERE id = %s AND user_id = %s
-               RETURNING id, title, is_pinned, is_archived, created_at, updated_at""",
-            (title, is_pinned, is_archived, project_id, user_id),
+            f"""UPDATE projects
+                SET title = COALESCE(%s, title),
+                    is_pinned = COALESCE(%s, is_pinned),
+                    is_archived = COALESCE(%s, is_archived),
+                    expert = COALESCE(%s, expert),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s AND user_id = %s
+                RETURNING {PROJECT_COLUMNS}""",
+            (title, is_pinned, is_archived, expert, project_id, user_id),
         ).fetchone()
 
 

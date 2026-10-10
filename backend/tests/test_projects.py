@@ -11,6 +11,28 @@ def test_new_project_starts_unpinned_and_unarchived(signed_in):
     assert project["is_archived"] is False
 
 
+def test_new_projects_use_the_academic_expert(signed_in):
+    assert create_project(signed_in)["expert"] == "academic"
+    response = signed_in.post("/api/projects", json={"title": "Specs", "expert": "requirement"})
+    assert response.status_code == 201, response.text
+    assert response.json()["expert"] == "requirement"
+    assert signed_in.post("/api/projects", json={"title": "Odd", "expert": "legal"}).status_code == 422
+
+
+def test_expert_can_be_switched(signed_in):
+    project = create_project(signed_in)
+
+    response = signed_in.patch(f"/api/projects/{project['id']}", json={"expert": "enterprise"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["expert"] == "enterprise"
+    assert signed_in.get(f"/api/projects/{project['id']}").json()["expert"] == "enterprise"
+    assert [item["expert"] for item in signed_in.get("/api/projects").json()] == ["enterprise"]
+    assert signed_in.patch(f"/api/projects/{project['id']}", json={"expert": "legal"}).status_code == 422
+    renamed = signed_in.patch(f"/api/projects/{project['id']}", json={"title": "Renamed"}).json()
+    assert renamed["expert"] == "enterprise"
+
+
 def test_projects_are_listed_for_their_owner(signed_in):
     create_project(signed_in, "One")
     create_project(signed_in, "Two")

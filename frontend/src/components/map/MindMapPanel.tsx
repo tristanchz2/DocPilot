@@ -1,7 +1,7 @@
 import React from "react";
 import type { Concept, ConceptProgress, ConceptTopic, ConceptTree, DocumentResponse } from "../../types";
 import { apiRequest } from "../../api/client";
-import { MinusSvg, PlusSvg } from "../common/Icons";
+import { GearSvg, MinusSvg, PlusSvg, SparkSvg } from "../common/Icons";
 import { ConceptDrawer } from "./ConceptDrawer";
 import { MASTERY_BANDS, MapMode, MapNode, buildMindMap, linkPath, masteryLabel } from "./layout";
 
@@ -148,7 +148,7 @@ export function MindMapPanel({
 
   function endDrag(event: React.PointerEvent<HTMLDivElement>) {
     drag.current = null;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   }
 
   function toggle(nodeId: string) {
@@ -266,7 +266,7 @@ export function MindMapPanel({
           {error}
           {needsSettings && onOpenSettings && (
             <button type="button" className="chat-fix-btn" onClick={onOpenSettings}>
-              ⚙️ Configure LLM in Settings
+              <GearSvg /> Configure LLM in Settings
             </button>
           )}
         </div>
@@ -285,7 +285,7 @@ export function MindMapPanel({
         >
           {!loading && !concepts.length ? (
             <div className="studio-empty map-empty">
-              <span>✦</span>
+              <span><SparkSvg /></span>
               <strong>Nothing to map yet</strong>
               <p>Upload a file and wait for it to finish processing. Its concepts will appear here, grouped by topic.</p>
             </div>

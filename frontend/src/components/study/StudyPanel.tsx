@@ -2,7 +2,7 @@ import React from "react";
 import type { ConceptProgress, FlashcardItem, QuizItem, StudyAttemptResult, StudyGenerateResult, StudyItem, StudyKind } from "../../types";
 import { apiRequest } from "../../api/client";
 import { PanelHeader } from "../common/PanelHeader";
-import { CloseSvg, StarSvg } from "../common/Icons";
+import { CloseSvg, GearSvg, StarSvg, SparkSvg } from "../common/Icons";
 import { useAskDialog } from "../../hooks/useAskDialog";
 import { CountPicker } from "./CountPicker";
 import { FlashcardDeck } from "./FlashcardDeck";
@@ -182,7 +182,7 @@ export function StudyPanel({
         <PanelHeader title="Study" />
         <div className="studio-output">
           <div className="studio-empty">
-            <span>✦</span>
+            <span><SparkSvg /></span>
             <strong>Save this project to study it</strong>
             <p>Flashcards and quizzes are generated from the files you upload, and every one links back to its source.</p>
           </div>
@@ -282,7 +282,7 @@ export function StudyPanel({
           {error}
           {needsSettings && onOpenSettings && (
             <button type="button" className="chat-fix-btn" onClick={onOpenSettings}>
-              ⚙️ Configure LLM in Settings
+              <GearSvg /> Configure LLM in Settings
             </button>
           )}
         </div>

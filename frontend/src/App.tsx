@@ -54,6 +54,7 @@ export function App() {
         project={{
           id: 0,
           title: "Untitled project",
+          expert: "academic",
           is_pinned: false,
           is_archived: false,
           created_at: new Date().toISOString(),
