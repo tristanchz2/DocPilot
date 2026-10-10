@@ -273,6 +273,24 @@ def initialize_database() -> None:
         )
         connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS starred BOOLEAN NOT NULL DEFAULT FALSE")
         connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS mistake BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS verified BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS verification TEXT NOT NULL DEFAULT ''")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS concept_reviews (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                concept_id BIGINT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                text TEXT NOT NULL,
+                based_on INT NOT NULL DEFAULT 0,
+                wrong_count INT NOT NULL DEFAULT 0,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS concept_reviews_concept_idx ON concept_reviews (concept_id, created_at DESC)"
+        )
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS study_item_sources (
@@ -909,32 +927,15 @@ def get_concept_chunks(concept_id: int, project_id: int, user_id: int) -> list[d
         ).fetchall()
 
 
-def select_study_concepts(
-    project_id: int, user_id: int, kind: str, concept_ids: list[int] | None, limit: int
-) -> list[dict]:
+def select_study_concepts(project_id: int, user_id: int, concept_ids: list[int]) -> list[dict]:
     with connect() as connection:
-        if concept_ids:
-            return connection.execute(
-                """SELECT c.id, c.name, c.description
-                   FROM concepts c
-                   JOIN projects p ON p.id = c.project_id
-                   WHERE c.project_id = %s AND p.user_id = %s AND c.id = ANY(%s::bigint[])
-                   ORDER BY array_position(%s::bigint[], c.id)""",
-                (project_id, user_id, concept_ids, concept_ids),
-            ).fetchall()
         return connection.execute(
             """SELECT c.id, c.name, c.description
                FROM concepts c
                JOIN projects p ON p.id = c.project_id
-               LEFT JOIN study_items i ON i.concept_id = c.id AND i.kind = %s
-               WHERE c.project_id = %s AND p.user_id = %s
-                 AND EXISTS (SELECT 1 FROM concept_chunks cc WHERE cc.concept_id = c.id)
-               GROUP BY c.id
-               ORDER BY COUNT(i.id) ASC,
-                        (SELECT COUNT(*) FROM concept_chunks cc WHERE cc.concept_id = c.id) DESC,
-                        c.name ASC
-               LIMIT %s""",
-            (kind, project_id, user_id, limit),
+               WHERE c.project_id = %s AND p.user_id = %s AND c.id = ANY(%s::bigint[])
+               ORDER BY array_position(%s::bigint[], c.id)""",
+            (project_id, user_id, concept_ids, concept_ids),
         ).fetchall()
 
 
@@ -980,10 +981,17 @@ def create_study_items(project_id: int, kind: str, items: list[dict]) -> list[in
     with connect() as connection:
         for item in items:
             item_id = connection.execute(
-                """INSERT INTO study_items (project_id, concept_id, kind, payload)
-                   VALUES (%s, %s, %s, %s)
+                """INSERT INTO study_items (project_id, concept_id, kind, payload, verified, verification)
+                   VALUES (%s, %s, %s, %s, %s, %s)
                    RETURNING id""",
-                (project_id, item["concept_id"], kind, Jsonb(item["payload"])),
+                (
+                    project_id,
+                    item["concept_id"],
+                    kind,
+                    Jsonb(item["payload"]),
+                    item.get("verified", False),
+                    item.get("verification", ""),
+                ),
             ).fetchone()["id"]
             for chunk_id in item["sources"]:
                 connection.execute(
@@ -1015,7 +1023,7 @@ def list_study_items(
     with connect() as connection:
         return connection.execute(
             f"""SELECT i.id, i.project_id, i.concept_id, c.name AS concept_name, i.kind, i.payload,
-                       i.starred, i.mistake, i.created_at,
+                       i.starred, i.mistake, i.verified, i.verification, i.created_at,
                        COALESCE((SELECT json_agg(json_build_object(
                                      'chunk_id', ch.id, 'document_id', ch.document_id, 'filename', d.filename,
                                      'chunk_index', ch.chunk_index, 'content', ch.content)
@@ -1077,6 +1085,52 @@ def record_study_attempt(item_id: int, user_id: int, correct: bool, response: di
                VALUES (%s, %s, %s, %s)
                RETURNING id, item_id, user_id, correct, response, created_at""",
             (item_id, user_id, correct, Jsonb(response)),
+        ).fetchone()
+
+
+def list_wrong_attempts(concept_id: int, project_id: int, user_id: int, limit: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT i.kind, i.payload, a.response, a.created_at
+               FROM study_attempts a
+               JOIN study_items i ON i.id = a.item_id
+               WHERE i.concept_id = %s AND i.project_id = %s AND a.user_id = %s AND a.correct = FALSE
+               ORDER BY a.created_at DESC, a.id DESC
+               LIMIT %s""",
+            (concept_id, project_id, user_id, limit),
+        ).fetchall()
+
+
+def count_concept_attempts(concept_id: int, user_id: int) -> int:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT COUNT(*) AS total
+               FROM study_attempts a
+               JOIN study_items i ON i.id = a.item_id
+               WHERE i.concept_id = %s AND a.user_id = %s""",
+            (concept_id, user_id),
+        ).fetchone()["total"]
+
+
+def get_concept_review(concept_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT id, concept_id, text, based_on, wrong_count, created_at
+               FROM concept_reviews
+               WHERE concept_id = %s AND user_id = %s
+               ORDER BY created_at DESC, id DESC
+               LIMIT 1""",
+            (concept_id, user_id),
+        ).fetchone()
+
+
+def save_concept_review(concept_id: int, user_id: int, text: str, based_on: int, wrong_count: int) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """INSERT INTO concept_reviews (concept_id, user_id, text, based_on, wrong_count)
+               VALUES (%s, %s, %s, %s, %s)
+               RETURNING id, concept_id, text, based_on, wrong_count, created_at""",
+            (concept_id, user_id, text, based_on, wrong_count),
         ).fetchone()
 
 

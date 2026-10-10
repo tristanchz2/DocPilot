@@ -1,7 +1,7 @@
 import React from "react";
 import type { QuizItem, StudyAttemptResult } from "../../types";
 import { apiRequest } from "../../api/client";
-import { ChevronSvg, StarSvg, TrashSvg } from "../common/Icons";
+import { CheckSvg, ChevronSvg, StarSvg, TrashSvg } from "../common/Icons";
 import { SourceNote } from "./SourceNote";
 
 const EMPTY = {
@@ -177,6 +177,12 @@ export function QuizRunner({
           <div className={`study-feedback ${result.correct ? "right" : "wrong"}`} role="status">
             <strong>{result.correct ? "Correct" : "Not quite"}</strong>
             {result.explanation && <p>{result.explanation}</p>}
+            {question.verified && (
+              <p className="study-verified">
+                <CheckSvg />
+                <span>Checked against the source: {question.verification}</span>
+              </p>
+            )}
             {(question.mistake || !result.correct) && (
               <div className="study-flag">
                 {question.mistake ? (

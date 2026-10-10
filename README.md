@@ -153,12 +153,17 @@ The **Study** panel next to the chat generates flashcards and multiple-choice qu
 
 * Without a concept selection, generation picks the concepts with the fewest items of that kind first, then the ones mentioned most often, so repeated generation spreads over the material instead of repeating the same topic. Existing items for a concept are sent to the model so it doesn't repeat them.
 * Quiz answers are graded on the server: the item list never includes the correct option or the explanation, and both come back only after an answer is submitted. Flashcards are self-rated (`again`, `hard`, `good`, `easy`); `good` and `easy` count as correct.
+* Every generated item is checked by a second model call against the passages it cites: a quiz answer must be correct and its distractors wrong according to the passages, a card's back must be supported by them. Items that fail are dropped and the response reports how many (`dropped`); items that pass carry `verified: true` and a one-sentence `verification` the UI shows next to the answer. If the check itself fails, the items are kept unverified and `checked` is `false`. `STUDY_VERIFY=false` turns the check off.
+* Without a concept selection, generation turns to the concepts that need it most: mastery under 50% first, then never-practised ones, then 50–79%, then the rest; within a band, the concepts with the fewest items of that kind and the most passages come first. The Study panel's **Focus** row lists the three weakest concepts and how many were never practised; a chip generates for that concept alone.
 * Every answer is stored. `GET …/study/progress` reports attempts, correct answers and a mastery score per concept (share of the last five answers that were correct).
+* `POST …/study/concepts/{concept_id}/review` explains the pattern behind a concept's wrong answers (which option was chosen against which was right, cards rated again/hard) from its passages, in plain text. The result is stored and reused until the concept has new answers; `{"force": true}` regenerates it. The concept drawer on the mind map shows it under **Where you go wrong**.
 * Any card or question can be starred, and a question answered wrongly can be added to the mistakes list; both are flags on the item (`starred`, `mistake`) and the panel filters by them. Finishing a round of cards or questions offers another round of the same size.
 * Deleting a file removes the items whose sources all came from it. Removing an item removes its answer history.
 
 ```text
-POST   /api/projects/{project_id}/study/generate               {"kind": "flashcard" | "quiz", "count": 1-20, "concept_ids": [...]?}
+POST   /api/projects/{project_id}/study/generate               {"kind": "flashcard" | "quiz", "count": 1-20, "concept_ids": [...]?} → {"items", "dropped", "checked"}
+GET    /api/projects/{project_id}/study/concepts/{concept_id}/review   The stored explanation of the concept's wrong answers, 404 if none
+POST   /api/projects/{project_id}/study/concepts/{concept_id}/review  {"force": bool?} → generates (or reuses) the explanation
 GET    /api/projects/{project_id}/study/items                  All items with their sources and answer statistics
 PATCH  /api/projects/{project_id}/study/items/{item_id}        {"starred": bool?, "mistake": bool?}
 DELETE /api/projects/{project_id}/study/items/{item_id}

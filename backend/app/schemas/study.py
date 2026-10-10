@@ -38,6 +38,26 @@ class StudyItemResponse(BaseModel):
     stats: StudyItemStats
     starred: bool = False
     mistake: bool = False
+    verified: bool = False
+    verification: str = ""
+    created_at: datetime
+
+
+class StudyGenerateResponse(BaseModel):
+    items: list[StudyItemResponse]
+    dropped: int = 0
+    checked: bool = True
+
+
+class ConceptReviewRequest(BaseModel):
+    force: bool = False
+
+
+class ConceptReviewResponse(BaseModel):
+    concept_id: int
+    text: str
+    based_on: int
+    wrong_count: int
     created_at: datetime
 
 

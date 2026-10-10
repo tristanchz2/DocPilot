@@ -229,6 +229,22 @@ type StudyItemBase = {
   stats: StudyItemStats;
   starred: boolean;
   mistake: boolean;
+  verified: boolean;
+  verification: string;
+  created_at: string;
+};
+
+export type StudyGenerateResult = {
+  items: StudyItem[];
+  dropped: number;
+  checked: boolean;
+};
+
+export type ConceptReview = {
+  concept_id: number;
+  text: string;
+  based_on: number;
+  wrong_count: number;
   created_at: string;
 };
 

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from ..database import (
     delete_study_item,
     find_project_by_id,
+    get_concept_review,
     get_study_item,
     get_user_settings,
     list_study_items,
@@ -16,27 +17,30 @@ from ..database import (
 from ..dependencies import current_user
 from ..schemas.study import (
     ConceptProgressResponse,
+    ConceptReviewRequest,
+    ConceptReviewResponse,
     StudyAttemptRequest,
     StudyAttemptResponse,
     StudyGenerateRequest,
+    StudyGenerateResponse,
     StudyItemResponse,
     StudyItemStats,
     StudyItemUpdateRequest,
     StudyKind,
 )
+from ..services.review_service import ReviewError, explain_mistakes
 from ..services.study_service import (
     StudyGenerationError,
     UnknownConceptError,
     generate_study_items,
     grade,
+    mastery_score,
     public_payload,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects/{project_id}/study", tags=["study"])
-
-RECENT_ATTEMPTS = 5
 
 
 def _verify_project_access(project_id: int, user_id: int):
@@ -64,6 +68,8 @@ def _item_response(row: dict, reveal: bool = False) -> StudyItemResponse:
         ),
         starred=row["starred"],
         mistake=row["mistake"],
+        verified=row["verified"],
+        verification=row["verification"],
         created_at=row["created_at"],
     )
 
@@ -75,15 +81,15 @@ def _require_item(item_id: int, project_id: int, user_id: int) -> dict:
     return item
 
 
-@router.post("/generate", response_model=list[StudyItemResponse], status_code=status.HTTP_201_CREATED)
+@router.post("/generate", response_model=StudyGenerateResponse, status_code=status.HTTP_201_CREATED)
 def generate(
     project_id: int,
     payload: StudyGenerateRequest,
     user: dict = Depends(current_user),
-) -> list[StudyItemResponse]:
+) -> StudyGenerateResponse:
     _verify_project_access(project_id, user["id"])
     try:
-        item_ids = generate_study_items(
+        generated = generate_study_items(
             project_id, user["id"], payload.kind, payload.concept_ids, payload.count, get_user_settings(user["id"])
         )
     except UnknownConceptError as exc:
@@ -91,9 +97,11 @@ def generate(
     except RuntimeError as exc:
         logger.warning("Study generation failed for project %s: %s", project_id, exc)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-    if not isinstance(item_ids, list):
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Generation returned nothing.")
-    return [_item_response(row) for row in list_study_items(project_id, user["id"], item_ids=item_ids)]
+    return StudyGenerateResponse(
+        items=[_item_response(row) for row in list_study_items(project_id, user["id"], item_ids=generated.item_ids)],
+        dropped=generated.dropped,
+        checked=generated.checked,
+    )
 
 
 @router.get("/items", response_model=list[StudyItemResponse])
@@ -159,7 +167,6 @@ def get_progress(project_id: int, user: dict = Depends(current_user)) -> list[Co
     progress = []
     for row in study_progress(project_id, user["id"]):
         results = row["results"]
-        recent = results[:RECENT_ATTEMPTS]
         progress.append(
             ConceptProgressResponse(
                 concept_id=row["concept_id"],
@@ -169,8 +176,45 @@ def get_progress(project_id: int, user: dict = Depends(current_user)) -> list[Co
                 quizzes=row["quizzes"],
                 attempts=len(results),
                 correct=sum(1 for result in results if result),
-                mastery=round(sum(1 for result in recent if result) / len(recent), 2) if recent else None,
+                mastery=mastery_score(results),
                 last_attempt_at=row["last_attempt_at"],
             )
         )
     return progress
+
+
+def _review_response(row: dict) -> ConceptReviewResponse:
+    return ConceptReviewResponse(
+        concept_id=row["concept_id"],
+        text=row["text"],
+        based_on=row["based_on"],
+        wrong_count=row["wrong_count"],
+        created_at=row["created_at"],
+    )
+
+
+@router.get("/concepts/{concept_id}/review", response_model=ConceptReviewResponse)
+def get_review(project_id: int, concept_id: int, user: dict = Depends(current_user)) -> ConceptReviewResponse:
+    _verify_project_access(project_id, user["id"])
+    review = get_concept_review(concept_id, user["id"])
+    if not review:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No explanation yet")
+    return _review_response(review)
+
+
+@router.post("/concepts/{concept_id}/review", response_model=ConceptReviewResponse)
+def create_review(
+    project_id: int,
+    concept_id: int,
+    payload: ConceptReviewRequest | None = None,
+    user: dict = Depends(current_user),
+) -> ConceptReviewResponse:
+    _verify_project_access(project_id, user["id"])
+    try:
+        review = explain_mistakes(project_id, user["id"], concept_id, get_user_settings(user["id"]), force=bool(payload and payload.force))
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except RuntimeError as exc:
+        logger.warning("Mistake review failed for concept %s: %s", concept_id, exc)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return _review_response(review)

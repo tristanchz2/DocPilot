@@ -163,6 +163,8 @@ CREATE TABLE IF NOT EXISTS study_items (
     payload JSONB NOT NULL,
     starred BOOLEAN NOT NULL DEFAULT FALSE,
     mistake BOOLEAN NOT NULL DEFAULT FALSE,
+    verified BOOLEAN NOT NULL DEFAULT FALSE,
+    verification TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -186,6 +188,19 @@ CREATE TABLE IF NOT EXISTS study_attempts (
 
 CREATE INDEX IF NOT EXISTS study_attempts_item_idx
     ON study_attempts (item_id, created_at);
+
+CREATE TABLE IF NOT EXISTS concept_reviews (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    concept_id BIGINT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    based_on INT NOT NULL DEFAULT 0,
+    wrong_count INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS concept_reviews_concept_idx
+    ON concept_reviews (concept_id, created_at DESC);
 
 
 

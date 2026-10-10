@@ -151,13 +151,17 @@ describe("mind map", () => {
           method: "POST",
           path: "/api/projects/1/study/generate",
           status: 201,
-          body: [
-            {
-              id: 300, project_id: 1, concept_id: 1, concept_name: "Gradient Descent", kind: "quiz",
-              payload: { question: "Which way does it step?", options: ["Against the gradient", "Along it", "Sideways", "Nowhere"] },
-              sources: [], stats: { attempts: 0, correct: 0, last_correct: null, last_attempt_at: null }, starred: false, mistake: false, created_at: "2026-10-10T08:00:00Z",
-            },
-          ],
+          body: {
+            items: [
+              {
+                id: 300, project_id: 1, concept_id: 1, concept_name: "Gradient Descent", kind: "quiz",
+                payload: { question: "Which way does it step?", options: ["Against the gradient", "Along it", "Sideways", "Nowhere"] },
+                sources: [], stats: { attempts: 0, correct: 0, last_correct: null, last_attempt_at: null }, starred: false, mistake: false, verified: true, verification: "The passage says the step goes against the gradient.", created_at: "2026-10-10T08:00:00Z",
+              },
+            ],
+            dropped: 1,
+            checked: true,
+          },
         },
       ],
     });
@@ -180,9 +184,41 @@ describe("mind map", () => {
 
     expect(await within(drawer).findByText("Which way does it step?")).toBeInTheDocument();
     expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/study/generate", body: { kind: "quiz", count: 5, concept_ids: [1] } });
+    expect(within(drawer).getByRole("status")).toHaveTextContent("1 question added. 1 was dropped because the source passages didn't support the answer.");
 
     await userEvent.click(within(drawer).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("explains the mistakes behind a concept's wrong answers", async () => {
+    const review = { concept_id: 1, text: "You keep picking the opposite direction.\n\nThe passage says the step goes against the gradient.", based_on: 5, wrong_count: 1, created_at: "2026-10-10T09:00:00Z" };
+    const api = renderMap({
+      extra: [
+        { method: "GET", path: "/api/projects/1/concepts/1/chunks", body: [] },
+        { method: "GET", path: "/api/projects/1/study/concepts/1/review", status: 404, body: { detail: "No explanation yet" } },
+        { method: "POST", path: "/api/projects/1/study/concepts/1/review", body: review },
+      ],
+    });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Gradient Descent: Solid" }));
+    const section = await screen.findByLabelText("Where you go wrong");
+    expect(section).toHaveTextContent("1 wrong answer so far.");
+
+    await userEvent.click(within(section).getByRole("button", { name: "Explain my mistakes" }));
+
+    expect(await within(section).findByText("You keep picking the opposite direction.")).toBeInTheDocument();
+    expect(within(section).getByText("The passage says the step goes against the gradient.")).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Explain again" })).toBeInTheDocument();
+    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/study/concepts/1/review", body: { force: false } });
+  });
+
+  it("offers no mistake review for a concept answered correctly every time", async () => {
+    renderMap({ extra: [{ method: "GET", path: "/api/projects/1/concepts/2/chunks", body: [] }] });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Backpropagation: Not practised" }));
+
+    await screen.findByRole("dialog");
+    expect(screen.queryByLabelText("Where you go wrong")).not.toBeInTheDocument();
   });
 
   it("explains when there is nothing to map", async () => {

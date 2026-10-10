@@ -1,3 +1,4 @@
+import logging
 import math
 import os
 from dataclasses import dataclass, field
@@ -9,10 +10,13 @@ from ..database import (
     get_concept_passages,
     list_study_texts,
     select_study_concepts,
+    study_progress,
 )
 from .llm_json import JsonReplyError, ask_json, json_object
 from .llm_service import chat_complete
 from .summary_service import check_llm_configured
+
+logger = logging.getLogger(__name__)
 
 KINDS = ("flashcard", "quiz")
 MAX_COUNT = 20
@@ -26,6 +30,8 @@ MAX_OPTIONS = 5
 MAX_PROMPT_TEXT = 300
 MAX_ANSWER_TEXT = 600
 MAX_OPTION_TEXT = 200
+MAX_REASON_TEXT = 240
+RECENT_ATTEMPTS = 5
 
 FLASHCARD_SYSTEM = """You write flashcards that help a student learn course material. Reply with one JSON object only:
 {"items": [{"concept_id": 12, "front": "...", "back": "...", "sources": [345]}]}
@@ -45,6 +51,14 @@ Rules:
 - answer: the index of the correct option, starting at 0. explanation: at most 600 characters saying why, using only what the passages say.
 - sources: the ids of the passages the answer is taken from. Use only the passage ids given for that concept. Every question needs at least one source.
 - Don't repeat the existing questions listed for a concept."""
+
+VERIFY_SYSTEM = """You check study material against the passages it was made from. Reply with one JSON object only:
+{"items": [{"index": 0, "supported": true, "reason": "..."}]}
+
+Rules:
+- An item is supported only if the passages state or directly imply its answer. For a quiz question the marked answer must be correct according to the passages and every other option must be wrong according to them. For a flashcard the back must be correct according to the passages.
+- reason: one sentence of at most 240 characters that quotes or paraphrases the passage. For an unsupported item, say what the passages actually say.
+- Judge every item by its index. Use only the passages given, never outside knowledge."""
 
 
 class StudyGenerationError(RuntimeError):
@@ -79,6 +93,16 @@ class QuizReply(BaseModel):
     items: list[QuizItem] = Field(default_factory=list)
 
 
+class VerdictItem(BaseModel):
+    index: int
+    supported: bool
+    reason: str = ""
+
+
+class VerifyReply(BaseModel):
+    items: list[VerdictItem] = Field(default_factory=list)
+
+
 @dataclass
 class ConceptBrief:
     id: int
@@ -90,6 +114,41 @@ class ConceptBrief:
     @property
     def size(self) -> int:
         return sum(len(passage["content"]) for passage in self.passages) + sum(len(text) for text in self.existing)
+
+
+@dataclass
+class Generated:
+    item_ids: list[int]
+    dropped: int
+    checked: bool
+
+
+def verification_enabled() -> bool:
+    return os.environ.get("STUDY_VERIFY", "true").strip().lower() != "false"
+
+
+def mastery_score(results: list[bool]) -> float | None:
+    recent = results[:RECENT_ATTEMPTS]
+    return round(sum(1 for result in recent if result) / len(recent), 2) if recent else None
+
+
+def study_rank(row: dict, kind: str) -> tuple:
+    mastery = mastery_score(row["results"])
+    if mastery is None:
+        band = 1
+    elif mastery < 0.5:
+        band = 0
+    elif mastery < 0.8:
+        band = 2
+    else:
+        band = 3
+    existing = row["flashcards"] if kind == "flashcard" else row["quizzes"]
+    return (band, existing, -row["chunk_count"], row["name"])
+
+
+def choose_concepts(project_id: int, user_id: int, kind: str, count: int) -> list[int]:
+    rows = sorted(study_progress(project_id, user_id), key=lambda row: study_rank(row, kind))
+    return [row["concept_id"] for row in rows[:count]]
 
 
 def text_key(text: str) -> str:
@@ -188,6 +247,75 @@ def _payload(kind: str, item) -> dict | None:
     }
 
 
+def build_verify_prompt(kind: str, items: list[dict], briefs: dict[int, ConceptBrief]) -> str:
+    blocks = []
+    for index, item in enumerate(items):
+        brief = briefs[item["concept_id"]]
+        payload = item["payload"]
+        lines = [f'<item index="{index}" concept="{brief.name}">']
+        if kind == "flashcard":
+            lines.append(f"Front: {payload['front']}")
+            lines.append(f"Back: {payload['back']}")
+        else:
+            lines.append(f"Question: {payload['question']}")
+            for position, option in enumerate(payload["options"]):
+                lines.append(f"{chr(65 + position)}) {option}")
+            lines.append(f"Marked answer: {chr(65 + payload['answer'])}")
+        for passage in brief.passages:
+            if passage["chunk_id"] in item["sources"]:
+                lines.append(f'<passage id="{passage["chunk_id"]}">')
+                lines.append(passage["content"][:PASSAGE_CHARS].strip())
+                lines.append("</passage>")
+        lines.append("</item>")
+        blocks.append("\n".join(lines))
+    return "Check each item against its passages.\n\n" + "\n\n".join(blocks)
+
+
+def parse_verdicts(reply: str, count: int) -> dict[int, tuple[bool, str]]:
+    try:
+        parsed = VerifyReply.model_validate(json_object(reply))
+    except (JsonReplyError, ValidationError) as exc:
+        raise JsonReplyError(str(exc).splitlines()[0]) from None
+    verdicts: dict[int, tuple[bool, str]] = {}
+    for verdict in parsed.items:
+        if 0 <= verdict.index < count and verdict.index not in verdicts:
+            verdicts[verdict.index] = (verdict.supported, clean(verdict.reason, MAX_REASON_TEXT))
+    return verdicts
+
+
+def verify_items(
+    kind: str, items: list[dict], briefs: dict[int, ConceptBrief], user_settings: dict | None, complete, part: int, total: int
+) -> tuple[list[dict], int, bool]:
+    try:
+        verdicts = ask_json(
+            VERIFY_SYSTEM,
+            build_verify_prompt(kind, items, briefs),
+            user_settings,
+            lambda reply: parse_verdicts(reply, len(items)),
+            complete=complete,
+            timeout=CALL_TIMEOUT_SECONDS,
+            part=part,
+            total=total,
+            what="verification",
+        )
+    except RuntimeError as exc:
+        logger.warning("Couldn't verify %s batch %d of %d: %s", kind, part, total, exc)
+        return items, 0, False
+
+    kept = []
+    dropped = 0
+    for index, item in enumerate(items):
+        verdict = verdicts.get(index)
+        if verdict is None:
+            kept.append(item)
+        elif verdict[0]:
+            kept.append({**item, "verified": True, "verification": verdict[1]})
+        else:
+            dropped += 1
+            logger.info("Dropped unsupported %s for concept %s: %s", kind, item["concept_id"], verdict[1])
+    return kept, dropped, True
+
+
 def generate_study_items(
     project_id: int,
     user_id: int,
@@ -196,13 +324,14 @@ def generate_study_items(
     count: int,
     user_settings: dict | None,
     complete=None,
-) -> list[int]:
+) -> Generated:
     complete = complete or chat_complete
     is_ok, problem = check_llm_configured(user_settings)
     if not is_ok:
         raise StudyGenerationError(problem)
 
-    concepts = select_study_concepts(project_id, user_id, kind, concept_ids, count)
+    requested = concept_ids or choose_concepts(project_id, user_id, kind, count)
+    concepts = select_study_concepts(project_id, user_id, requested) if requested else []
     if concept_ids and len(concepts) != len(set(concept_ids)):
         raise UnknownConceptError("Concept not found")
     if not concepts:
@@ -224,6 +353,8 @@ def generate_study_items(
     taken = {brief.id: {text_key(text) for text in brief.existing} for brief in briefs}
     produced: dict[int, list[dict]] = {brief.id: [] for brief in briefs}
     batches = batch_briefs(briefs)
+    dropped = 0
+    checked = verification_enabled()
     for number, batch in enumerate(batches, start=1):
         by_id = {brief.id: brief for brief in batch}
         try:
@@ -240,6 +371,10 @@ def generate_study_items(
             )
         except JsonReplyError as exc:
             raise StudyGenerationError(str(exc)) from None
+        if items and verification_enabled():
+            items, dropped_here, batch_checked = verify_items(kind, items, by_id, user_settings, complete, number, len(batches))
+            dropped += dropped_here
+            checked = checked and batch_checked
         for item in items:
             produced[item["concept_id"]].append(item)
 
@@ -249,11 +384,16 @@ def generate_study_items(
             if produced[concept_id] and len(chosen) < count:
                 chosen.append(produced[concept_id].pop(0))
     if not chosen:
+        if dropped:
+            raise StudyGenerationError(
+                f"All {dropped} generated {noun(kind, dropped)} were dropped because the passages didn't support their answers. "
+                "Try again, or choose a stronger chat model in Settings."
+            )
         raise StudyGenerationError(
             f"The chat model didn't produce any usable {noun(kind, 2)} for these concepts. "
             "Try again, or choose a stronger chat model in Settings."
         )
-    return create_study_items(project_id, kind, chosen)
+    return Generated(item_ids=create_study_items(project_id, kind, chosen), dropped=dropped, checked=checked)
 
 
 def public_payload(kind: str, payload: dict) -> dict:

@@ -1,7 +1,7 @@
 import React from "react";
 import type { FlashcardItem, StudyAttemptResult } from "../../types";
 import { apiRequest } from "../../api/client";
-import { ChevronSvg, StarSvg, TrashSvg } from "../common/Icons";
+import { CheckSvg, ChevronSvg, StarSvg, TrashSvg } from "../common/Icons";
 import { SourceNote } from "./SourceNote";
 
 const RATINGS = [
@@ -184,6 +184,12 @@ export function FlashcardDeck({
               {actions}
             </div>
             <p className="study-card-text">{card.payload.back}</p>
+            {card.verified && (
+              <p className="study-verified">
+                <CheckSvg />
+                <span>Checked against the source: {card.verification}</span>
+              </p>
+            )}
             <SourceNote sources={card.sources} />
           </div>
         </div>

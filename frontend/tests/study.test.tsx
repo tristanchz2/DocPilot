@@ -27,6 +27,8 @@ function card(overrides: Partial<FlashcardItem> = {}): FlashcardItem {
     stats: { attempts: 0, correct: 0, last_correct: null, last_attempt_at: null },
     starred: false,
     mistake: false,
+    verified: false,
+    verification: "",
     created_at: "2026-10-10T08:00:00Z",
     ...overrides,
   };
@@ -44,6 +46,8 @@ function question(overrides: Partial<QuizItem> = {}): QuizItem {
     stats: { attempts: 0, correct: 0, last_correct: null, last_attempt_at: null },
     starred: false,
     mistake: false,
+    verified: false,
+    verification: "",
     created_at: "2026-10-10T08:00:00Z",
     ...overrides,
   };
@@ -70,7 +74,7 @@ async function openCountPicker() {
 describe("study panel", () => {
   it("summarises progress and generates flashcards with the chosen count", async () => {
     const api = renderStudy([], PROGRESS, [
-      { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: [card()] },
+      { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: { items: [card()], dropped: 0, checked: true } },
     ]);
 
     expect(await screen.findByText("2 concepts · 1 practised · 67% correct")).toBeInTheDocument();
@@ -82,6 +86,44 @@ describe("study panel", () => {
 
     expect(await screen.findByText("What does gradient descent minimise?")).toBeInTheDocument();
     expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/study/generate", body: { kind: "flashcard", count: 3 } });
+  });
+
+  it("reports dropped and unchecked items after generating", async () => {
+    renderStudy([], PROGRESS, [
+      { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: { items: [card()], dropped: 2, checked: true } },
+    ]);
+    await userEvent.click(await screen.findByRole("button", { name: "Generate 5 flashcards" }));
+
+    const notice = await screen.findByRole("status");
+    expect(notice).toHaveTextContent("1 flashcard added. 2 were dropped because the source passages didn't support the answer.");
+    expect(notice).toHaveClass("warn");
+
+    await userEvent.click(within(notice).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("points at the weakest concepts and generates for one of them", async () => {
+    const api = renderStudy([], PROGRESS, [
+      { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: { items: [card()], dropped: 0, checked: true } },
+    ]);
+
+    const focus = await screen.findByLabelText("Focus");
+    expect(focus).toHaveTextContent("Gradient Descent67%");
+    expect(focus).toHaveTextContent("1 never practised");
+
+    await userEvent.click(within(focus).getByRole("button", { name: "Practise Gradient Descent" }));
+
+    expect(await screen.findByText("What does gradient descent minimise?")).toBeInTheDocument();
+    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/study/generate", body: { kind: "flashcard", count: 5, concept_ids: [1] } });
+    expect(screen.getByRole("status")).toHaveTextContent("1 flashcard added, each checked against its source passages.");
+  });
+
+  it("shows how a card was checked against the source", async () => {
+    renderStudy([card({ verified: true, verification: "The passage says the loss is minimised by stepping against the gradient." })]);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Show the answer" }));
+
+    expect(screen.getByText(/Checked against the source: The passage says the loss/)).toBeInTheDocument();
   });
 
   it("accepts a custom count and caps it at 20", async () => {
@@ -110,7 +152,7 @@ describe("study panel", () => {
     const api = renderStudy([card()], PROGRESS, [
       { method: "POST", path: "/api/projects/1/study/items/100/attempts", body: rated },
       { method: "POST", path: "/api/projects/1/study/items/101/attempts", body: { ...rated, item: second } },
-      { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: [second] },
+      { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: { items: [second], dropped: 0, checked: true } },
     ]);
 
     await userEvent.click(await screen.findByRole("button", { name: "Show the answer" }));
@@ -180,7 +222,7 @@ describe("study panel", () => {
     const api = renderStudy([question()], PROGRESS, [
       { method: "POST", path: "/api/projects/1/study/items/200/attempts", body: checked },
       { method: "PATCH", path: "/api/projects/1/study/items/200", body: { ...checked.item, mistake: true } },
-      { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: [question({ id: 201, payload: { question: "What is a learning rate?", options: ["Step size", "Loss", "Gradient", "Epoch"] } })] },
+      { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: { items: [question({ id: 201, payload: { question: "What is a learning rate?", options: ["Step size", "Loss", "Gradient", "Epoch"] } })], dropped: 0, checked: true } },
     ]);
 
     await userEvent.click(await screen.findByRole("tab", { name: "Quiz" }));

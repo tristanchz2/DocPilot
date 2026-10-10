@@ -1,8 +1,8 @@
 import React from "react";
-import type { ConceptProgress, FlashcardItem, QuizItem, StudyAttemptResult, StudyItem, StudyKind } from "../../types";
+import type { ConceptProgress, FlashcardItem, QuizItem, StudyAttemptResult, StudyGenerateResult, StudyItem, StudyKind } from "../../types";
 import { apiRequest } from "../../api/client";
 import { PanelHeader } from "../common/PanelHeader";
-import { StarSvg } from "../common/Icons";
+import { CloseSvg, StarSvg } from "../common/Icons";
 import { useAskDialog } from "../../hooks/useAskDialog";
 import { CountPicker } from "./CountPicker";
 import { FlashcardDeck } from "./FlashcardDeck";
@@ -10,10 +10,19 @@ import { QuizRunner } from "./QuizRunner";
 
 type View = "all" | "starred" | "mistakes";
 
-const KINDS: { kind: StudyKind; label: string; plural: string }[] = [
-  { kind: "flashcard", label: "Flashcards", plural: "flashcards" },
-  { kind: "quiz", label: "Quiz", plural: "questions" },
+const KINDS: { kind: StudyKind; label: string; singular: string; plural: string }[] = [
+  { kind: "flashcard", label: "Flashcards", singular: "flashcard", plural: "flashcards" },
+  { kind: "quiz", label: "Quiz", singular: "question", plural: "questions" },
 ];
+
+function describeGeneration(result: StudyGenerateResult, entry: (typeof KINDS)[number]) {
+  const made = `${result.items.length} ${result.items.length === 1 ? entry.singular : entry.plural} added`;
+  if (!result.checked) return `${made}. They couldn't be checked against the source passages this time.`;
+  if (result.dropped) {
+    return `${made}. ${result.dropped} ${result.dropped === 1 ? "was" : "were"} dropped because the source passages didn't support the answer.`;
+  }
+  return `${made}, each checked against its source passages.`;
+}
 
 const VIEW_LABELS: Record<View, string> = { all: "All", starred: "Starred", mistakes: "Mistakes" };
 
@@ -58,6 +67,7 @@ export function StudyPanel({
   const [generating, setGenerating] = React.useState(false);
   const [count, setCount] = React.useState(5);
   const [error, setError] = React.useState("");
+  const [notice, setNotice] = React.useState<{ text: string; warn: boolean } | null>(null);
   const [round, setRound] = React.useState<{ ids: number[] | null; key: number }>({ ids: null, key: 0 });
   const { confirm, dialog } = useAskDialog();
 
@@ -105,17 +115,20 @@ export function StudyPanel({
     if (next === "flashcard" && view === "mistakes") setView("all");
   }
 
-  async function generate() {
+  async function generate(conceptIds?: number[]) {
     setGenerating(true);
     setError("");
+    setNotice(null);
+    const scope = conceptId ? [conceptId] : conceptIds;
     try {
-      const created = await apiRequest<StudyItem[]>(`/api/projects/${projectId}/study/generate`, {
+      const result = await apiRequest<StudyGenerateResult>(`/api/projects/${projectId}/study/generate`, {
         method: "POST",
-        body: JSON.stringify(conceptId ? { kind, count, concept_ids: [conceptId] } : { kind, count }),
+        body: JSON.stringify(scope ? { kind, count, concept_ids: scope } : { kind, count }),
       });
-      setItems((current) => [...current, ...created]);
+      setItems((current) => [...current, ...result.items]);
       setView("all");
-      setRound((current) => ({ ids: created.map((item) => item.id), key: current.key + 1 }));
+      setRound((current) => ({ ids: result.items.map((item) => item.id), key: current.key + 1 }));
+      setNotice({ text: describeGeneration(result, active), warn: !result.checked || result.dropped > 0 });
       changed();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't generate study material.");
@@ -192,6 +205,13 @@ export function StudyPanel({
   const batch = view === "all" && round.ids ? viewItems.filter((item) => round.ids?.includes(item.id)) : viewItems;
   const visible = batch.length ? batch : viewItems;
   const onReviewAll = visible.length < viewItems.length ? reviewAll : undefined;
+  const weakest = conceptId
+    ? []
+    : progress
+        .filter((row): row is ConceptProgress & { mastery: number } => row.mastery !== null && row.mastery < 0.8)
+        .sort((a, b) => a.mastery - b.mastery)
+        .slice(0, 3);
+  const untested = conceptId ? 0 : progress.filter((row) => row.attempts === 0).length;
 
   const tabs = (
     <div className="study-tabs" role="tablist" aria-label="Study modes">
@@ -206,11 +226,31 @@ export function StudyPanel({
   const body = (
     <div className="study-panel-body">
       <p className="study-summary">{conceptId ? summariseConcept(scopedProgress[0]) : summarise(progress)}</p>
+      {(weakest.length > 0 || untested > 0) && (
+        <div className="study-focus" aria-label="Focus">
+          <span>Focus</span>
+          {weakest.map((row) => (
+            <button
+              type="button"
+              key={row.concept_id}
+              className={row.mastery < 0.5 ? "" : "mid"}
+              aria-label={`Practise ${row.name}`}
+              title={`Generate ${count} ${active.plural} about ${row.name}`}
+              disabled={generating}
+              onClick={() => generate([row.concept_id])}
+            >
+              {row.name}
+              <b>{Math.round(row.mastery * 100)}%</b>
+            </button>
+          ))}
+          {untested > 0 && <em>{untested} never practised</em>}
+        </div>
+      )}
       <div className="study-toolbar">
         <button
           type="button"
           className={`study-generate ${generating ? "is-busy" : ""}`}
-          onClick={generate}
+          onClick={() => generate()}
           disabled={generating || !scopedProgress.length}
           aria-busy={generating}
         >
@@ -218,6 +258,14 @@ export function StudyPanel({
         </button>
         <CountPicker value={count} onChange={setCount} disabled={generating} />
       </div>
+      {notice && (
+        <div className={`study-notice ${notice.warn ? "warn" : ""}`} role="status">
+          {notice.text}
+          <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss">
+            <CloseSvg />
+          </button>
+        </div>
+      )}
       {kindItems.length > 0 && (
         <div className="study-views" role="tablist" aria-label="Which items to show">
           {views.map((entry) => (
@@ -254,7 +302,7 @@ export function StudyPanel({
           onRemove={remove}
           onError={setError}
           onStar={(item) => setFlags(item, { starred: !item.starred })}
-          onGenerate={generate}
+          onGenerate={() => generate()}
         />
       ) : (
         <QuizRunner
@@ -270,7 +318,7 @@ export function StudyPanel({
           onError={setError}
           onStar={(item) => setFlags(item, { starred: !item.starred })}
           onMistake={(item, mistake) => setFlags(item, { mistake })}
-          onGenerate={generate}
+          onGenerate={() => generate()}
         />
       )}
     </div>

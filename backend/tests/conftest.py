@@ -160,16 +160,34 @@ class FakeStudyModel:
         self.calls: list[str] = []
         self.replies: list[str] = []
         self.error: str | None = None
+        self.verify_error: str | None = None
+        self.unsupported: set[int] = set()
         self.serial = 0
 
     def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
         self.calls.append(user)
+        if '"supported"' in system:
+            if self.verify_error:
+                raise RuntimeError(self.verify_error)
+            return self.verify(user)
         if self.error:
             raise RuntimeError(self.error)
         if self.replies:
             return self.replies.pop(0)
         self.serial += 1
         return self.generate("quiz" if '"question"' in system else "flashcard", user)
+
+    @property
+    def generation_calls(self) -> list[str]:
+        return [call for call in self.calls if not call.startswith("Check each item")]
+
+    def verify(self, prompt: str) -> str:
+        indexes = [int(match) for match in re.findall(r'<item index="(\d+)"', prompt)]
+        return json.dumps({"items": [
+            {"index": index, "supported": index not in self.unsupported,
+             "reason": "The passage doesn't say that." if index in self.unsupported else "Supported by the passage."}
+            for index in indexes
+        ]})
 
     def generate(self, kind: str, prompt: str) -> str:
         per_concept = int(re.search(r"^Make (\d+)", prompt).group(1))
@@ -194,6 +212,26 @@ class FakeStudyModel:
 def study_model(monkeypatch):
     model = FakeStudyModel()
     monkeypatch.setattr("app.services.study_service.chat_complete", model)
+    return model
+
+
+class FakeReviewModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.reply = "You keep picking the option that describes the opposite direction. The passage says the step goes against the gradient. Next time, ask which way the loss decreases."
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        return self.reply
+
+
+@pytest.fixture(autouse=True)
+def review_model(monkeypatch):
+    model = FakeReviewModel()
+    monkeypatch.setattr("app.services.review_service.chat_complete", model)
     return model
 
 

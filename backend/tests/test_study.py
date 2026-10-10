@@ -39,7 +39,7 @@ def generate(client, project_id: int, kind: str, **body):
 def generated(client, project_id: int, kind: str, **body) -> list[dict]:
     response = generate(client, project_id, kind, **body)
     assert response.status_code == 201, response.text
-    return response.json()
+    return response.json()["items"]
 
 
 def items(client, project_id: int, **params) -> list[dict]:
@@ -73,9 +73,53 @@ def test_generated_flashcards_cite_their_passages(signed_in, study_model):
         assert [(source["filename"], source["chunk_index"]) for source in card["sources"]] == [("week1.md", 0)]
         assert "minimises the loss" in card["sources"][0]["content"]
         assert card["stats"] == {"attempts": 0, "correct": 0, "last_correct": None, "last_attempt_at": None}
+        assert card["verified"] is True
+        assert card["verification"] == "Supported by the passage."
     assert items(signed_in, project_id, kind="flashcard") == cards
     assert '<concept id=' in study_model.calls[0] and '<passage id=' in study_model.calls[0]
     assert study_model.calls[0].startswith("Make 2 flashcards for each concept")
+    assert study_model.calls[1].startswith("Check each item against its passages.")
+    assert "Front: What is Gradient Descent?" in study_model.calls[1] and '<passage id=' in study_model.calls[1]
+
+
+def test_unsupported_items_are_dropped_and_reported(signed_in, study_model):
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "week1.md", GRADIENT)
+    study_model.unsupported = {1}
+
+    response = generate(signed_in, project_id, "quiz", count=3)
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["dropped"] == 1 and body["checked"] is True
+    assert [item["payload"]["question"].endswith(("-1", "-3")) for item in body["items"]] == [True, True]
+    assert all(item["verified"] for item in body["items"])
+    assert "Marked answer: A" in study_model.calls[1]
+    assert len(items(signed_in, project_id)) == 2
+
+    study_model.unsupported = {0, 1, 2}
+    rejected = generate(signed_in, project_id, "quiz", count=3)
+    assert rejected.status_code == 400
+    assert "All 3 generated quiz questions were dropped" in rejected.json()["detail"]
+
+
+def test_items_stay_unverified_when_the_check_cannot_run(signed_in, study_model, monkeypatch):
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "week1.md", GRADIENT)
+    study_model.verify_error = "verifier offline"
+
+    response = generate(signed_in, project_id, "flashcard", count=1)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["checked"] is False and response.json()["dropped"] == 0
+    assert response.json()["items"][0]["verified"] is False
+
+    study_model.verify_error = None
+    monkeypatch.setenv("STUDY_VERIFY", "false")
+    unchecked = generate(signed_in, project_id, "flashcard", count=1).json()
+    assert unchecked["checked"] is False
+    assert unchecked["items"][0]["verified"] is False
+    assert len(study_model.generation_calls) == len(study_model.calls) - 1
 
 
 def test_quiz_answers_stay_hidden_until_checked(signed_in):
@@ -141,9 +185,25 @@ def test_generation_covers_the_least_practised_concepts_first(signed_in, concept
 
     assert [card["concept_name"] for card in first] == ["Gradient Descent", "Backpropagation"]
     assert [card["concept_name"] for card in second] == ["Chain Rule", "Gradient Descent"]
-    assert "Existing (do not repeat):" in study_model.calls[1]
-    assert first[0]["payload"]["front"] in study_model.calls[1]
+    assert "Existing (do not repeat):" in study_model.generation_calls[1]
+    assert first[0]["payload"]["front"] in study_model.generation_calls[1]
     assert len(items(signed_in, project_id)) == 4
+
+
+def test_generation_turns_to_weak_concepts_first(signed_in, concept_model):
+    project_id = create_project(signed_in)
+    concept_model.replies = [concept_reply(("Gradient Descent", [0]), ("Backpropagation", [0]), ("Chain Rule", [0]))]
+    upload(signed_in, project_id, "week1.md", GRADIENT)
+    named = concepts(signed_in, project_id)
+    questions = {q["concept_name"]: q for q in generated(signed_in, project_id, "quiz", count=3)}
+    for _ in range(2):
+        attempt(signed_in, project_id, questions["Chain Rule"]["id"], selected=1)
+    attempt(signed_in, project_id, questions["Gradient Descent"]["id"], selected=0)
+
+    cards = generated(signed_in, project_id, "flashcard", count=2)
+
+    assert [card["concept_name"] for card in cards] == ["Chain Rule", "Backpropagation"]
+    assert named["Chain Rule"]["id"] == cards[0]["concept_id"]
 
 
 def test_explicit_concepts_split_the_requested_count(signed_in, study_model):
@@ -196,6 +256,7 @@ def test_model_problems_are_reported_not_hidden(signed_in, study_model):
     unusable = generate(signed_in, project_id, "flashcard")
     assert unusable.status_code == 400
     assert "usable flashcard JSON for part 1 of 1" in unusable.json()["detail"]
+    assert study_model.generation_calls == study_model.calls
 
     study_model.replies = [json.dumps({"items": [{"concept_id": 1, "front": "Q", "back": "A", "sources": [999999]}]})]
     empty = generate(signed_in, project_id, "flashcard")
