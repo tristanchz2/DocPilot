@@ -68,9 +68,12 @@ export type TestChatResult = {
   raw_output?: string;
 };
 
+export type Expert = "basic" | "academic" | "requirement" | "enterprise";
+
 export type Project = {
   id: number;
   title: string;
+  expert: Expert;
   is_pinned: boolean;
   is_archived: boolean;
   created_at: string;
@@ -165,6 +168,118 @@ export type ChatMessage = {
   sources?: ChatSource[];
   answer_path?: ChatAnswerPath | null;
   isError?: boolean;
+};
+
+export type Concept = {
+  id: number;
+  project_id: number;
+  name: string;
+  description: string;
+  chunk_count: number;
+  document_ids: number[];
+  topic_id: number | null;
+  parent_id: number | null;
+  position: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ConceptTopic = {
+  id: number;
+  project_id: number;
+  name: string;
+  position: number;
+  created_at: string;
+};
+
+export type ConceptTree = {
+  topics: ConceptTopic[];
+  concepts: Concept[];
+};
+
+export type ConceptChunk = {
+  id: number;
+  document_id: number;
+  filename: string;
+  chunk_index: number;
+  content: string;
+  token_count: number;
+};
+
+export type StudyKind = "flashcard" | "quiz";
+
+export type StudySource = {
+  chunk_id: number;
+  document_id: number;
+  filename: string;
+  chunk_index: number;
+  content: string;
+};
+
+export type StudyItemStats = {
+  attempts: number;
+  correct: number;
+  last_correct: boolean | null;
+  last_attempt_at: string | null;
+};
+
+type StudyItemBase = {
+  id: number;
+  project_id: number;
+  concept_id: number;
+  concept_name: string;
+  sources: StudySource[];
+  stats: StudyItemStats;
+  starred: boolean;
+  mistake: boolean;
+  verified: boolean;
+  verification: string;
+  created_at: string;
+};
+
+export type StudyGenerateResult = {
+  items: StudyItem[];
+  dropped: number;
+  checked: boolean;
+};
+
+export type ConceptReview = {
+  concept_id: number;
+  text: string;
+  based_on: number;
+  wrong_count: number;
+  created_at: string;
+};
+
+export type FlashcardItem = StudyItemBase & {
+  kind: "flashcard";
+  payload: { front: string; back: string };
+};
+
+export type QuizItem = StudyItemBase & {
+  kind: "quiz";
+  payload: { question: string; options: string[]; answer?: number; explanation?: string };
+};
+
+export type StudyItem = FlashcardItem | QuizItem;
+
+export type StudyAttemptResult = {
+  correct: boolean;
+  answer: number | null;
+  explanation: string | null;
+  item: StudyItem;
+};
+
+export type ConceptProgress = {
+  concept_id: number;
+  name: string;
+  chunk_count: number;
+  flashcards: number;
+  quizzes: number;
+  attempts: number;
+  correct: number;
+  mastery: number | null;
+  last_attempt_at: string | null;
 };
 
 export type Ripple = {

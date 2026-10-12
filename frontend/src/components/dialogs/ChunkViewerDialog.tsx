@@ -7,12 +7,14 @@ import type {
 } from "../../types";
 import { apiRequest } from "../../api/client";
 import { useEscapeKey } from "../../hooks/useEscapeKey";
+import { GearSvg, CloseSvg, CheckSvg, LoaderSvg, AlertSvg } from "../common/Icons";
 
 const STAGES = [
   { key: "preprocessing", label: "Preprocessing", desc: "Format & Markdown Conversion" },
   { key: "chunking", label: "Chunking", desc: "Chonkie Splitting" },
   { key: "summary", label: "Summary", desc: "LLM Document Summary" },
   { key: "embedding", label: "Embedding", desc: "Vector Generation" },
+  { key: "concepts", label: "Concepts", desc: "Key Concept Extraction" },
 ];
 
 const STAGE_ORDER: Record<string, number> = {
@@ -20,7 +22,8 @@ const STAGE_ORDER: Record<string, number> = {
   chunking: 1,
   summary: 2,
   embedding: 3,
-  completed: 4,
+  concepts: 4,
+  completed: 5,
 };
 
 export function ChunkViewerDialog({
@@ -237,6 +240,8 @@ export function ChunkViewerDialog({
                     ? "Summarizing..."
                     : currentStage === "embedding"
                     ? "Embedding vectors..."
+                    : currentStage === "concepts"
+                    ? "Extracting concepts..."
                     : "Preprocessing..."}
                 </span>
               ) : (
@@ -245,7 +250,7 @@ export function ChunkViewerDialog({
             </small>
           </div>
           <button className="dialog-close" onClick={onClose} aria-label="Close">
-            ×
+            <CloseSvg />
           </button>
         </header>
 
@@ -282,7 +287,7 @@ export function ChunkViewerDialog({
                       <div className="pipeline-step-item" key={st.key}>
                         {idx > 0 && <div className={`pipeline-step-connector ${connectorClass}`} />}
                         <div className={`pipeline-step-circle ${circleClass}`}>
-                          {isFailed ? "✕" : isCompleted ? "✓" : isActive ? "⏳" : idx + 1}
+                          {isFailed ? <CloseSvg /> : isCompleted ? <CheckSvg /> : isActive ? <LoaderSvg /> : idx + 1}
                         </div>
                         <div className={`pipeline-step-label ${circleClass}`}>{st.label}</div>
                         <div className="pipeline-step-desc">{st.desc}</div>
@@ -294,7 +299,7 @@ export function ChunkViewerDialog({
                 {docStatus === "failed" && (
                   <div className="pipeline-alert-failed" role="alert">
                     <div className="pipeline-alert-title">
-                      <span>❌</span>
+                      <AlertSvg />
                       <span>Failed at {STAGES[STAGE_ORDER[currentStage] ?? 0]?.label || "Preprocessing"} stage</span>
                     </div>
                     <p className="pipeline-alert-msg">{errorMsg || error || "Document processing failed."}</p>
@@ -322,7 +327,7 @@ export function ChunkViewerDialog({
                               onOpenSettings();
                             }}
                           >
-                            ⚙️ Configure LLM in Settings
+                            <GearSvg /> Configure LLM in Settings
                           </button>
                         )}
                     </div>
@@ -342,7 +347,7 @@ export function ChunkViewerDialog({
             </div>
           ) : unsupported ? (
             <div className="chunk-error-banner" role="alert">
-              <div className="chunk-error-icon">⚠️</div>
+              <div className="chunk-error-icon"><AlertSvg /></div>
               <div className="chunk-error-text">
                 <h3>Unsupported File Format</h3>
                 <p>
@@ -363,7 +368,7 @@ export function ChunkViewerDialog({
             </div>
           ) : error ? (
             <div className="chunk-error-banner" role="alert">
-              <div className="chunk-error-icon">❌</div>
+              <div className="chunk-error-icon"><AlertSvg /></div>
               <div className="chunk-error-text">
                 <h3>Chunking Failed</h3>
                 <p>{error}</p>

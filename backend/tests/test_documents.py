@@ -120,6 +120,10 @@ def test_documents_user_isolation(signed_in, other_user):
     upload_res = signed_in.post(f"/api/projects/{p1_id}/documents", files=files)
     doc_id = upload_res.json()["document"]["id"]
 
+    other_project = signed_in.post("/api/projects", json={"title": "Elsewhere"}).json()["id"]
+    assert signed_in.delete(f"/api/projects/{other_project}/documents/{doc_id}").status_code == 404
+    assert signed_in.get(f"/api/projects/{p1_id}/documents/{doc_id}").status_code == 200
+
     # Switch to User 2
     other_user()
 

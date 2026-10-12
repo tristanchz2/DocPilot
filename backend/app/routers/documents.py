@@ -7,6 +7,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Re
 
 from ..core.upload_limit import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB
 from ..database import (
+    count_processing_documents,
+    count_unsorted_concepts,
     create_project_document,
     delete_project_document,
     fail_unfinished_documents,
@@ -17,6 +19,7 @@ from ..database import (
     list_project_documents,
     restart_failed_document,
     save_document_chunks,
+    save_document_concepts,
     update_project_document_status,
 )
 from ..dependencies import current_user
@@ -26,6 +29,8 @@ from ..schemas.document import (
     DocumentUploadResponse,
 )
 from ..services.chunking_service import chunk_markdown_with_chonkie
+from ..services.concept_service import embed_concepts, extract_concepts
+from ..services.concept_tree_service import organise_concepts
 from ..services.embedding_service import generate_embeddings_for_chunks
 from ..services.preprocessing import PreprocessingError, run_preprocessing
 from ..services.storage_service import StorageUnavailableError, storage_service
@@ -91,6 +96,16 @@ def _process_document_in_background(
         fail_unfinished_documents(
             f"Processing stopped unexpectedly ({e}). Retry to process the file again.", document_id
         )
+    _organise_when_idle(project_id, user_id)
+
+
+def _organise_when_idle(project_id: int, user_id: int) -> None:
+    if count_processing_documents(project_id) or not count_unsorted_concepts(project_id):
+        return
+    try:
+        organise_concepts(project_id, user_id, get_user_settings(user_id))
+    except Exception as e:
+        logger.warning("Couldn't organise the concept map for project %s: %s", project_id, e)
 
 
 def _process_document(
@@ -225,7 +240,7 @@ def _process_document(
                 "embedding": emb,
                 "summary": None,
             })
-        save_document_chunks(document_id, project_id, chunks_to_insert)
+        chunk_ids = save_document_chunks(document_id, project_id, chunks_to_insert)
     except Exception as e:
         logger.exception("Embedding failed for document %s: %s", document_id, e)
         update_project_document_status(
@@ -238,7 +253,47 @@ def _process_document(
         )
         return
 
-    # ── Stage 5: Completed ──
+    # ── Stage 5: Concepts ──
+    update_project_document_status(
+        document_id,
+        total_chunks=len(raw_chunks),
+        status="processing",
+        processing_stage="concepts",
+        summary=doc_summary,
+    )
+    try:
+        extracted = extract_concepts(chunk_texts, user_settings)
+        concept_embeddings = embed_concepts(extracted, user_settings)
+        save_document_concepts(
+            project_id,
+            document_id,
+            [
+                {
+                    "name": concept.name,
+                    "name_key": concept.key,
+                    "description": concept.description,
+                    "embedding": concept_embeddings[index] if index < len(concept_embeddings) else None,
+                    "chunk_ids": [chunk_ids[position] for position in sorted(concept.chunk_indices)],
+                }
+                for index, concept in enumerate(extracted)
+            ],
+        )
+    except Exception as e:
+        if isinstance(e, RuntimeError):
+            logger.warning("Concept extraction failed for document %s: %s", document_id, e)
+        else:
+            logger.exception("Concept extraction failed for document %s", document_id)
+        update_project_document_status(
+            document_id,
+            total_chunks=len(raw_chunks),
+            status="failed",
+            processing_stage="concepts",
+            summary=doc_summary,
+            error_message=f"Concept extraction failed: {e}",
+        )
+        return
+
+    # ── Stage 6: Completed ──
     update_project_document_status(
         document_id,
         total_chunks=len(raw_chunks),
@@ -418,7 +473,8 @@ def remove_document(
     user: dict = Depends(current_user),
 ):
     _verify_project_access(project_id, user["id"])
-    deleted = delete_project_document(document_id, user["id"])
+    doc = get_project_document(document_id, user["id"])
+    deleted = delete_project_document(document_id, user["id"]) if doc and doc["project_id"] == project_id else None
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

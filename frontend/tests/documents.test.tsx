@@ -141,3 +141,25 @@ describe("retrying a failed file", () => {
     expect(screen.getByRole("button", { name: "Retry notes.md" })).toBeEnabled();
   });
 });
+
+describe("processing stages", () => {
+  it("shows the concept extraction stage on the card and in the file view", async () => {
+    const document = makeDocument({ status: "processing", processing_stage: "concepts" });
+    mockApi({
+      extra: [
+        { method: "GET", path: "/api/projects/1/documents", body: [document] },
+        { method: "GET", path: "/api/projects/1/documents/7", body: document },
+      ],
+    });
+    renderFiles();
+
+    expect(await screen.findByText("Extracting concepts...")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "View chunks for notes.md" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Extracting concepts...")).toBeInTheDocument();
+    expect(within(dialog).getByText("Key Concept Extraction")).toBeInTheDocument();
+    expect(within(dialog).getByText(/Current Stage: Concepts/)).toBeInTheDocument();
+  });
+});

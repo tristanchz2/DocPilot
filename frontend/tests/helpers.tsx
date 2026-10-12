@@ -5,6 +5,7 @@ export function makeProject(overrides: Partial<Project> = {}): Project {
   return {
     id: 1,
     title: "Untitled project",
+    expert: "academic",
     is_pinned: false,
     is_archived: false,
     created_at: "2026-08-01T10:00:00Z",

@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shutil
@@ -91,6 +92,146 @@ class FakeChatModel:
 def chat_model(monkeypatch):
     model = FakeChatModel()
     monkeypatch.setattr("app.services.preprocessing.llm_markdown.chat_complete", model)
+    return model
+
+
+def concepts_from_prompt(prompt: str) -> str:
+    concepts = []
+    for match in re.finditer(r'<chunk index="(\d+)">\n(.*?)\n</chunk>', prompt, re.S):
+        index, text = int(match.group(1)), match.group(2)
+        first = next((line.strip().lstrip("#").strip() for line in text.splitlines() if line.strip()), f"Chunk {index}")
+        concepts.append({"name": first[:80], "description": f"Explained in chunk {index}.", "chunks": [index]})
+    return json.dumps({"concepts": concepts})
+
+
+class FakeConceptModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.extract = concepts_from_prompt
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        return self.extract(user)
+
+
+@pytest.fixture(autouse=True)
+def concept_model(monkeypatch):
+    model = FakeConceptModel()
+    monkeypatch.setattr("app.services.concept_service.chat_complete", model)
+    return model
+
+
+def tree_from_prompt(prompt: str) -> str:
+    ids = [int(match) for match in re.findall(r"^- (\d+):", prompt, re.M)]
+    return json.dumps({"topics": [{"name": "Course topics", "concepts": [{"id": concept_id, "children": []} for concept_id in ids]}]})
+
+
+class FakeTreeModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.extract = tree_from_prompt
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        return self.extract(user)
+
+
+@pytest.fixture(autouse=True)
+def tree_model(monkeypatch):
+    model = FakeTreeModel()
+    monkeypatch.setattr("app.services.concept_tree_service.chat_complete", model)
+    return model
+
+
+class FakeStudyModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.error: str | None = None
+        self.verify_error: str | None = None
+        self.unsupported: set[int] = set()
+        self.serial = 0
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if '"supported"' in system:
+            if self.verify_error:
+                raise RuntimeError(self.verify_error)
+            return self.verify(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        self.serial += 1
+        return self.generate("quiz" if '"question"' in system else "flashcard", user)
+
+    @property
+    def generation_calls(self) -> list[str]:
+        return [call for call in self.calls if not call.startswith("Check each item")]
+
+    def verify(self, prompt: str) -> str:
+        indexes = [int(match) for match in re.findall(r'<item index="(\d+)"', prompt)]
+        return json.dumps({"items": [
+            {"index": index, "supported": index not in self.unsupported,
+             "reason": "The passage doesn't say that." if index in self.unsupported else "Supported by the passage."}
+            for index in indexes
+        ]})
+
+    def generate(self, kind: str, prompt: str) -> str:
+        per_concept = int(re.search(r"^Make (\d+)", prompt).group(1))
+        items = []
+        for match in re.finditer(r'<concept id="(\d+)" name="([^"]*)">(.*?)</concept>', prompt, re.S):
+            concept_id, name, block = int(match.group(1)), match.group(2), match.group(3)
+            passage = int(re.search(r'<passage id="(\d+)"', block).group(1))
+            for number in range(1, per_concept + 1):
+                label = f"#{self.serial}-{number}"
+                if kind == "flashcard":
+                    items.append({"concept_id": concept_id, "front": f"What is {name}? {label}",
+                                  "back": f"{name} as explained in passage {passage}.", "sources": [passage]})
+                else:
+                    items.append({"concept_id": concept_id, "question": f"Which statement describes {name}? {label}",
+                                  "options": [f"The passage's definition of {name}", "An unrelated claim",
+                                              "The opposite of the passage", "A detail from another topic"],
+                                  "answer": 0, "explanation": f"Passage {passage} defines {name}.", "sources": [passage]})
+        return json.dumps({"items": items})
+
+
+@pytest.fixture(autouse=True)
+def study_model(monkeypatch):
+    model = FakeStudyModel()
+    monkeypatch.setattr("app.services.study_service.chat_complete", model)
+    return model
+
+
+class FakeReviewModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.reply = "You keep picking the option that describes the opposite direction. The passage says the step goes against the gradient. Next time, ask which way the loss decreases."
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        return self.reply
+
+
+@pytest.fixture(autouse=True)
+def review_model(monkeypatch):
+    model = FakeReviewModel()
+    monkeypatch.setattr("app.services.review_service.chat_complete", model)
     return model
 
 

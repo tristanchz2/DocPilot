@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS projects (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     title VARCHAR(200) NOT NULL,
+    expert VARCHAR(20) NOT NULL DEFAULT 'basic',
     is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
     is_archived BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -121,6 +122,101 @@ CREATE INDEX IF NOT EXISTS document_chunks_project_idx
 
 CREATE INDEX IF NOT EXISTS document_chunks_content_tsv_idx
     ON document_chunks USING gin(to_tsvector('english', content));
+
+CREATE TABLE IF NOT EXISTS concept_topics (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name VARCHAR(80) NOT NULL,
+    position INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS concepts (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name VARCHAR(80) NOT NULL,
+    name_key VARCHAR(120) NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    embedding vector,
+    topic_id BIGINT REFERENCES concept_topics(id) ON DELETE SET NULL,
+    parent_id BIGINT REFERENCES concepts(id) ON DELETE SET NULL,
+    position INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (project_id, name_key)
+);
+
+CREATE TABLE IF NOT EXISTS concept_chunks (
+    concept_id BIGINT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    chunk_id BIGINT NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
+    document_id BIGINT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+    PRIMARY KEY (concept_id, chunk_id)
+);
+
+CREATE INDEX IF NOT EXISTS concept_chunks_document_idx
+    ON concept_chunks (document_id);
+
+CREATE INDEX IF NOT EXISTS concept_chunks_chunk_idx
+    ON concept_chunks (chunk_id);
+
+CREATE INDEX IF NOT EXISTS concepts_topic_idx
+    ON concepts (topic_id);
+
+CREATE INDEX IF NOT EXISTS concepts_parent_idx
+    ON concepts (parent_id);
+
+CREATE TABLE IF NOT EXISTS study_items (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    concept_id BIGINT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    kind VARCHAR(20) NOT NULL CHECK (kind IN ('flashcard', 'quiz')),
+    payload JSONB NOT NULL,
+    starred BOOLEAN NOT NULL DEFAULT FALSE,
+    mistake BOOLEAN NOT NULL DEFAULT FALSE,
+    verified BOOLEAN NOT NULL DEFAULT FALSE,
+    verification TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS study_items_project_idx
+    ON study_items (project_id, kind, created_at);
+
+CREATE INDEX IF NOT EXISTS study_items_concept_idx
+    ON study_items (concept_id);
+
+CREATE TABLE IF NOT EXISTS study_item_sources (
+    item_id BIGINT NOT NULL REFERENCES study_items(id) ON DELETE CASCADE,
+    chunk_id BIGINT NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
+    PRIMARY KEY (item_id, chunk_id)
+);
+
+CREATE INDEX IF NOT EXISTS study_item_sources_chunk_idx
+    ON study_item_sources (chunk_id);
+
+CREATE TABLE IF NOT EXISTS study_attempts (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    item_id BIGINT NOT NULL REFERENCES study_items(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    correct BOOLEAN NOT NULL,
+    response JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS study_attempts_item_idx
+    ON study_attempts (item_id, created_at);
+
+CREATE TABLE IF NOT EXISTS concept_reviews (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    concept_id BIGINT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    based_on INT NOT NULL DEFAULT 0,
+    wrong_count INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS concept_reviews_concept_idx
+    ON concept_reviews (concept_id, created_at DESC);
 
 
 

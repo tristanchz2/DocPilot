@@ -11,6 +11,32 @@ def test_new_project_starts_unpinned_and_unarchived(signed_in):
     assert project["is_archived"] is False
 
 
+def test_new_projects_use_the_default_mode_and_accept_supported_modes(signed_in):
+    assert create_project(signed_in)["expert"] == "basic"
+    req_res = signed_in.post("/api/projects", json={"title": "Specs", "expert": "requirement"})
+    assert req_res.status_code == 201, req_res.text
+    assert req_res.json()["expert"] == "requirement"
+
+    acad_res = signed_in.post("/api/projects", json={"title": "Bio", "expert": "academic"})
+    assert acad_res.status_code == 201, acad_res.text
+    assert acad_res.json()["expert"] == "academic"
+
+    assert signed_in.post("/api/projects", json={"title": "Odd", "expert": "legal"}).status_code == 422
+
+
+def test_expert_cannot_be_changed_after_creation(signed_in):
+    project = create_project(signed_in)
+    assert project["expert"] == "basic"
+
+    response = signed_in.patch(f"/api/projects/{project['id']}", json={"expert": "academic"})
+    assert response.status_code == 400, response.text
+    assert "Project mode cannot be changed" in response.json()["detail"]
+
+    renamed = signed_in.patch(f"/api/projects/{project['id']}", json={"title": "Renamed"}).json()
+    assert renamed["expert"] == "basic"
+    assert renamed["title"] == "Renamed"
+
+
 def test_projects_are_listed_for_their_owner(signed_in):
     create_project(signed_in, "One")
     create_project(signed_in, "Two")
@@ -80,6 +106,28 @@ def test_project_can_be_deleted(signed_in):
     project = create_project(signed_in)
     assert signed_in.delete(f"/api/projects/{project['id']}").status_code == 204
     assert signed_in.get(f"/api/projects/{project['id']}").status_code == 404
+
+
+def test_deleting_a_project_removes_its_files_from_storage(signed_in):
+    import io
+
+    import pytest
+
+    from app.services.storage_service import storage_service
+
+    project = create_project(signed_in)
+    uploaded = signed_in.post(
+        f"/api/projects/{project['id']}/documents",
+        files={"file": ("notes.md", io.BytesIO(b"# Notes\n\nSome notes."), "text/markdown")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    key = uploaded.json()["document"]["storage_key"]
+    assert storage_service.download_file(key)
+
+    assert signed_in.delete(f"/api/projects/{project['id']}").status_code == 204
+
+    with pytest.raises(FileNotFoundError):
+        storage_service.download_file(key)
 
 
 def test_deleting_a_missing_project_is_a_404(signed_in):

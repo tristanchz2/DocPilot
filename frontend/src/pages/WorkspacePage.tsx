@@ -1,12 +1,15 @@
 import React from "react";
-import type { User, Project } from "../types";
+import type { User, Project, Expert } from "../types";
 import { apiRequest } from "../api/client";
+import { EXPERTS } from "../experts";
+import { CheckSvg, ChevronSvg } from "../components/common/Icons";
 import { useRoute, navigate, urls } from "../router";
 import { useAskDialog } from "../hooks/useAskDialog";
 import { Brand } from "../components/common/Brand";
 import { RippleButton } from "../components/common/RippleButton";
 import { ProfileDialog } from "../components/dialogs/ProfileDialog";
 import { SettingsDialog } from "../components/dialogs/SettingsDialog";
+import { CreateProjectDialog } from "../components/dialogs/CreateProjectDialog";
 import { ProjectPage } from "./ProjectPage/ProjectPage";
 
 export const SORT_OPTIONS: {
@@ -50,6 +53,7 @@ export function Workspace({
   const { confirm, dialog: askDialog } = useAskDialog();
   const [showProfile, setShowProfile] = React.useState(false);
   const [showSettings, setShowSettings] = React.useState(false);
+  const [showCreateDialog, setShowCreateDialog] = React.useState(false);
   const activeSort = SORT_OPTIONS.find((option) => option.id === sortId) ?? SORT_OPTIONS[0];
   const searchTerm = searchQuery.trim().toLowerCase();
   const matchedProjects = [
@@ -130,19 +134,15 @@ export function Workspace({
     }
   }, [route, projects, selectedProject?.id]);
 
-  async function createNewProject() {
+  async function handleCreateProject(title: string, expert: Expert) {
     setProjectError("");
-    try {
-      const project = await apiRequest<Project>("/api/projects", {
-        method: "POST",
-        body: JSON.stringify({ title: "Untitled project" }),
-      });
-      setProjects((current) => [project, ...current]);
-      setSelectedProject(project);
-      navigate(urls.project(project.id, "chat"));
-    } catch (reason) {
-      setProjectError(reason instanceof Error ? reason.message : "Unable to create the project.");
-    }
+    const project = await apiRequest<Project>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ title, expert }),
+    });
+    setProjects((current) => [project, ...current]);
+    setSelectedProject(project);
+    navigate(urls.project(project.id, "chat"));
   }
 
   async function openProject(projectId: number) {
@@ -192,13 +192,21 @@ export function Workspace({
   }
 
   function projectCard(project: Project) {
+    const profile = EXPERTS[project.expert] ?? EXPERTS.basic;
     return (
       <article
         className={`recent-card project-card ${project.is_pinned ? "pinned" : ""}`}
         key={project.id}
       >
         <div className="recent-card-top">
-          <span className="mini-book">AI</span>
+          <div className="project-card-badge-wrap">
+            <span className={`mini-book expert-${project.expert}`} title={profile.label}>
+              {profile.initial}
+            </span>
+            <span className={`project-mode-badge mode-${project.expert}`}>
+              {profile.short}
+            </span>
+          </div>
           <div className="project-card-actions">
             <button
               className={project.is_pinned ? "pin active" : "pin"}
@@ -213,7 +221,9 @@ export function Workspace({
         </div>
         <button className="project-card-open" onClick={() => openProject(project.id)}>
           <h3>{project.title}</h3>
-          <p>Updated {formatProjectDate(project.updated_at)}</p>
+          <p>
+            {profile.short} · Updated {formatProjectDate(project.updated_at)}
+          </p>
         </button>
       </article>
     );
@@ -317,7 +327,7 @@ export function Workspace({
                 aria-expanded={sortOpen}
                 onClick={() => setSortOpen((open) => !open)}
               >
-                {activeSort.label} <span>{"\u25be"}</span>
+                {activeSort.label} <span><ChevronSvg direction="down" /></span>
               </button>
               {sortOpen && (
                 <ul className="sort-options" role="menu">
@@ -333,13 +343,14 @@ export function Workspace({
                         }}
                       >
                         {option.label}
+                        {option.id === sortId && <CheckSvg />}
                       </button>
                     </li>
                   ))}
                 </ul>
               )}
             </div>
-            <RippleButton className="create-button" onClick={createNewProject}>
+            <RippleButton className="create-button" onClick={() => setShowCreateDialog(true)}>
               <span>+</span> Create new
             </RippleButton>
           </div>
@@ -370,7 +381,7 @@ export function Workspace({
           )}
           <div className="recent-grid">
             {!searchTerm && (
-              <button className="new-space" onClick={createNewProject}>
+              <button className="new-space" onClick={() => setShowCreateDialog(true)}>
                 <span>+</span>
                 <strong>Create new knowledge base</strong>
                 <small>Upload sources and ask your experts</small>
@@ -401,6 +412,12 @@ export function Workspace({
         />
       )}
       {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
+      {showCreateDialog && (
+        <CreateProjectDialog
+          onClose={() => setShowCreateDialog(false)}
+          onCreate={handleCreateProject}
+        />
+      )}
     </main>
   );
 }

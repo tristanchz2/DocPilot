@@ -1,37 +1,41 @@
 import React from "react";
 import type { ChatAnswerPath, ChatSource } from "../../types";
+import { ChevronSvg, DocumentSvg } from "../../components/common/Icons";
 
 export function SourcesAccordion({ sources, answerPath }: { sources: ChatSource[]; answerPath?: ChatAnswerPath | null }) {
   const [expanded, setExpanded] = React.useState(false);
   if (answerPath === "fulltext_direct" || answerPath === "fulltext_hierarchical") {
-    return <div className="chat-sources-accordion">Answered based on the full document.</div>;
+    return (
+      <div className="chat-sources-note">
+        <DocumentSvg />
+        Answered based on the full document.
+      </div>
+    );
   }
   if (!sources || sources.length === 0) return null;
 
   return (
-    <div className="chat-sources-accordion">
-      <button
-        type="button"
-        className="chat-sources-toggle"
-        onClick={() => setExpanded(!expanded)}
-      >
-        <span>📚 {sources.length} Cited Source{sources.length === 1 ? "" : "s"}</span>
-        <span className="sources-chevron">{expanded ? "▲" : "▼"}</span>
+    <div className="chat-sources">
+      <button type="button" className="chat-sources-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <DocumentSvg />
+        {sources.length} source{sources.length === 1 ? "" : "s"}
+        <ChevronSvg direction="down" />
       </button>
       {expanded && (
-        <div className="chat-sources-list">
-          {sources.map((s, idx) => (
-            <div className="chat-source-item" key={idx}>
+        <ul className="chat-sources-list">
+          {sources.map((source, index) => (
+            <li key={index}>
               <div className="source-item-header">
-                <strong>📄 {s.filename}</strong>
+                <strong>{source.filename}</strong>
                 <span className="source-chunk-tag">
-                  Chunk #{s.chunk_index} · Score {s.score}
+                  Chunk #{source.chunk_index}
+                  {typeof source.score === "number" ? ` · score ${source.score.toFixed(2)}` : ""}
                 </span>
               </div>
-              <p className="source-item-content">{s.content}</p>
-            </div>
+              <p className="source-item-content">{source.content}</p>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
     </div>
   );

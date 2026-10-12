@@ -1,7 +1,9 @@
 import React from "react";
 import type {
   User,
+  Expert,
   Project,
+  ProjectView,
   ProjectSource,
   DocumentResponse,
   ChatMessage,
@@ -11,10 +13,14 @@ import type {
 } from "../../types";
 import { API_URL, apiRequest, apiError } from "../../api/client";
 import { PanelHeader } from "../../components/common/PanelHeader";
-import { ChatSvg, FolderSvg } from "../../components/common/Icons";
+import { ChatSvg, FolderSvg, GearSvg, MapSvg, ArrowLeftSvg, CloseSvg } from "../../components/common/Icons";
+import { MindMapPanel } from "../../components/map/MindMapPanel";
+import { ExpertPlaceholder } from "../../components/experts/ExpertPlaceholder";
+import { EXPERTS, EXPERT_ORDER } from "../../experts";
 import { useAskDialog } from "../../hooks/useAskDialog";
 import { SettingsDialog } from "../../components/dialogs/SettingsDialog";
 import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
+import { StudyPanel } from "../../components/study/StudyPanel";
 import { SourcesAccordion } from "./SourcesAccordion";
 
 const MAX_UPLOAD_MB = 50;
@@ -25,6 +31,7 @@ const STAGE_LABELS: Record<string, string> = {
   chunking: "Chunking...",
   summary: "Summarizing...",
   embedding: "Embedding vectors...",
+  concepts: "Extracting concepts...",
   completed: "Ready",
 };
 
@@ -63,25 +70,26 @@ export function ProjectPage({
 }: {
   user: User;
   project: Project;
-  initialView?: "chat" | "files";
-  onViewChange?: (view: "chat" | "files") => void;
+  initialView?: ProjectView;
+  onViewChange?: (view: ProjectView) => void;
   onBack: () => void;
   onProjectUpdated: (project: Project) => void;
 }) {
   const [title, setTitle] = React.useState(project.title);
-  const [activeView, setActiveView] = React.useState<"chat" | "files">(initialView);
+  const [activeView, setActiveView] = React.useState<ProjectView>(initialView);
+  const [expert, setExpert] = React.useState<Expert>(project.expert);
+  const [expertError, setExpertError] = React.useState("");
   const [sources, setSources] = React.useState<ProjectSource[]>([]);
   const [sourcesLoading, setSourcesLoading] = React.useState(false);
   const [sourceError, setSourceError] = React.useState("");
   const [sourceQuery, setSourceQuery] = React.useState("");
   const [message, setMessage] = React.useState("");
   const [messages, setMessages] = React.useState<ChatMessage[]>([]);
-  const [savedOutputs, setSavedOutputs] = React.useState<ChatMessage[]>([]);
   const [isChatGenerating, setIsChatGenerating] = React.useState(false);
   const [showSettings, setShowSettings] = React.useState(false);
   const { confirm, dialog: askDialog } = useAskDialog();
   const [sourceUrl, setSourceUrl] = React.useState("");
-  const [panelWidths, setPanelWidths] = React.useState({ right: 360 });
+  const [panelWidths, setPanelWidths] = React.useState({ right: 420 });
   const [activeChunkFile, setActiveChunkFile] = React.useState<ProjectSource | null>(null);
   const [retryingIds, setRetryingIds] = React.useState<number[]>([]);
   const fileInput = React.useRef<HTMLInputElement>(null);
@@ -161,7 +169,11 @@ export function ProjectPage({
     setActiveView(initialView);
   }, [initialView]);
 
-  function switchView(view: "chat" | "files") {
+  React.useEffect(() => {
+    setExpert(project.expert);
+  }, [project.id, project.expert]);
+
+  function switchView(view: ProjectView) {
     setActiveView(view);
     onViewChange?.(view);
   }
@@ -465,7 +477,7 @@ export function ProjectPage({
             onClick={returnToProjects}
             aria-label="Back to projects"
           >
-            <span aria-hidden="true">←</span>
+            <span aria-hidden="true"><ArrowLeftSvg /></span>
             <b>Back</b>
           </button>
           <input
@@ -493,13 +505,19 @@ export function ProjectPage({
 
       <div
         ref={projectGrid}
-        className={`project-grid view-${activeView}`}
+        className={`project-grid view-${activeView} mode-${expert} ${expert === "basic" ? "no-right-panel" : ""}`}
         style={{
           "--right-panel-width": `${panelWidths.right}px`,
         } as React.CSSProperties}
       >
         {/* Left Navigation: LLM & File System */}
         <section className="project-panel kb-nav-panel">
+          <div className="kb-mode-badge-wrap" title={`Mode: ${EXPERTS[expert]?.label ?? expert}`}>
+            <span className={`kb-expert ${expert} active readonly`} aria-label={`Mode: ${EXPERTS[expert]?.label ?? expert}`}>
+              {EXPERTS[expert]?.initial}
+            </span>
+          </div>
+          <div className="kb-nav-divider" aria-hidden="true" />
           <div className="kb-nav-buttons" role="tablist" aria-label="Views">
             <button
               type="button"
@@ -523,13 +541,38 @@ export function ProjectPage({
             >
               <FolderSvg className="kb-btn-svg" />
             </button>
+            {expert === "academic" && (
+              <button
+                type="button"
+                role="tab"
+                aria-label="Mind Map"
+                aria-selected={activeView === "map"}
+                className={`kb-btn ${activeView === "map" ? "active" : ""}`}
+                onClick={() => switchView("map")}
+                title="Mind Map"
+              >
+                <MapSvg className="kb-btn-svg" />
+              </button>
+            )}
           </div>
         </section>
 
-        {activeView === "chat" ? (
+        {activeView === "map" ? (
+          <MindMapPanel projectId={project.id} title={title} onOpenSettings={() => setShowSettings(true)} />
+        ) : activeView === "chat" ? (
           <>
             <section className="project-panel chat-panel">
-              <PanelHeader title="Chat" action="⋮" />
+              <PanelHeader title="Chat">
+                <span className={`expert-chip ${expert}`}>
+                  <i aria-hidden="true">{EXPERTS[expert]?.initial}</i>
+                  {EXPERTS[expert]?.label} Mode
+                </span>
+              </PanelHeader>
+              {expertError && (
+                <div className="study-error chat-banner" role="alert">
+                  {expertError}
+                </div>
+              )}
               <div
                 ref={chatContentRef}
                 className={`chat-content ${messages.length ? "has-messages" : ""}`}
@@ -541,8 +584,8 @@ export function ProjectPage({
                         className={`chat-message ${item.role} ${item.isError ? "error" : ""}`}
                         key={item.id}
                       >
-                        <span>
-                          {item.role === "assistant" ? "EA" : user.username.charAt(0).toUpperCase()}
+                        <span className={item.role === "assistant" ? `chat-avatar ${expert}` : "chat-avatar user"}>
+                          {item.role === "assistant" ? EXPERTS[expert].initial : user.username.charAt(0).toUpperCase()}
                         </span>
                         <div className="chat-message-body">
                           <p>{item.text}</p>
@@ -552,7 +595,7 @@ export function ProjectPage({
                               className="chat-fix-btn"
                               onClick={() => setShowSettings(true)}
                             >
-                              ⚙️ Configure LLM in Settings
+                              <GearSvg /> Configure LLM in Settings
                             </button>
                           )}
                           {!item.isError && (
@@ -563,7 +606,7 @@ export function ProjectPage({
                     ))}
                     {isChatGenerating && (
                       <article className="chat-message assistant generating">
-                        <span>EA</span>
+                        <span className={`chat-avatar ${expert}`}>{EXPERTS[expert].initial}</span>
                         <div className="chat-generating-indicator">
                           <span className="generating-pulse" />
                           <span>Searching knowledge base &amp; generating grounded answer...</span>
@@ -574,24 +617,24 @@ export function ProjectPage({
                   </div>
                 ) : (
                   <div className="project-intro">
-                    <span className="project-book">
-                      EA
-                      <i />
-                    </span>
-                    <p className="intro-kicker">MULTI-EXPERT WORKSPACE</p>
                     <h1>{title}</h1>
                     <p>
-                      {sources.length} source{sources.length === 1 ? "" : "s"} · Academic, Requirement &amp;
-                      Enterprise experts ready
+                      {sources.length} source{sources.length === 1 ? "" : "s"} · {EXPERTS[expert]?.label} Mode
                     </p>
-                    <div className="intro-hint">
-                      <span>✦</span>
-                      <div>
-                        <strong>Start with a question</strong>
-                        <small>
-                          Your experts will compare evidence, surface conflicts, and build one trusted answer.
-                        </small>
-                      </div>
+                    <p className="intro-lead">{EXPERTS[expert].intro}</p>
+                    <div className="intro-suggestions" aria-label="Suggested questions">
+                      {EXPERTS[expert].suggestions(sources[0]?.name).map((suggestion) => (
+                        <button
+                          type="button"
+                          key={suggestion}
+                          onClick={() => {
+                            setMessage(suggestion);
+                            textareaRef.current?.focus();
+                          }}
+                        >
+                          {suggestion}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -622,7 +665,7 @@ export function ProjectPage({
                     {sources.length} source{sources.length === 1 ? "" : "s"}
                   </span>
                   <span>·</span>
-                  <span>Hybrid RAG</span>
+                  <span>Hybrid retrieval</span>
                 </div>
                 <button
                   onClick={sendMessage}
@@ -634,42 +677,29 @@ export function ProjectPage({
               </div>
             </section>
 
-            <div
-              className="panel-resizer"
-              role="separator"
-              aria-label="Resize expert studio panel"
-              aria-orientation="vertical"
-              aria-valuemin={280}
-              aria-valuenow={panelWidths.right}
-              tabIndex={0}
-              onPointerDown={(event) => startResize("right", event)}
-              onKeyDown={(event) => resizeWithKeyboard("right", event)}
-            >
-              <span />
-            </div>
+            {expert !== "basic" && (
+              <>
+                <div
+                  className="panel-resizer"
+                  role="separator"
+                  aria-label="Resize study panel"
+                  aria-orientation="vertical"
+                  aria-valuemin={280}
+                  aria-valuenow={panelWidths.right}
+                  tabIndex={0}
+                  onPointerDown={(event) => startResize("right", event)}
+                  onKeyDown={(event) => resizeWithKeyboard("right", event)}
+                >
+                  <span />
+                </div>
 
-            <section className="project-panel studio-panel">
-              <PanelHeader title="Expert Studio" />
-              <div className="studio-output">
-                {savedOutputs.length ? (
-                  <div className="output-list">
-                    <p className="studio-label">SAVED OUTPUTS</p>
-                    {savedOutputs.map((output) => (
-                      <article key={output.id}>
-                        <span>EA</span>
-                        <p>{output.text}</p>
-                      </article>
-                    ))}
-                  </div>
+                {expert === "academic" ? (
+                  <StudyPanel projectId={project.id} onOpenSettings={() => setShowSettings(true)} />
                 ) : (
-                  <div className="studio-empty">
-                    <span>✦</span>
-                    <strong>Expert outputs will be saved here</strong>
-                    <p>Saved expert outputs and notes will appear here.</p>
-                  </div>
+                  <ExpertPlaceholder expert={expert} />
                 )}
-              </div>
-            </section>
+              </>
+            )}
           </>
         ) : (
           <section className="project-panel files-panel">
@@ -696,7 +726,7 @@ export function ProjectPage({
                     onClick={() => setSourceQuery("")}
                     aria-label="Clear filter"
                   >
-                    ×
+                    <CloseSvg />
                   </button>
                 )}
               </div>
@@ -764,7 +794,7 @@ export function ProjectPage({
                           aria-label={`Delete ${source.name}`}
                           title="Delete file"
                         >
-                          ×
+                          <CloseSvg />
                         </button>
                       </div>
                       <div className="fs-card-name" title={source.name}>
@@ -799,6 +829,8 @@ export function ProjectPage({
                               ? "Summarizing..."
                               : source.processing_stage === "embedding"
                               ? "Embedding..."
+                              : source.processing_stage === "concepts"
+                              ? "Extracting concepts..."
                               : "Preprocessing..."}
                           </span>
                         ) : (

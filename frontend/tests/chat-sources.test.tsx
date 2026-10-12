@@ -35,20 +35,20 @@ it.each([
   await waitFor(() => expect(screen.getByText(error ? "Generation failed" : "Reply text")).toBeInTheDocument());
   if (full) {
     expect(screen.getByText(fullDocumentLabel)).toBeInTheDocument();
-    expect(screen.queryByText(/Cited Source/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /sources?$/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/Chunk #/)).not.toBeInTheDocument();
     expect(screen.queryByText("Evidence 0")).not.toBeInTheDocument();
   } else if (empty || error) {
     expect(screen.queryByText(fullDocumentLabel)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Cited Source/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /sources?$/ })).not.toBeInTheDocument();
   } else {
     expect(screen.queryByText(fullDocumentLabel)).not.toBeInTheDocument();
-    const toggle = screen.getByRole("button", { name: /2 Cited Sources/ });
+    const toggle = screen.getByRole("button", { name: /2 sources/ });
     expect(screen.queryByText("Evidence 0")).not.toBeInTheDocument();
     await userEvent.click(toggle);
     expect(screen.getByText("Evidence 0")).toBeInTheDocument();
     expect(screen.getByText("Evidence 1")).toBeInTheDocument();
-    expect(screen.getAllByText("📄 a.md")).toHaveLength(2);
+    expect(screen.getAllByText("a.md")).toHaveLength(2);
     await userEvent.click(toggle);
     expect(screen.queryByText("Evidence 0")).not.toBeInTheDocument();
   }
