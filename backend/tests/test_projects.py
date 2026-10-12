@@ -11,26 +11,30 @@ def test_new_project_starts_unpinned_and_unarchived(signed_in):
     assert project["is_archived"] is False
 
 
-def test_new_projects_use_the_academic_expert(signed_in):
-    assert create_project(signed_in)["expert"] == "academic"
-    response = signed_in.post("/api/projects", json={"title": "Specs", "expert": "requirement"})
-    assert response.status_code == 201, response.text
-    assert response.json()["expert"] == "requirement"
+def test_new_projects_use_the_default_mode_and_accept_supported_modes(signed_in):
+    assert create_project(signed_in)["expert"] == "basic"
+    req_res = signed_in.post("/api/projects", json={"title": "Specs", "expert": "requirement"})
+    assert req_res.status_code == 201, req_res.text
+    assert req_res.json()["expert"] == "requirement"
+
+    acad_res = signed_in.post("/api/projects", json={"title": "Bio", "expert": "academic"})
+    assert acad_res.status_code == 201, acad_res.text
+    assert acad_res.json()["expert"] == "academic"
+
     assert signed_in.post("/api/projects", json={"title": "Odd", "expert": "legal"}).status_code == 422
 
 
-def test_expert_can_be_switched(signed_in):
+def test_expert_cannot_be_changed_after_creation(signed_in):
     project = create_project(signed_in)
+    assert project["expert"] == "basic"
 
-    response = signed_in.patch(f"/api/projects/{project['id']}", json={"expert": "enterprise"})
+    response = signed_in.patch(f"/api/projects/{project['id']}", json={"expert": "academic"})
+    assert response.status_code == 400, response.text
+    assert "Project mode cannot be changed" in response.json()["detail"]
 
-    assert response.status_code == 200, response.text
-    assert response.json()["expert"] == "enterprise"
-    assert signed_in.get(f"/api/projects/{project['id']}").json()["expert"] == "enterprise"
-    assert [item["expert"] for item in signed_in.get("/api/projects").json()] == ["enterprise"]
-    assert signed_in.patch(f"/api/projects/{project['id']}", json={"expert": "legal"}).status_code == 422
     renamed = signed_in.patch(f"/api/projects/{project['id']}", json={"title": "Renamed"}).json()
-    assert renamed["expert"] == "enterprise"
+    assert renamed["expert"] == "basic"
+    assert renamed["title"] == "Renamed"
 
 
 def test_projects_are_listed_for_their_owner(signed_in):

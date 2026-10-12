@@ -220,9 +220,6 @@ export function QuizRunner({
         </button>
         <span>
           {index + 1} / {items.length}
-          <span className="study-stat">
-            {question.stats.attempts ? ` · ${question.stats.correct}/${question.stats.attempts} correct` : " · not answered yet"}
-          </span>
         </span>
         <button type="button" onClick={() => move(1)} disabled={items.length < 2} aria-label="Next">
           <ChevronSvg direction="right" />

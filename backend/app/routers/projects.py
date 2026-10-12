@@ -48,7 +48,15 @@ def patch_project(project_id: int, payload: ProjectUpdateRequest, user: dict = D
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Provide a title, pinned state or archived state to update",
         )
-    project = update_project(project_id, user["id"], payload.title, payload.is_pinned, payload.is_archived, payload.expert)
+    existing = find_project_by_id(project_id, user["id"])
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    if payload.expert is not None and payload.expert != existing["expert"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Project mode cannot be changed once created.",
+        )
+    project = update_project(project_id, user["id"], payload.title, payload.is_pinned, payload.is_archived, None)
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     return project

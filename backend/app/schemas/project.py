@@ -2,12 +2,12 @@ from datetime import datetime
 from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
-Expert = Literal["academic", "requirement", "enterprise"]
+Expert = Literal["basic", "academic", "requirement", "enterprise"]
 
 
 class ProjectCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
-    expert: Expert = "academic"
+    expert: Expert = "basic"
 
     @field_validator("title")
     @classmethod
@@ -41,3 +41,5 @@ class ProjectResponse(BaseModel):
     is_archived: bool
     created_at: datetime
     updated_at: datetime
+
+

@@ -1,8 +1,7 @@
 import React from "react";
 import type { FlashcardItem, StudyAttemptResult } from "../../types";
 import { apiRequest } from "../../api/client";
-import { CheckSvg, ChevronSvg, StarSvg, TrashSvg, SparkSvg } from "../common/Icons";
-import { SourceNote } from "./SourceNote";
+import { ChevronSvg, StarSvg, TrashSvg, SparkSvg } from "../common/Icons";
 
 const RATINGS = [
   ["again", "Again"],
@@ -47,6 +46,7 @@ export function FlashcardDeck({
   const [rating, setRating] = React.useState(false);
   const [finished, setFinished] = React.useState(false);
   const [round, setRound] = React.useState({ rated: 0, good: 0 });
+  const [cardStates, setCardStates] = React.useState<Record<number, "correct" | "incorrect">>({});
 
   React.useEffect(() => {
     if (index >= items.length) setIndex(0);
@@ -98,17 +98,22 @@ export function FlashcardDeck({
     setFlipped(false);
     setFinished(false);
     setRound({ rated: 0, good: 0 });
+    setCardStates({});
   }
 
   async function rate(value: (typeof RATINGS)[number][0]) {
     setRating(true);
+    const good = value === "good" || value === "easy";
+    setCardStates((current) => ({
+      ...current,
+      [card.id]: good ? "correct" : "incorrect",
+    }));
     try {
       const result = await apiRequest<StudyAttemptResult>(
         `/api/projects/${projectId}/study/items/${card.id}/attempts`,
         { method: "POST", body: JSON.stringify({ rating: value }) }
       );
       onAnswered(result);
-      const good = value === "good" || value === "easy";
       setRound((current) => ({ rated: current.rated + 1, good: current.good + (good ? 1 : 0) }));
       if (last) {
         setFlipped(false);
@@ -152,6 +157,29 @@ export function FlashcardDeck({
     </div>
   );
 
+  const currentCardState = cardStates[card.id] ?? (
+    card.stats.last_correct === true
+      ? "correct"
+      : card.stats.last_correct === false
+      ? "incorrect"
+      : null
+  );
+
+  const cardHeader = (
+    <div className="study-card-top">
+      <div className="study-card-top-left">
+        <span className="study-concept" onClick={(event) => event.stopPropagation()}>{card.concept_name}</span>
+        {currentCardState === "correct" && (
+          <span className="study-card-status correct" aria-label="Correct" title="Correct (✓)">✓</span>
+        )}
+        {currentCardState === "incorrect" && (
+          <span className="study-card-status incorrect" aria-label="Incorrect" title="Incorrect (✕)">✕</span>
+        )}
+      </div>
+      {actions}
+    </div>
+  );
+
   return (
     <>
       <div
@@ -171,32 +199,19 @@ export function FlashcardDeck({
       >
         <div className="study-flip-inner">
           <div className="study-card study-face front" aria-hidden={flipped} inert={flipped}>
-            <div className="study-card-top">
-              <span className="study-concept">{card.concept_name}</span>
-              {actions}
-            </div>
-            <p className="study-card-text">{card.payload.front}</p>
+            {cardHeader}
+            <p className="study-card-text" onClick={(event) => event.stopPropagation()}>{card.payload.front}</p>
             <span className="study-card-hint">Click to reveal the answer</span>
           </div>
           <div className="study-card study-face back" aria-hidden={!flipped} inert={!flipped}>
-            <div className="study-card-top">
-              <span className="study-concept">{card.concept_name}</span>
-              {actions}
-            </div>
-            <p className="study-card-text">{card.payload.back}</p>
-            {card.verified && (
-              <p className="study-verified">
-                <CheckSvg />
-                <span>Checked against the source: {card.verification}</span>
-              </p>
-            )}
-            <SourceNote sources={card.sources} />
+            {cardHeader}
+            <p className="study-card-text" onClick={(event) => event.stopPropagation()}>{card.payload.back}</p>
           </div>
         </div>
       </div>
-      <div className={`study-ratings ${flipped ? "open" : ""}`} role="group" aria-label="How well did you know it?">
+      <div className="study-ratings" role="group" aria-label="How well did you know it?">
         {RATINGS.map(([value, label]) => (
-          <button type="button" key={value} data-rating={value} disabled={rating || !flipped} onClick={() => rate(value)}>
+          <button type="button" key={value} data-rating={value} disabled={rating} onClick={() => rate(value)}>
             {label}
           </button>
         ))}
@@ -207,9 +222,6 @@ export function FlashcardDeck({
         </button>
         <span>
           {index + 1} / {items.length}
-          <span className="study-stat">
-            {card.stats.attempts ? ` · ${card.stats.correct}/${card.stats.attempts} correct` : " · not practised yet"}
-          </span>
         </span>
         <button type="button" onClick={() => move(1)} disabled={items.length < 2} aria-label="Next card">
           <ChevronSvg direction="right" />

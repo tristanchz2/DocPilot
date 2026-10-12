@@ -79,7 +79,7 @@ def initialize_database() -> None:
                 id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 title VARCHAR(200) NOT NULL,
-                expert VARCHAR(20) NOT NULL DEFAULT 'academic',
+                expert VARCHAR(20) NOT NULL DEFAULT 'basic',
                 is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
                 is_archived BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -88,7 +88,7 @@ def initialize_database() -> None:
             """
         )
         connection.execute(
-            "ALTER TABLE projects ADD COLUMN IF NOT EXISTS expert VARCHAR(20) NOT NULL DEFAULT 'academic'"
+            "ALTER TABLE projects ADD COLUMN IF NOT EXISTS expert VARCHAR(20) NOT NULL DEFAULT 'basic'"
         )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS projects_user_updated_idx ON projects (user_id, updated_at DESC)"
@@ -405,7 +405,7 @@ def find_project_by_id(project_id: int, user_id: int) -> dict | None:
         ).fetchone()
 
 
-def create_project(user_id: int, title: str, expert: str = "academic") -> dict:
+def create_project(user_id: int, title: str, expert: str = "basic") -> dict:
     with connect() as connection:
         return connection.execute(
             f"""INSERT INTO projects (user_id, title, expert)

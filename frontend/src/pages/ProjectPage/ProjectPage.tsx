@@ -89,7 +89,7 @@ export function ProjectPage({
   const [showSettings, setShowSettings] = React.useState(false);
   const { confirm, dialog: askDialog } = useAskDialog();
   const [sourceUrl, setSourceUrl] = React.useState("");
-  const [panelWidths, setPanelWidths] = React.useState({ right: 360 });
+  const [panelWidths, setPanelWidths] = React.useState({ right: 420 });
   const [activeChunkFile, setActiveChunkFile] = React.useState<ProjectSource | null>(null);
   const [retryingIds, setRetryingIds] = React.useState<number[]>([]);
   const fileInput = React.useRef<HTMLInputElement>(null);
@@ -172,24 +172,6 @@ export function ProjectPage({
   React.useEffect(() => {
     setExpert(project.expert);
   }, [project.id, project.expert]);
-
-  async function switchExpert(next: Expert) {
-    if (next === expert) return;
-    const previous = expert;
-    setExpert(next);
-    setExpertError("");
-    if (project.id === 0) return;
-    try {
-      const updated = await apiRequest<Project>(`/api/projects/${project.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ expert: next }),
-      });
-      onProjectUpdated(updated);
-    } catch (err) {
-      setExpert(previous);
-      setExpertError(err instanceof Error ? err.message : "Couldn't switch expert.");
-    }
-  }
 
   function switchView(view: ProjectView) {
     setActiveView(view);
@@ -523,28 +505,17 @@ export function ProjectPage({
 
       <div
         ref={projectGrid}
-        className={`project-grid view-${activeView}`}
+        className={`project-grid view-${activeView} mode-${expert} ${expert === "basic" ? "no-right-panel" : ""}`}
         style={{
           "--right-panel-width": `${panelWidths.right}px`,
         } as React.CSSProperties}
       >
         {/* Left Navigation: LLM & File System */}
         <section className="project-panel kb-nav-panel">
-          <div className="kb-experts" role="radiogroup" aria-label="Expert">
-            {EXPERT_ORDER.map((key) => (
-              <button
-                type="button"
-                role="radio"
-                key={key}
-                aria-checked={expert === key}
-                aria-label={EXPERTS[key].label}
-                title={EXPERTS[key].label}
-                className={`kb-expert ${key} ${expert === key ? "active" : ""}`}
-                onClick={() => switchExpert(key)}
-              >
-                {EXPERTS[key].initial}
-              </button>
-            ))}
+          <div className="kb-mode-badge-wrap" title={`Mode: ${EXPERTS[expert]?.label ?? expert}`}>
+            <span className={`kb-expert ${expert} active readonly`} aria-label={`Mode: ${EXPERTS[expert]?.label ?? expert}`}>
+              {EXPERTS[expert]?.initial}
+            </span>
           </div>
           <div className="kb-nav-divider" aria-hidden="true" />
           <div className="kb-nav-buttons" role="tablist" aria-label="Views">
@@ -570,17 +541,19 @@ export function ProjectPage({
             >
               <FolderSvg className="kb-btn-svg" />
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-label="Mind Map"
-              aria-selected={activeView === "map"}
-              className={`kb-btn ${activeView === "map" ? "active" : ""}`}
-              onClick={() => switchView("map")}
-              title="Mind Map"
-            >
-              <MapSvg className="kb-btn-svg" />
-            </button>
+            {expert === "academic" && (
+              <button
+                type="button"
+                role="tab"
+                aria-label="Mind Map"
+                aria-selected={activeView === "map"}
+                className={`kb-btn ${activeView === "map" ? "active" : ""}`}
+                onClick={() => switchView("map")}
+                title="Mind Map"
+              >
+                <MapSvg className="kb-btn-svg" />
+              </button>
+            )}
           </div>
         </section>
 
@@ -591,8 +564,8 @@ export function ProjectPage({
             <section className="project-panel chat-panel">
               <PanelHeader title="Chat">
                 <span className={`expert-chip ${expert}`}>
-                  <i aria-hidden="true">{EXPERTS[expert].initial}</i>
-                  {EXPERTS[expert].label}
+                  <i aria-hidden="true">{EXPERTS[expert]?.initial}</i>
+                  {EXPERTS[expert]?.label} Mode
                 </span>
               </PanelHeader>
               {expertError && (
@@ -646,7 +619,7 @@ export function ProjectPage({
                   <div className="project-intro">
                     <h1>{title}</h1>
                     <p>
-                      {sources.length} source{sources.length === 1 ? "" : "s"} · {EXPERTS[expert].label}
+                      {sources.length} source{sources.length === 1 ? "" : "s"} · {EXPERTS[expert]?.label} Mode
                     </p>
                     <p className="intro-lead">{EXPERTS[expert].intro}</p>
                     <div className="intro-suggestions" aria-label="Suggested questions">
@@ -704,24 +677,28 @@ export function ProjectPage({
               </div>
             </section>
 
-            <div
-              className="panel-resizer"
-              role="separator"
-              aria-label="Resize study panel"
-              aria-orientation="vertical"
-              aria-valuemin={280}
-              aria-valuenow={panelWidths.right}
-              tabIndex={0}
-              onPointerDown={(event) => startResize("right", event)}
-              onKeyDown={(event) => resizeWithKeyboard("right", event)}
-            >
-              <span />
-            </div>
+            {expert !== "basic" && (
+              <>
+                <div
+                  className="panel-resizer"
+                  role="separator"
+                  aria-label="Resize study panel"
+                  aria-orientation="vertical"
+                  aria-valuemin={280}
+                  aria-valuenow={panelWidths.right}
+                  tabIndex={0}
+                  onPointerDown={(event) => startResize("right", event)}
+                  onKeyDown={(event) => resizeWithKeyboard("right", event)}
+                >
+                  <span />
+                </div>
 
-            {expert === "academic" ? (
-              <StudyPanel projectId={project.id} onOpenSettings={() => setShowSettings(true)} />
-            ) : (
-              <ExpertPlaceholder expert={expert} />
+                {expert === "academic" ? (
+                  <StudyPanel projectId={project.id} onOpenSettings={() => setShowSettings(true)} />
+                ) : (
+                  <ExpertPlaceholder expert={expert} />
+                )}
+              </>
             )}
           </>
         ) : (

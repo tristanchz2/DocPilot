@@ -68,7 +68,7 @@ export type TestChatResult = {
   raw_output?: string;
 };
 
-export type Expert = "academic" | "requirement" | "enterprise";
+export type Expert = "basic" | "academic" | "requirement" | "enterprise";
 
 export type Project = {
   id: number;

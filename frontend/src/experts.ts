@@ -12,11 +12,26 @@ export type ExpertProfile = {
   suggestions: (file?: string) => string[];
 };
 
-export const EXPERT_ORDER: Expert[] = ["academic", "requirement", "enterprise"];
+export const EXPERT_ORDER: Expert[] = ["basic", "academic", "requirement"];
 
 export const EXPERTS: Record<Expert, ExpertProfile> = {
+  basic: {
+    label: "Basic",
+    short: "Basic",
+    initial: "B",
+    tagline: "Standard knowledge base without specialized modes.",
+    intro: "Ask questions about your uploaded documents or chat directly.",
+    available: true,
+    note: "Standard knowledge base without specialized study or analysis modes.",
+    coming: [],
+    suggestions: (file) => [
+      `Summarize the key points in ${file ?? "the uploaded files"}`,
+      "What are the main topics discussed?",
+      "Can you explain the main conclusions?",
+    ],
+  },
   academic: {
-    label: "Academic Expert",
+    label: "Academic",
     short: "Academic",
     initial: "A",
     tagline: "Understand, practise and revise your course material.",
@@ -31,7 +46,7 @@ export const EXPERTS: Record<Expert, ExpertProfile> = {
     ],
   },
   requirement: {
-    label: "Requirement Expert",
+    label: "Requirement",
     short: "Requirement",
     initial: "R",
     tagline: "Extracts requirements from URS and SRS documents and flags contradictions.",
@@ -69,3 +84,4 @@ export const EXPERTS: Record<Expert, ExpertProfile> = {
     ],
   },
 };
+

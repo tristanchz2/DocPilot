@@ -5,7 +5,10 @@ import { ProjectPage } from "../src/main";
 import type { ConceptProgress, FlashcardItem, QuizItem, StudyAttemptResult } from "../src/main";
 import { makeProject, makeUser, mockApi } from "./helpers";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 const PROGRESS: ConceptProgress[] = [
   { concept_id: 1, name: "Gradient Descent", chunk_count: 2, flashcards: 1, quizzes: 1, attempts: 3, correct: 2, mastery: 0.67, last_attempt_at: "2026-10-10T08:00:00Z" },
@@ -71,13 +74,30 @@ async function openCountPicker() {
   return screen.findByRole("menu", { name: "How many to generate" });
 }
 
+async function openFlashcards(setIndex?: number) {
+  await userEvent.click(await screen.findByRole("button", { name: /Flashcards/ }));
+  if (setIndex !== undefined) {
+    const setBtn = await screen.findByRole("button", { name: new RegExp(`Set ${setIndex}`) });
+    await userEvent.click(setBtn);
+  }
+}
+
+async function openQuiz(setIndex?: number) {
+  await userEvent.click(await screen.findByRole("button", { name: /Quiz/ }));
+  if (setIndex !== undefined) {
+    const setBtn = await screen.findByRole("button", { name: new RegExp(`Set ${setIndex}`) });
+    await userEvent.click(setBtn);
+  }
+}
+
 describe("study panel", () => {
   it("summarises progress and generates flashcards with the chosen count", async () => {
     const api = renderStudy([], PROGRESS, [
       { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: { items: [card()], dropped: 0, checked: true } },
     ]);
 
-    expect(await screen.findByText("2 concepts · 1 practised · 67% correct")).toBeInTheDocument();
+    expect(await screen.findByText("2 Concepts")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Flashcards/ }));
     expect(screen.getByText("No flashcards yet")).toBeInTheDocument();
 
     const menu = await openCountPicker();
@@ -92,6 +112,7 @@ describe("study panel", () => {
     renderStudy([], PROGRESS, [
       { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: { items: [card()], dropped: 2, checked: true } },
     ]);
+    await userEvent.click(await screen.findByRole("button", { name: /Flashcards/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Generate 5 flashcards" }));
 
     const notice = await screen.findByRole("status");
@@ -118,16 +139,32 @@ describe("study panel", () => {
     expect(screen.getByRole("status")).toHaveTextContent("1 flashcard added, each checked against its source passages.");
   });
 
-  it("shows how a card was checked against the source", async () => {
+  it("shows clean card back without verification message or source notes", async () => {
     renderStudy([card({ verified: true, verification: "The passage says the loss is minimised by stepping against the gradient." })]);
 
+    await openFlashcards(1);
     await userEvent.click(await screen.findByRole("button", { name: "Show the answer" }));
 
-    expect(screen.getByText(/Checked against the source: The passage says the loss/)).toBeInTheDocument();
+    expect(screen.getByText("The loss, by stepping against the gradient.")).toBeInTheDocument();
+    expect(screen.queryByText(/Checked against the source/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/From /)).not.toBeInTheDocument();
+  });
+
+  it("does not flip card when clicking text so text can be selected freely", async () => {
+    renderStudy([card()]);
+    await openFlashcards(1);
+    const textEl = await screen.findByText("What does gradient descent minimise?");
+
+    await userEvent.click(textEl);
+    expect(screen.getByRole("button", { name: "Show the answer" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Show the answer" }));
+    expect(screen.getByRole("button", { name: "Show the question" })).toBeInTheDocument();
   });
 
   it("accepts a custom count and caps it at 20", async () => {
     renderStudy([]);
+    await userEvent.click(await screen.findByRole("button", { name: /Flashcards/ }));
     await screen.findByRole("button", { name: "Generate 5 flashcards" });
 
     let menu = await openCountPicker();
@@ -148,18 +185,17 @@ describe("study panel", () => {
       explanation: null,
       item: card({ stats: { attempts: 1, correct: 1, last_correct: true, last_attempt_at: "2026-10-10T09:00:00Z" } }),
     };
-    const second = card({ id: 101, payload: { front: "What is a learning rate?", back: "The step size." } });
+    const second = card({ id: 101, created_at: "2026-10-10T09:00:00Z", payload: { front: "What is a learning rate?", back: "The step size." } });
     const api = renderStudy([card()], PROGRESS, [
       { method: "POST", path: "/api/projects/1/study/items/100/attempts", body: rated },
       { method: "POST", path: "/api/projects/1/study/items/101/attempts", body: { ...rated, item: second } },
       { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: { items: [second], dropped: 0, checked: true } },
     ]);
 
+    await openFlashcards(1);
     await userEvent.click(await screen.findByRole("button", { name: "Show the answer" }));
 
     expect(screen.getByText("The loss, by stepping against the gradient.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "From week1.md · chunk #0" }));
-    expect(screen.getByText(/minimises the loss by stepping/)).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Good" }));
 
@@ -176,10 +212,12 @@ describe("study panel", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Show the answer" }));
     await userEvent.click(screen.getByRole("button", { name: "Easy" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Review all 2 cards" }));
+    await userEvent.click(screen.getByRole("button", { name: "Go through them again" }));
 
-    expect(screen.getByText("What does gradient descent minimise?")).toBeInTheDocument();
-    expect(screen.getByText("1 / 2", { exact: false })).toBeInTheDocument();
+    expect(screen.getByText("What is a learning rate?")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("button", { name: /Set 2/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Set 1/ })).toBeInTheDocument();
   });
 
   it("restarts the round on request", async () => {
@@ -187,6 +225,7 @@ describe("study panel", () => {
       { method: "POST", path: "/api/projects/1/study/items/100/attempts", body: { correct: false, answer: null, explanation: null, item: card() } },
     ]);
 
+    await openFlashcards(1);
     await userEvent.click(await screen.findByRole("button", { name: "Show the answer" }));
     await userEvent.click(screen.getByRole("button", { name: "Again" }));
     await userEvent.click(await screen.findByRole("button", { name: "Go through them again" }));
@@ -200,16 +239,17 @@ describe("study panel", () => {
       { method: "PATCH", path: "/api/projects/1/study/items/100", body: card({ starred: true }) },
     ]);
 
+    await openFlashcards(1);
     await userEvent.click(await screen.findByRole("button", { name: "Star this card" }));
 
     expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/study/items/100", body: { starred: true } });
     expect(await screen.findByRole("button", { name: "Remove star" })).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("tab", { name: /Starred/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Starred/ }));
 
     expect(screen.getByText("What does gradient descent minimise?")).toBeInTheDocument();
     expect(screen.getByText("1 / 1", { exact: false })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Starred/ })).toHaveTextContent("1");
   });
 
   it("checks a quiz answer, offers the mistake book and finishes the round", async () => {
@@ -225,7 +265,7 @@ describe("study panel", () => {
       { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: { items: [question({ id: 201, payload: { question: "What is a learning rate?", options: ["Step size", "Loss", "Gradient", "Epoch"] } })], dropped: 0, checked: true } },
     ]);
 
-    await userEvent.click(await screen.findByRole("tab", { name: "Quiz" }));
+    await openQuiz(1);
     expect(screen.getByRole("button", { name: "Check answer" })).toBeDisabled();
 
     await userEvent.click(screen.getByRole("button", { name: /Along the gradient/ }));
@@ -242,7 +282,6 @@ describe("study panel", () => {
 
     expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/study/items/200", body: { mistake: true } });
     expect(await screen.findByText("Saved in your mistakes.")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Mistakes/ })).toHaveTextContent("1");
 
     await userEvent.click(screen.getByRole("button", { name: "Finish round" }));
 
@@ -254,21 +293,17 @@ describe("study panel", () => {
 
     expect(await screen.findByText("What is a learning rate?")).toBeInTheDocument();
     expect(screen.getByText("1 / 1", { exact: false })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /All/ })).toHaveTextContent("2");
     expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/study/generate", body: { kind: "quiz", count: 5 } });
   });
 
-  it("shows saved mistakes under their own tab", async () => {
+  it("shows saved mistakes under their own entry", async () => {
     renderStudy([question({ mistake: true }), question({ id: 201, payload: { question: "What is a learning rate?", options: ["Step size", "Loss", "Gradient", "Epoch"] } })]);
 
-    await userEvent.click(await screen.findByRole("tab", { name: "Quiz" }));
-    await userEvent.click(screen.getByRole("tab", { name: /Mistakes/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /Quiz/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Mistakes/ }));
 
     expect(screen.getByText("Which direction does gradient descent step?")).toBeInTheDocument();
     expect(screen.queryByText("What is a learning rate?")).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("tab", { name: "Flashcards" }));
-    expect(screen.queryByRole("tab", { name: /Mistakes/ })).not.toBeInTheDocument();
   });
 
   it("offers the settings dialog when generation fails because of the model", async () => {
@@ -276,6 +311,7 @@ describe("study panel", () => {
       { method: "POST", path: "/api/projects/1/study/generate", status: 400, body: { detail: "LLM API Key is missing. Please configure your OpenAI API Key in Settings." } },
     ]);
 
+    await userEvent.click(await screen.findByRole("button", { name: /Flashcards/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Generate 5 flashcards" }));
 
     const alert = await screen.findByRole("alert");
@@ -289,6 +325,7 @@ describe("study panel", () => {
       { method: "DELETE", path: "/api/projects/1/study/items/100", status: 204, body: null },
     ]);
 
+    await openFlashcards(1);
     await userEvent.click(await screen.findByRole("button", { name: "Remove this card" }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
 
@@ -300,6 +337,38 @@ describe("study panel", () => {
     renderStudy([], []);
 
     expect(await screen.findByText(/Upload a file and wait for it to finish processing/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Flashcards/ }));
     expect(screen.getByRole("button", { name: "Generate 5 flashcards" })).toBeDisabled();
   });
+
+  it("displays accuracy on batch entry when practiced", async () => {
+    const cardPractised = card({
+      id: 101,
+      stats: { attempts: 4, correct: 3, last_correct: true, last_attempt_at: "2026-10-10T08:30:00Z" },
+    });
+    renderStudy([cardPractised]);
+
+    await userEvent.click(await screen.findByRole("button", { name: /Flashcards/ }));
+    expect(await screen.findByText("75% correct")).toBeInTheDocument();
+  });
+
+  it("allows rating without flipping and updates checkmark/cross card state", async () => {
+    const firstCard = card({ id: 101, created_at: "2026-10-10T08:00:00Z" });
+    const secondCard = card({ id: 102, created_at: "2026-10-10T08:00:00Z", payload: { front: "Q2", back: "A2" } });
+    const api = renderStudy([firstCard, secondCard], PROGRESS, [
+      { method: "POST", path: "/api/projects/1/study/items/101/attempts", body: { correct: true, item: firstCard } },
+    ]);
+
+    await openFlashcards(1);
+    const goodBtn = screen.getByRole("button", { name: "Good" });
+    expect(goodBtn).toBeEnabled();
+
+    await userEvent.click(goodBtn);
+    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/study/items/101/attempts", body: { rating: "good" } });
+
+    await userEvent.click(screen.getByRole("button", { name: "Previous card" }));
+    expect(screen.getAllByTitle("Correct (✓)")).toHaveLength(2);
+  });
 });
+
+
