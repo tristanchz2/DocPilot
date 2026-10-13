@@ -7,6 +7,7 @@ function requirement(id: number, feature: string, title = `R${id}`): Requirement
     id,
     project_id: 1,
     document_id: 1,
+    source: "document" as const,
     filename: "spec.md",
     code: `FR${id}`,
     title,

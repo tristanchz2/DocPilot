@@ -9,10 +9,14 @@ from .study import BIGINT_MAX
 RequirementKind = Literal["functional", "non_functional", "business_rule", "constraint", "other"]
 
 
+RequirementSource = Literal["document", "note"]
+
+
 class RequirementResponse(BaseModel):
     id: int
     project_id: int
-    document_id: int
+    document_id: Optional[int] = None
+    source: RequirementSource = "document"
     filename: str
     code: str
     title: str
@@ -92,6 +96,21 @@ class RequirementAnswerResponse(BaseModel):
     requirements: list[RequirementRefResponse] = Field(default_factory=list)
     model: str
     provider: str
+
+
+class RequirementNoteRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1200)
+    title: str = Field(default="", max_length=120)
+    code: str = Field(default="", max_length=40)
+    kind: str = Field(default="functional", max_length=40)
+    feature: str = Field(default="", max_length=80)
+
+
+class RequirementNoteResponse(BaseModel):
+    requirement: RequirementResponse
+    links: list[RequirementLinkResponse]
+    checked: bool
+    error: str = ""
 
 
 class RequirementChunkResponse(BaseModel):

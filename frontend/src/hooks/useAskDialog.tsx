@@ -16,6 +16,7 @@ export function useAskDialog() {
         title: options.title,
         message: options.message ?? "",
         confirmLabel: options.confirmLabel ?? "Confirm",
+        cancelLabel: options.cancelLabel ?? "Cancel",
         danger: options.danger ?? false,
         input: options.input ?? null,
         resolve,
@@ -69,7 +70,7 @@ export function useAskDialog() {
           )}
           <div className="ask-actions">
             <button type="button" className="ask-cancel" onClick={() => settle(null)}>
-              Cancel
+              {request.cancelLabel}
             </button>
             <button
               type="submit"

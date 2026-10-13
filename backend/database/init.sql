@@ -208,7 +208,8 @@ CREATE INDEX IF NOT EXISTS study_attempts_item_idx
 CREATE TABLE IF NOT EXISTS requirements (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    document_id BIGINT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+    document_id BIGINT REFERENCES project_documents(id) ON DELETE CASCADE,
+    source VARCHAR(20) NOT NULL DEFAULT 'document' CHECK (source IN ('document', 'note')),
     code VARCHAR(40) NOT NULL DEFAULT '',
     title VARCHAR(120) NOT NULL,
     text TEXT NOT NULL,

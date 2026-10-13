@@ -7,15 +7,19 @@ import type {
   RequirementLink,
   RequirementLinks,
   RequirementList,
+  RequirementNoteResult,
   RequirementRelation,
 } from "../../types";
 import { apiRequest } from "../../api/client";
 import { PanelHeader } from "../common/PanelHeader";
-import { ChevronSvg, DocumentSvg, GearSvg } from "../common/Icons";
+import { ChevronSvg, CloseSvg, DocumentSvg, GearSvg, PlusSvg } from "../common/Icons";
+import { useAskDialog } from "../../hooks/useAskDialog";
 import { KIND_LABELS, KIND_ORDER, RELATION_LABELS, RELATION_ORDER, RELATION_VERBS, UNASSIGNED, featureGaps, summariseFeatures } from "./requirementLayout";
 
 const EMPTY: RequirementList = { requirements: [], documents: [] };
 const EMPTY_LINKS: RequirementLinks = { links: [], pending: 0, running: false, error: "" };
+const NOTES_ID = -1;
+const BLANK_NOTE = { text: "", kind: "functional" as RequirementKind, feature: "" };
 
 type Tab = "list" | "features" | "conflicts";
 
@@ -72,6 +76,11 @@ export function RequirementPanel({
   const [passages, setPassages] = React.useState<Record<number, ConceptChunk[] | "loading">>({});
   const [analysing, setAnalysing] = React.useState(false);
   const [scrollTo, setScrollTo] = React.useState<number | null>(null);
+  const [composing, setComposing] = React.useState(false);
+  const [draft, setDraft] = React.useState(BLANK_NOTE);
+  const [saving, setSaving] = React.useState(false);
+  const [notice, setNotice] = React.useState<{ text: string; warn: boolean } | null>(null);
+  const { confirm, dialog } = useAskDialog();
   const rows = React.useRef(new Map<number, HTMLLIElement>());
   const loadedOnce = React.useRef(false);
   const focused = React.useRef(0);
@@ -121,12 +130,80 @@ export function RequirementPanel({
       setTab("list");
       setKind("all");
       setQuery("");
-      setCollapsed((current) => current.filter((documentId) => documentId !== target.document_id));
+      setCollapsed((current) => current.filter((documentId) => documentId !== (target.document_id ?? NOTES_ID)));
       setOpenId(id);
       setScrollTo(id);
     },
     [data.requirements]
   );
+
+  async function removeNote(requirement: Requirement, ask: boolean) {
+    if (ask) {
+      const confirmed = await confirm({
+        kicker: "NOTE",
+        title: "Remove this note?",
+        message: "Its relations to other requirements go with it.",
+        confirmLabel: "Remove",
+        danger: true,
+      });
+      if (!confirmed) return false;
+    }
+    try {
+      await apiRequest<void>(`/api/projects/${projectId}/requirements/notes/${requirement.id}`, { method: "DELETE" });
+      setData((current) => ({ ...current, requirements: current.requirements.filter((entry) => entry.id !== requirement.id) }));
+      setLinks((current) => ({
+        ...current,
+        links: current.links.filter((link) => link.source_id !== requirement.id && link.target_id !== requirement.id),
+      }));
+      if (openId === requirement.id) setOpenId(null);
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't remove the note.");
+      return false;
+    }
+  }
+
+  async function saveNote() {
+    if (!draft.text.trim() || saving) return;
+    setSaving(true);
+    setError("");
+    setNotice(null);
+    try {
+      const result = await apiRequest<RequirementNoteResult>(`/api/projects/${projectId}/requirements/notes`, {
+        method: "POST",
+        body: JSON.stringify({ text: draft.text.trim(), kind: draft.kind, feature: draft.feature.trim() }),
+      });
+      setData((current) => ({ ...current, requirements: [...current.requirements, result.requirement] }));
+      setLinks((current) => ({ ...current, links: [...current.links, ...result.links] }));
+      setDraft(BLANK_NOTE);
+      setComposing(false);
+      const contradictions = result.links.filter((link) => link.relation === "contradiction");
+      if (contradictions.length) {
+        const others = contradictions.map((link) => byId.get(link.source_id === result.requirement.id ? link.target_id : link.source_id));
+        const rollBack = await confirm({
+          kicker: "CONFLICT",
+          title: `This note contradicts ${others.map((other) => label(other)).join(" and ")}`,
+          message: contradictions.map((link) => link.explanation).filter(Boolean).join(" "),
+          confirmLabel: "Roll back",
+          cancelLabel: "Keep note",
+          danger: true,
+        });
+        if (rollBack) {
+          if (await removeNote(result.requirement, false)) setNotice({ text: "The note was rolled back.", warn: false });
+        } else {
+          setNotice({ text: "Note kept. The contradiction is listed under Conflicts.", warn: true });
+        }
+      } else if (!result.checked) {
+        setNotice({ text: `Note saved, but it couldn't be checked against the other requirements: ${result.error}`, warn: true });
+      } else {
+        setNotice({ text: "Note saved. It doesn't conflict with the other requirements.", warn: false });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't save the note.");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   React.useEffect(() => {
     if (!focus || focus.nonce === focused.current || !data.requirements.length) return;
@@ -202,9 +279,15 @@ export function RequirementPanel({
     KIND_ORDER.map((entry) => [entry, data.requirements.filter((requirement) => requirement.kind === entry).length])
   ) as Record<RequirementKind, number>;
   const visible = data.requirements.filter((requirement) => (kind === "all" || requirement.kind === kind) && matches(requirement, query));
-  const groups = data.documents
-    .map((doc) => ({ doc, items: visible.filter((requirement) => requirement.document_id === doc.document_id) }))
-    .filter((group) => group.items.length > 0);
+  const notes = visible.filter((requirement) => requirement.source === "note");
+  const groups = [
+    ...data.documents.map((doc) => ({
+      id: doc.document_id,
+      name: doc.filename,
+      items: visible.filter((requirement) => requirement.document_id === doc.document_id),
+    })),
+    { id: NOTES_ID, name: "Your notes", items: notes },
+  ].filter((group) => group.items.length > 0);
   const pending = data.documents.filter((doc) => doc.status === "ready" && doc.count === 0);
   const processing = data.documents.filter((doc) => doc.status === "processing");
   const failed = data.documents.filter((doc) => doc.status === "failed");
@@ -262,21 +345,75 @@ export function RequirementPanel({
         placeholder="Filter by code, wording or feature"
         aria-label="Filter requirements"
       />
+      {composing ? (
+        <form
+          className="req-compose"
+          aria-label="New note"
+          onSubmit={(event) => {
+            event.preventDefault();
+            saveNote();
+          }}
+        >
+          <textarea
+            value={draft.text}
+            onChange={(event) => setDraft((current) => ({ ...current, text: event.target.value }))}
+            rows={3}
+            maxLength={1200}
+            placeholder="State the requirement as it should read, e.g. The system shall…"
+            aria-label="Requirement"
+            autoFocus
+          />
+          <div className="req-compose-row">
+            <select value={draft.kind} onChange={(event) => setDraft((current) => ({ ...current, kind: event.target.value as RequirementKind }))} aria-label="Kind">
+              {KIND_ORDER.map((entry) => (
+                <option key={entry} value={entry}>
+                  {KIND_LABELS[entry]}
+                </option>
+              ))}
+            </select>
+            <input
+              value={draft.feature}
+              onChange={(event) => setDraft((current) => ({ ...current, feature: event.target.value }))}
+              maxLength={80}
+              placeholder="Feature (optional)"
+              aria-label="Feature"
+              list="req-feature-names"
+            />
+            <datalist id="req-feature-names">
+              {features
+                .filter((feature) => feature.label !== UNASSIGNED)
+                .map((feature) => (
+                  <option key={feature.label} value={feature.label} />
+                ))}
+            </datalist>
+          </div>
+          <div className="req-compose-actions">
+            <button type="button" className="req-check" onClick={() => setComposing(false)} disabled={saving}>
+              Cancel
+            </button>
+            <button type="submit" className="study-generate" disabled={saving || !draft.text.trim()} aria-busy={saving}>
+              {saving ? "Checking…" : "Save note"}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <button type="button" className="req-add" onClick={() => setComposing(true)}>
+          <PlusSvg /> Add a clarification
+        </button>
+      )}
       {groups.length === 0 && <p className="study-summary">No requirements match.</p>}
-      {groups.map(({ doc, items }) => {
-        const isCollapsed = collapsed.includes(doc.document_id);
+      {groups.map(({ id: groupId, name, items }) => {
+        const isCollapsed = collapsed.includes(groupId);
         return (
-          <section className="req-group" key={doc.document_id} aria-label={doc.filename}>
+          <section className={`req-group ${groupId === NOTES_ID ? "notes" : ""}`} key={groupId} aria-label={name}>
             <button
               type="button"
               className="req-group-head"
               aria-expanded={!isCollapsed}
-              onClick={() =>
-                setCollapsed((current) => (isCollapsed ? current.filter((id) => id !== doc.document_id) : [...current, doc.document_id]))
-              }
+              onClick={() => setCollapsed((current) => (isCollapsed ? current.filter((entry) => entry !== groupId) : [...current, groupId]))}
             >
               <ChevronSvg direction={isCollapsed ? "right" : "down"} />
-              <span className="req-group-name">{doc.filename}</span>
+              <span className="req-group-name">{name}</span>
               <span className="req-group-count">{items.length}</span>
             </button>
             {!isCollapsed && (
@@ -297,7 +434,11 @@ export function RequirementPanel({
                       }}
                     >
                       <button type="button" className="req-row" aria-expanded={open} onClick={() => setOpenId(open ? null : requirement.id)}>
-                        {requirement.code && <code className="req-code">{requirement.code}</code>}
+                        {requirement.code ? (
+                          <code className="req-code">{requirement.code}</code>
+                        ) : (
+                          requirement.source === "note" && <code className="req-code note">note</code>
+                        )}
                         <span className="req-title">{requirement.title}</span>
                         {flag && (
                           <span className={`req-flag ${flag}`} title={plural(own.length, "relation")}>
@@ -332,9 +473,15 @@ export function RequirementPanel({
                             </ul>
                           )}
                           <div className="study-sources">
-                            <button type="button" onClick={() => togglePassages(requirement)}>
-                              {showing ? "Hide passage" : "Show passage"}
-                            </button>
+                            {requirement.source === "note" ? (
+                              <button type="button" onClick={() => removeNote(requirement, true)}>
+                                Remove note
+                              </button>
+                            ) : (
+                              <button type="button" onClick={() => togglePassages(requirement)}>
+                                {showing ? "Hide passage" : "Show passage"}
+                              </button>
+                            )}
                             {showing && loaded === "loading" && <p className="study-summary">Loading passage…</p>}
                             {showing &&
                               Array.isArray(loaded) &&
@@ -543,6 +690,14 @@ export function RequirementPanel({
             Extracting requirements from {processing.length === 1 ? processing[0].filename : plural(processing.length, "file")}…
           </div>
         )}
+        {notice && (
+          <div className={`study-notice ${notice.warn ? "warn" : ""}`} role="status">
+            {notice.text}
+            <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss">
+              <CloseSvg />
+            </button>
+          </div>
+        )}
         {tab === "list" &&
           failed.map((doc) => (
             <div className="study-error" role="alert" key={doc.document_id}>
@@ -552,6 +707,7 @@ export function RequirementPanel({
           ))}
         {tab === "list" ? listView : tab === "features" ? featuresView : conflictsView}
       </div>
+      {dialog}
     </section>
   );
 }

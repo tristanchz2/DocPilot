@@ -10,6 +10,7 @@ const requirement = {
   id: 1,
   project_id: 2,
   document_id: 1,
+  source: "document" as const,
   filename: "payments.md",
   code: "FR1",
   title: "Card payment",

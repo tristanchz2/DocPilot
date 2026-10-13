@@ -1,9 +1,10 @@
 import logging
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 
 from ..database import (
     count_unanalysed_requirements,
+    delete_requirement_note,
     find_project_by_id,
     find_requirement,
     get_requirement_chunks,
@@ -21,6 +22,8 @@ from ..schemas.requirement import (
     LinkAnalyseRequest,
     RequirementAnswerResponse,
     RequirementAskRequest,
+    RequirementNoteRequest,
+    RequirementNoteResponse,
     RequirementRefResponse,
     RequirementChunkResponse,
     RequirementDocumentStatus,
@@ -31,6 +34,7 @@ from ..schemas.requirement import (
 )
 from ..services.analysis_service import LINK_ERRORS, LINKING, analysis_kind, reanalyse_documents, run_link_analysis
 from ..services.requirement_chat_service import answer_question
+from ..services.requirement_note_service import add_note
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +136,32 @@ def ask(project_id: int, payload: RequirementAskRequest, user: dict = Depends(cu
         model=result["model"],
         provider=result["provider"],
     )
+
+
+@router.post("/notes", response_model=RequirementNoteResponse, status_code=status.HTTP_201_CREATED)
+def create_note(project_id: int, payload: RequirementNoteRequest, user: dict = Depends(current_user)) -> RequirementNoteResponse:
+    project = _verify_project_access(project_id, user["id"])
+    if analysis_kind(project["expert"]) != "requirements":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Requirement projects keep requirement notes.")
+    if not payload.text.strip():
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Write the requirement first.")
+    result = add_note(
+        project_id, user["id"], payload.text, payload.kind, payload.feature, payload.code, payload.title, get_user_settings(user["id"])
+    )
+    return RequirementNoteResponse(
+        requirement=RequirementResponse(**result["requirement"]),
+        links=[RequirementLinkResponse(**row) for row in result["links"]],
+        checked=result["checked"],
+        error=result["error"],
+    )
+
+
+@router.delete("/notes/{requirement_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_note(project_id: int, requirement_id: int, user: dict = Depends(current_user)):
+    _verify_project_access(project_id, user["id"])
+    if not delete_requirement_note(requirement_id, project_id, user["id"]):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{requirement_id}/chunks", response_model=list[RequirementChunkResponse])

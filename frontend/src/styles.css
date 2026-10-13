@@ -1652,3 +1652,15 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .rmatrix td.conflict button{border-color:#fecaca;background:#fff5f5;color:#b91c1c}
 .rmatrix tfoot td,.rmatrix tfoot th{border-top:1px solid #d9dde8;border-bottom:0;color:#626a7b;font-weight:700}
 .rmatrix-note{margin:12px 0 0;max-width:68ch;color:#626a7b;font-size:.7rem;line-height:1.5}
+.req-add{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;height:30px;padding:0 12px 0 9px;border:1px dashed #cbd5e1;border-radius:8px;background:transparent;color:#4b5567;font:inherit;font-size:.72rem;font-weight:600;cursor:pointer;transition:border-color .2s ease,color .2s ease,background .2s ease}
+.req-add:hover{border-color:#2aa39a;color:#0f766e;background:#f2faf8}
+.req-add svg{width:13px;height:13px}
+.req-compose{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #b9dcd7;border-radius:12px;background:#f8fcfb;animation:lp-msg-in .28s cubic-bezier(.22,.8,.3,1)}
+.req-compose textarea{width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #e3e6ee;border-radius:8px;background:#fff;color:#1e293b;font:inherit;font-size:.76rem;line-height:1.5;resize:vertical;transition:border-color .2s ease,box-shadow .2s ease}
+.req-compose textarea:focus,.req-compose input:focus,.req-compose select:focus{outline:none;border-color:#2aa39a;box-shadow:0 0 0 3px #2aa39a2e}
+.req-compose-row{display:flex;gap:8px}
+.req-compose select,.req-compose input{min-width:0;flex:1;height:32px;padding:0 10px;border:1px solid #e3e6ee;border-radius:8px;background:#fff;color:#1e293b;font:inherit;font-size:.74rem;transition:border-color .2s ease,box-shadow .2s ease}
+.req-compose-actions{display:flex;justify-content:flex-end;gap:8px}
+.req-compose-actions .req-check{width:auto;height:32px}
+.req-code.note{background:#e4f4f1;color:#0f766e;text-transform:uppercase;letter-spacing:.04em}
+.req-group.notes .req-group-head svg{color:#0f766e}

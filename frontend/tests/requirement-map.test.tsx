@@ -12,6 +12,7 @@ function requirement(id: number, code: string, title: string, feature: string, t
     id,
     project_id: 1,
     document_id: 1,
+    source: "document" as const,
     filename: "payments.md",
     code,
     title,

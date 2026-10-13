@@ -17,6 +17,7 @@ function requirement(id: number, document_id: number, code: string, title: strin
     id,
     project_id: 1,
     document_id,
+    source: "document" as const,
     filename: documents.find((doc) => doc.document_id === document_id)!.filename,
     code,
     title,
@@ -157,6 +158,63 @@ describe("requirement panel", () => {
 
     expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/requirements/links/analyse", body: { force: false } });
     expect(await screen.findByRole("status")).toHaveTextContent("Comparing each requirement");
+  });
+
+  it("adds a clarification and offers to roll it back when it contradicts", async () => {
+    const note = requirement(9, 1, "", "The system shall confirm a payment within five seconds", "non_functional", {
+      document_id: null,
+      source: "note",
+      filename: "",
+      text: "The system shall confirm a payment within five seconds.",
+      chunk_ids: [],
+    });
+    const api = renderPanel([
+      {
+        method: "POST",
+        path: "/api/projects/1/requirements/notes",
+        body: {
+          requirement: note,
+          links: [{ id: 20, source_id: 2, target_id: 9, relation: "contradiction", explanation: "Two seconds versus five seconds.", created_at: "2026-10-13T08:00:00Z" }],
+          checked: true,
+          error: "",
+        },
+      },
+      { method: "DELETE", path: "/api/projects/1/requirements/notes/9", body: null, status: 204 },
+    ]);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add a clarification" }));
+    await userEvent.type(screen.getByLabelText("Requirement"), "The system shall confirm a payment within five seconds.");
+    await userEvent.selectOptions(screen.getByLabelText("Kind"), "non_functional");
+    await userEvent.click(screen.getByRole("button", { name: "Save note" }));
+
+    expect(api.calls).toContainEqual({
+      method: "POST",
+      path: "/api/projects/1/requirements/notes",
+      body: { text: "The system shall confirm a payment within five seconds.", kind: "non_functional", feature: "" },
+    });
+    const alert = await screen.findByRole("alertdialog");
+    expect(alert).toHaveTextContent("This note contradicts NFR1 Checkout latency");
+    expect(alert).toHaveTextContent("Two seconds versus five seconds.");
+    expect(within(alert).getByRole("button", { name: "Keep note" })).toBeInTheDocument();
+    await userEvent.click(within(alert).getByRole("button", { name: "Roll back" }));
+
+    expect(api.calls).toContainEqual({ method: "DELETE", path: "/api/projects/1/requirements/notes/9", body: undefined });
+    expect(await screen.findByRole("status")).toHaveTextContent("The note was rolled back.");
+    expect(screen.queryByRole("region", { name: "Your notes" })).not.toBeInTheDocument();
+  });
+
+  it("keeps a note that fits under your notes", async () => {
+    const note = requirement(9, 1, "", "Receipts are emailed", "business_rule", { document_id: null, source: "note", filename: "", chunk_ids: [] });
+    renderPanel([{ method: "POST", path: "/api/projects/1/requirements/notes", body: { requirement: note, links: [], checked: true, error: "" } }]);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add a clarification" }));
+    await userEvent.type(screen.getByLabelText("Requirement"), "Receipts are emailed after every payment.");
+    await userEvent.click(screen.getByRole("button", { name: "Save note" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent("doesn't conflict");
+    const group = screen.getByRole("region", { name: "Your notes" });
+    expect(within(group).getByText("Receipts are emailed")).toBeInTheDocument();
+    expect(within(group).getByText("note")).toBeInTheDocument();
   });
 
   it("explains a failed file", async () => {

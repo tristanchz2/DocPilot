@@ -329,7 +329,8 @@ def initialize_database() -> None:
             CREATE TABLE IF NOT EXISTS requirements (
                 id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                document_id BIGINT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+                document_id BIGINT REFERENCES project_documents(id) ON DELETE CASCADE,
+                source VARCHAR(20) NOT NULL DEFAULT 'document' CHECK (source IN ('document', 'note')),
                 code VARCHAR(40) NOT NULL DEFAULT '',
                 title VARCHAR(120) NOT NULL,
                 text TEXT NOT NULL,
@@ -358,6 +359,8 @@ def initialize_database() -> None:
         )
         connection.execute("CREATE INDEX IF NOT EXISTS requirement_chunks_chunk_idx ON requirement_chunks (chunk_id)")
         connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS analysed_at TIMESTAMPTZ")
+        connection.execute("ALTER TABLE requirements ALTER COLUMN document_id DROP NOT NULL")
+        connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS source VARCHAR(20) NOT NULL DEFAULT 'document'")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS requirement_links (
@@ -1567,22 +1570,58 @@ def replace_document_requirements(project_id: int, document_id: int, requirement
                 )
 
 
-def list_project_requirements(project_id: int, user_id: int) -> list[dict]:
-    with connect() as connection:
-        return connection.execute(
-            """SELECT r.id, r.project_id, r.document_id, d.filename, r.code, r.title, r.text, r.kind, r.priority,
-                      r.feature, r.position, r.created_at,
+REQUIREMENT_SELECT = """SELECT r.id, r.project_id, r.document_id, r.source, COALESCE(d.filename, '') AS filename, r.code, r.title,
+                      r.text, r.kind, r.priority, r.feature, r.position, r.created_at,
                       COALESCE(ARRAY_AGG(rc.chunk_id ORDER BY rc.chunk_id) FILTER (WHERE rc.chunk_id IS NOT NULL), '{}')
                           AS chunk_ids
                FROM requirements r
                JOIN projects p ON p.id = r.project_id
-               JOIN project_documents d ON d.id = r.document_id
-               LEFT JOIN requirement_chunks rc ON rc.requirement_id = r.id
+               LEFT JOIN project_documents d ON d.id = r.document_id
+               LEFT JOIN requirement_chunks rc ON rc.requirement_id = r.id"""
+REQUIREMENT_ORDER = "ORDER BY (r.document_id IS NULL) ASC, d.created_at ASC NULLS LAST, d.id ASC NULLS LAST, r.position ASC, r.created_at ASC, r.id ASC"
+
+
+def list_project_requirements(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            f"""{REQUIREMENT_SELECT}
                WHERE r.project_id = %s AND p.user_id = %s
                GROUP BY r.id, d.id
-               ORDER BY d.created_at ASC, d.id ASC, r.position ASC, r.id ASC""",
+               {REQUIREMENT_ORDER}""",
             (project_id, user_id),
         ).fetchall()
+
+
+def get_project_requirement(requirement_id: int, project_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            f"""{REQUIREMENT_SELECT}
+               WHERE r.id = %s AND r.project_id = %s AND p.user_id = %s
+               GROUP BY r.id, d.id""",
+            (requirement_id, project_id, user_id),
+        ).fetchone()
+
+
+def create_requirement_note(project_id: int, title: str, text: str, kind: str, feature: str, code: str, embedding) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """INSERT INTO requirements (project_id, document_id, source, code, title, text, kind, priority, feature, position, embedding)
+               VALUES (%s, NULL, 'note', %s, %s, %s, %s, '', %s, 0, %s)
+               RETURNING id""",
+            (project_id, code, title, text, kind, feature, _vector_literal(embedding)),
+        ).fetchone()
+
+
+def delete_requirement_note(requirement_id: int, project_id: int, user_id: int) -> bool:
+    with connect() as connection:
+        deleted = connection.execute(
+            """DELETE FROM requirements r
+               USING projects p
+               WHERE r.id = %s AND r.project_id = %s AND p.id = r.project_id AND p.user_id = %s AND r.source = 'note'
+               RETURNING r.id""",
+            (requirement_id, project_id, user_id),
+        ).fetchone()
+        return deleted is not None
 
 
 def list_requirement_documents(project_id: int, user_id: int) -> list[dict]:
@@ -1645,12 +1684,13 @@ def get_requirement_chunks(requirement_id: int, project_id: int, user_id: int) -
 def list_project_requirement_rows(project_id: int) -> list[dict]:
     with connect() as connection:
         return connection.execute(
-            """SELECT r.id, r.code, r.title, r.text, r.kind, r.feature, r.document_id, d.filename, r.analysed_at,
+            f"""SELECT r.id, r.code, r.title, r.text, r.kind, r.feature, r.document_id, r.source,
+                      COALESCE(d.filename, 'Note') AS filename, r.analysed_at,
                       (r.embedding IS NOT NULL) AS embedded
                FROM requirements r
-               JOIN project_documents d ON d.id = r.document_id
+               LEFT JOIN project_documents d ON d.id = r.document_id
                WHERE r.project_id = %s
-               ORDER BY d.created_at ASC, d.id ASC, r.position ASC, r.id ASC""",
+               {REQUIREMENT_ORDER}""",
             (project_id,),
         ).fetchall()
 

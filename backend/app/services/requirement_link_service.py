@@ -140,7 +140,14 @@ def parse_reply(reply: str, allowed: set[tuple[int, int]]) -> list[dict]:
     return links
 
 
-def analyse_links(project_id: int, user_id: int, user_settings: dict | None, force: bool = False, complete=None) -> dict:
+def analyse_links(
+    project_id: int,
+    user_id: int,
+    user_settings: dict | None,
+    force: bool = False,
+    complete=None,
+    only_ids: list[int] | None = None,
+) -> dict:
     complete = complete or chat_complete
     is_ok, problem = check_llm_configured(user_settings)
     if not is_ok:
@@ -149,7 +156,7 @@ def analyse_links(project_id: int, user_id: int, user_settings: dict | None, for
         reset_requirement_analysis(project_id)
     rows = list_project_requirement_rows(project_id)
     by_id = {row["id"]: row for row in rows}
-    pending = [row for row in rows if row["analysed_at"] is None]
+    pending = [row for row in rows if row["analysed_at"] is None and (only_ids is None or row["id"] in only_ids)]
     if not pending:
         return {"checked": 0, "pairs": 0, "links": []}
 

@@ -304,6 +304,7 @@ export type AskOptions = {
   title: string;
   message?: string;
   confirmLabel?: string;
+  cancelLabel?: string;
   danger?: boolean;
   input?: { label: string; defaultValue: string };
 };
@@ -315,10 +316,13 @@ export type AskRequest = Required<Omit<AskOptions, "input">> & {
 
 export type RequirementKind = "functional" | "non_functional" | "business_rule" | "constraint" | "other";
 
+export type RequirementSource = "document" | "note";
+
 export type Requirement = {
   id: number;
   project_id: number;
-  document_id: number;
+  document_id: number | null;
+  source: RequirementSource;
   filename: string;
   code: string;
   title: string;
@@ -360,5 +364,12 @@ export type RequirementLinks = {
   links: RequirementLink[];
   pending: number;
   running: boolean;
+  error: string;
+};
+
+export type RequirementNoteResult = {
+  requirement: Requirement;
+  links: RequirementLink[];
+  checked: boolean;
   error: string;
 };

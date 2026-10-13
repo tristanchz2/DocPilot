@@ -159,7 +159,7 @@ export function RequirementMapPanel({
             <span className={`req-kind ${current.kind}`}>{KIND_LABELS[current.kind]}</span>
             {current.feature && <span className="req-meta-pill">{current.feature}</span>}
             {current.priority && <span className="req-meta-pill">{current.priority} priority</span>}
-            <span className="req-meta-pill">{current.filename}</span>
+            <span className="req-meta-pill">{current.source === "note" ? "Your note" : current.filename}</span>
           </div>
         </div>
         <button type="button" className="map-drawer-close" onClick={() => setSelected(null)} aria-label="Close">
