@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { Requirement, RequirementLink } from "../src/types";
-import { CLUSTER_HEAD, CLUSTER_PAD, MAX_ROW_WIDTH, NODE_W, PAD, UNASSIGNED, buildRequirementMap, edgePath } from "../src/components/requirements/requirementLayout";
+import { ARC_RAIL, COL_HEAD, COL_W, GUTTER, UNASSIGNED, buildRequirementMap, orderColumns } from "../src/components/requirements/requirementLayout";
 
-function requirement(id: number, feature: string, title = `R${id}`): Requirement {
+function requirement(id: number, feature: string, title = `R${id}`, code = `FR${id}`): Requirement {
   return {
     id,
     project_id: 1,
     document_id: 1,
     source: "document" as const,
     filename: "spec.md",
-    code: `FR${id}`,
+    code,
     title,
     text: `${title} statement.`,
     kind: "functional",
@@ -25,7 +25,7 @@ function link(id: number, source_id: number, target_id: number, relation: Requir
   return { id, source_id, target_id, relation, explanation: "", created_at: "2026-10-13T08:00:00Z" };
 }
 
-describe("requirement map layout", () => {
+describe("requirement board layout", () => {
   const requirements = [
     requirement(1, "Login"),
     requirement(2, "Login"),
@@ -34,50 +34,55 @@ describe("requirement map layout", () => {
     requirement(5, ""),
     requirement(6, "Reporting"),
     requirement(7, "Audit"),
+    requirement(8, "Audit"),
   ];
-  const links = [link(1, 1, 4), link(2, 2, 3, "duplicate"), link(3, 7, 99)];
+  const links = [link(1, 1, 4), link(2, 2, 3, "duplicate"), link(3, 7, 99), link(4, 8, 5, "refinement")];
 
-  it("clusters requirements by feature, largest first, with the unassigned ones last", () => {
+  it("puts features with relations next to each other and lays requirements out as rows", () => {
     const layout = buildRequirementMap({ requirements, links });
 
-    expect(layout.clusters.map((cluster) => [cluster.label, cluster.count])).toEqual([
-      ["Login", 3],
-      ["Reporting", 2],
-      ["Audit", 1],
-      [UNASSIGNED, 1],
-    ]);
-    const login = layout.clusters[0];
-    for (const node of layout.nodes.filter((node) => node.cluster === "Login")) {
-      expect(node.x).toBeGreaterThanOrEqual(login.x + CLUSTER_PAD);
-      expect(node.x + node.width).toBeLessThanOrEqual(login.x + login.width - CLUSTER_PAD);
-      expect(node.y).toBeGreaterThanOrEqual(login.y + CLUSTER_HEAD);
-      expect(node.y + node.height).toBeLessThanOrEqual(login.y + login.height);
+    expect(layout.columns.map((column) => column.label)).toEqual(["Login", "Reporting", "Audit", UNASSIGNED]);
+    expect(orderColumns([["A", [requirement(1, "A")]], ["B", [requirement(2, "B")]], ["C", [requirement(3, "C")]]], [link(1, 1, 3)])).toEqual(["A", "C", "B"]);
+    for (const node of layout.nodes) {
+      const column = layout.columns.find((entry) => entry.label === node.column)!;
+      expect(node.x).toBe(column.x + ARC_RAIL);
+      expect(node.y).toBeGreaterThanOrEqual(column.y + COL_HEAD);
+      expect(node.y + node.height).toBeLessThanOrEqual(column.y + column.height);
     }
+    expect(layout.columns[1].x - layout.columns[0].x).toBe(COL_W + GUTTER);
     expect(layout.hidden).toBe(0);
-    expect(layout.width).toBeGreaterThan(PAD + NODE_W);
   });
 
-  it("draws only the links whose both ends are on the map", () => {
+  it("routes adjacent relations through the gutter, same-column ones along the rail and distant ones over the top", () => {
     const layout = buildRequirementMap({ requirements, links });
+    const byLink = Object.fromEntries(layout.edges.map((edge) => [edge.link.id, edge]));
 
-    expect(layout.edges.map((edge) => edge.link.id)).toEqual([1, 2]);
-    expect(edgePath(layout.edges[0])).toMatch(/^M [\d.]+ [\d.]+ Q [\d.-]+ [\d.-]+ [\d.]+ [\d.]+$/);
+    expect(Object.keys(byLink).map(Number).sort()).toEqual([1, 2, 4]);
+    expect(byLink[1].route).toBe("adjacent");
+    expect(byLink[1].path).toMatch(/^M [\d.]+ [\d.]+ C [\d.]+ [\d.]+ [\d.]+ [\d.]+ [\d.]+ [\d.]+$/);
+    expect(byLink[1].from.column).toBe("Login");
+    expect(byLink[2].route).toBe("within");
+    expect(byLink[2].from.y).toBeLessThan(byLink[2].to.y);
+    expect(byLink[4].route).toBe("adjacent");
+  });
+
+  it("gives distant relations lanes above the columns", () => {
+    const spread = [requirement(1, "A"), requirement(2, "B"), requirement(3, "C"), requirement(4, "D")];
+    const layout = buildRequirementMap({ requirements: spread, links: [link(1, 1, 3), link(2, 2, 4), link(3, 1, 4)] });
+
+    const over = layout.edges.filter((edge) => edge.route === "over");
+    expect(layout.columns.map((column) => column.label)).toEqual(["A", "D", "B", "C"]);
+    expect(over.map((edge) => edge.link.id)).toEqual([1]);
+    expect(over[0].path.includes(" L ") && over[0].path.includes(" Q ")).toBe(true);
+    expect(layout.edges.filter((edge) => edge.route === "adjacent")).toHaveLength(2);
+    expect(layout.columns[0].y).toBeGreaterThan(40);
   });
 
   it("can hide the requirements that aren't linked to anything", () => {
     const layout = buildRequirementMap({ requirements, links, onlyLinked: true });
 
-    expect(layout.nodes.map((node) => node.id).sort()).toEqual([1, 2, 3, 4]);
-    expect(layout.hidden).toBe(3);
-    expect(layout.clusters.map((cluster) => cluster.label)).toEqual(["Login", "Reporting"]);
-  });
-
-  it("wraps clusters onto new rows instead of growing past the row width", () => {
-    const many = Array.from({ length: 12 }, (_, index) => requirement(index + 1, `Feature ${index + 1}`));
-    const layout = buildRequirementMap({ requirements: many, links: [] });
-
-    expect(layout.width).toBeLessThanOrEqual(MAX_ROW_WIDTH + PAD);
-    expect(new Set(layout.clusters.map((cluster) => cluster.y)).size).toBeGreaterThan(1);
-    expect(layout.height).toBeGreaterThan(layout.clusters[0].height + PAD * 2);
+    expect(layout.nodes.map((node) => node.id).sort()).toEqual([1, 2, 3, 4, 5, 8]);
+    expect(layout.hidden).toBe(2);
+    expect(layout.columns.map((column) => column.label)).toEqual(["Login", "Reporting", "Audit", UNASSIGNED]);
   });
 });

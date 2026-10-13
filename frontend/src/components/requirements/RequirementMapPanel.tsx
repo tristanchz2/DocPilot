@@ -3,7 +3,7 @@ import type { ConceptChunk, Requirement, RequirementKind, RequirementLink, Requi
 import { apiRequest, downloadFile } from "../../api/client";
 import { CloseSvg, GearSvg, MinusSvg, PlusSvg, SparkSvg } from "../common/Icons";
 import { usePanZoom } from "../map/usePanZoom";
-import { KIND_LABELS, KIND_ORDER, RELATION_VERBS, RequirementNode, buildRequirementMap, edgePath, featureGaps, summariseFeatures } from "./requirementLayout";
+import { COL_HEAD, KIND_LABELS, KIND_ORDER, RELATION_VERBS, RequirementNode, UNASSIGNED, buildRequirementMap, featureGaps, summariseFeatures } from "./requirementLayout";
 
 const EMPTY_LINKS: RequirementLinks = { links: [], pending: 0, running: false, error: "" };
 
@@ -33,7 +33,7 @@ export function RequirementMapPanel({
   const [onlyLinked, setOnlyLinked] = React.useState(false);
   const [selected, setSelected] = React.useState<number | null>(null);
   const [hovered, setHovered] = React.useState<number | null>(null);
-  const [cell, setCell] = React.useState<{ feature: string; kind: RequirementKind | "conflicts" } | null>(null);
+  const [cell, setCell] = React.useState<{ feature: string; kind: RequirementKind | "conflicts" | "all" } | null>(null);
   const [passages, setPassages] = React.useState<ConceptChunk[] | "loading" | null>(null);
   const canvas = React.useRef<HTMLDivElement>(null);
   const { transform, setTransform, zoomBy, fitTo, dragging, handlers } = usePanZoom(canvas);
@@ -107,6 +107,7 @@ export function RequirementMapPanel({
 
   function select(node: RequirementNode) {
     setSelected(node.id);
+    setCell(null);
     const box = canvas.current;
     if (!box) return;
     const drawerWidth = Math.min(400, box.clientWidth - 24) + 40;
@@ -144,6 +145,8 @@ export function RequirementMapPanel({
   const pickedRequirements = pickedFeature
     ? cell!.kind === "conflicts"
       ? pickedFeature.requirements.filter((requirement) => (linksOf.get(requirement.id) ?? []).some((link) => link.relation === "contradiction"))
+      : cell!.kind === "all"
+      ? pickedFeature.requirements
       : pickedFeature.requirements.filter((requirement) => requirement.kind === cell!.kind)
     : [];
   const totals = KIND_ORDER.map((kind) => features.reduce((sum, feature) => sum + feature.counts[kind], 0));
@@ -205,13 +208,15 @@ export function RequirementMapPanel({
       </div>
     </aside>
   ) : cell && pickedFeature ? (
-    <aside className="map-drawer" aria-label={`${pickedFeature.label} · ${cell.kind === "conflicts" ? "Conflicts" : KIND_LABELS[cell.kind]}`}>
+    <aside className="map-drawer" aria-label={`${pickedFeature.label} · ${cell.kind === "conflicts" ? "Conflicts" : cell.kind === "all" ? "All requirements" : KIND_LABELS[cell.kind]}`}>
       <div className="map-drawer-head">
         <div>
           <h3>{pickedFeature.label}</h3>
           <div className="rmap-drawer-tags">
             {cell.kind === "conflicts" ? (
               <span className="req-relation contradiction">contradictions</span>
+            ) : cell.kind === "all" ? (
+              <span className="req-meta-pill">{KIND_ORDER.filter((kind) => pickedFeature.counts[kind]).map((kind) => `${pickedFeature.counts[kind]} ${KIND_LABELS[kind].toLowerCase()}`).join(" · ")}</span>
             ) : (
               <span className={`req-kind ${cell.kind}`}>{KIND_LABELS[cell.kind]}</span>
             )}
@@ -425,20 +430,28 @@ export function RequirementMapPanel({
             ) : (
               <svg className="map-svg" role="img" aria-label={`Requirement map of ${title}`}>
                 <g transform={`translate(${transform.x} ${transform.y}) scale(${transform.k})`}>
-                  {layout.clusters.map((cluster) => (
-                    <g key={cluster.id}>
-                      <rect className="rmap-cluster" x={cluster.x} y={cluster.y} width={cluster.width} height={cluster.height} rx={14} />
-                      <foreignObject x={cluster.x} y={cluster.y} width={cluster.width} height={32}>
-                        <div className="rmap-cluster-head" title={cluster.label}>
-                          <span>{cluster.label}</span>
-                          <b>{cluster.count}</b>
-                        </div>
+                  {layout.columns.map((column) => (
+                    <g key={column.id} className={`rboard-col ${column.label === UNASSIGNED ? "unassigned" : ""}`}>
+                      <rect className="rboard-col-box" x={column.x} y={column.y} width={column.width} height={column.height} rx={14} />
+                      <foreignObject x={column.x} y={column.y} width={column.width} height={COL_HEAD}>
+                        <button
+                          type="button"
+                          className="rboard-head"
+                          aria-label={`${column.label}, ${column.count} requirement${column.count === 1 ? "" : "s"}`}
+                          onClick={() => {
+                            setSelected(null);
+                            setCell({ feature: column.label, kind: "all" });
+                          }}
+                        >
+                          <span>{column.label}</span>
+                          <b>{column.count}</b>
+                        </button>
                       </foreignObject>
                     </g>
                   ))}
                   {layout.edges.map((edge) => {
                     const lit = active !== null && (edge.link.source_id === active || edge.link.target_id === active);
-                    return <path key={edge.id} className={`rmap-edge ${edge.link.relation} ${lit ? "lit" : dimming ? "dim" : ""}`} d={edgePath(edge)} />;
+                    return <path key={edge.id} className={`rmap-edge ${edge.link.relation} ${edge.route} ${lit ? "lit" : dimming ? "dim" : ""}`} d={edge.path} />;
                   })}
                   {layout.nodes.map((node) => {
                     const dim = dimming && node.id !== active && !connected.has(node.id);
@@ -448,7 +461,7 @@ export function RequirementMapPanel({
                       <foreignObject key={node.id} className="map-node" x={node.x} y={node.y} width={node.width} height={node.height}>
                         <button
                           type="button"
-                          className={`map-pill requirement ${node.requirement.kind} ${selected === node.id ? "selected" : ""} ${dim ? "dim" : ""}`}
+                          className={`rboard-row ${node.requirement.kind} ${selected === node.id ? "selected" : ""} ${dim ? "dim" : ""} ${worst ? `has-${worst.relation}` : ""}`}
                           aria-label={`${node.requirement.code ? `${node.requirement.code} ` : ""}${node.requirement.title}`}
                           title={node.requirement.text}
                           onClick={() => select(node)}
@@ -457,9 +470,9 @@ export function RequirementMapPanel({
                           onFocus={() => setHovered(node.id)}
                           onBlur={() => setHovered(null)}
                         >
-                          {node.requirement.code && <b>{node.requirement.code}</b>}
+                          <i aria-hidden="true" />
+                          {node.requirement.code ? <b>{node.requirement.code}</b> : node.requirement.source === "note" ? <b>note</b> : null}
                           <span>{node.requirement.title}</span>
-                          {worst && <i className={`rmap-dot ${worst.relation}`} aria-hidden="true" />}
                         </button>
                       </foreignObject>
                     );
