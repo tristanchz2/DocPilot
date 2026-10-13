@@ -18,6 +18,8 @@ function requirement(id: number, document_id: number, code: string, title: strin
     project_id: 1,
     document_id,
     source: "document" as const,
+    status: "active" as const,
+    superseded_by: null,
     filename: documents.find((doc) => doc.document_id === document_id)!.filename,
     code,
     title,
@@ -174,6 +176,30 @@ describe("requirement panel", () => {
     state = open;
     await userEvent.click(within(decidedSection).getByRole("button", { name: "Reopen" }));
     expect(await screen.findByRole("region", { name: "Contradictions" })).toBeInTheDocument();
+  });
+
+  it("sets a superseded requirement aside under its own group", async () => {
+    const link = { id: 9, source_id: 2, target_id: 4, relation: "contradiction" as const, explanation: "Two seconds versus five.", resolution: "keep_target" as const, resolution_note: "Finance agreed.", resolved_at: "2026-10-14T08:00:00Z", created_at: "2026-10-13T08:00:00Z" };
+    const body = {
+      requirements: requirements.map((entry) => (entry.id === 2 ? { ...entry, status: "superseded" as const, superseded_by: 4 } : entry)),
+      documents,
+    };
+    renderPanel([], body, { links: [link], pending: 0, running: false, error: "" });
+
+    expect(await screen.findByRole("tab", { name: /^All/ })).toHaveTextContent("3");
+    expect(screen.queryByRole("tab", { name: /Non-functional/ })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "payments-srs.md" })).queryByText("Checkout latency")).not.toBeInTheDocument();
+    const group = screen.getByRole("region", { name: "Superseded" });
+    expect(within(group).getByRole("button", { name: /Superseded/ })).toHaveAttribute("aria-expanded", "false");
+
+    await userEvent.click(within(group).getByRole("button", { name: /Superseded/ }));
+    const row = within(group).getByRole("button", { name: /Checkout latency/ });
+    expect(row).toHaveTextContent("superseded by Refund approval");
+    await userEvent.click(row);
+    expect(within(group).getByText(/Kept Refund approval · NFR1 superseded · Finance agreed\./)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: /Features/ }));
+    expect(screen.queryByText("Checkout latency")).not.toBeInTheDocument();
   });
 
   it("lists wording issues and jumps to the requirement", async () => {

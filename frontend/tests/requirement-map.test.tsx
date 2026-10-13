@@ -13,6 +13,8 @@ function requirement(id: number, code: string, title: string, feature: string, t
     project_id: 1,
     document_id: 1,
     source: "document" as const,
+    status: "active" as const,
+    superseded_by: null,
     filename: "payments.md",
     code,
     title,

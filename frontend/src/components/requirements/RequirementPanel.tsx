@@ -22,6 +22,7 @@ import { KIND_LABELS, KIND_ORDER, RELATION_LABELS, RELATION_ORDER, RELATION_VERB
 const EMPTY: RequirementList = { requirements: [], documents: [] };
 const EMPTY_LINKS: RequirementLinks = { links: [], pending: 0, running: false, error: "" };
 const NOTES_ID = -1;
+const SUPERSEDED_ID = -2;
 const BLANK_NOTE = { text: "", kind: "functional" as RequirementKind, feature: "" };
 const RULE_LABELS: Record<string, string> = {
   vague: "Vague wording",
@@ -56,6 +57,11 @@ function label(requirement: Requirement | undefined) {
 function short(requirement: Requirement | undefined) {
   if (!requirement) return "removed";
   return requirement.code || (requirement.source === "note" ? "the note" : requirement.title.slice(0, 18));
+}
+
+function supersederLabel(requirement: Requirement, by: Requirement | undefined) {
+  if (by && by.code && by.code === requirement.code) return `${by.code} ${by.title}`;
+  return short(by);
 }
 
 function decisionText(link: RequirementLink, source: Requirement | undefined, target: Requirement | undefined) {
@@ -105,7 +111,7 @@ export function RequirementPanel({
   const [query, setQuery] = React.useState("");
   const [openId, setOpenId] = React.useState<number | null>(null);
   const [openFeature, setOpenFeature] = React.useState<string | null>(null);
-  const [collapsed, setCollapsed] = React.useState<number[]>([]);
+  const [collapsed, setCollapsed] = React.useState<number[]>([SUPERSEDED_ID]);
   const [shown, setShown] = React.useState<number[]>([]);
   const [passages, setPassages] = React.useState<Record<number, ConceptChunk[] | "loading">>({});
   const [analysing, setAnalysing] = React.useState(false);
@@ -168,7 +174,8 @@ export function RequirementPanel({
       setTab("list");
       setKind("all");
       setQuery("");
-      setCollapsed((current) => current.filter((documentId) => documentId !== (target.document_id ?? NOTES_ID)));
+      const groupId = target.status === "superseded" ? SUPERSEDED_ID : target.document_id ?? NOTES_ID;
+      setCollapsed((current) => current.filter((entry) => entry !== groupId));
       setOpenId(id);
       setScrollTo(id);
     },
@@ -352,15 +359,19 @@ export function RequirementPanel({
     }
     return index;
   }, [links.links]);
-  const features = React.useMemo(() => summariseFeatures(data.requirements, links.links), [data.requirements, links.links]);
+  const active = React.useMemo(() => data.requirements.filter((requirement) => requirement.status !== "superseded"), [data.requirements]);
+  const superseded = data.requirements.filter((requirement) => requirement.status === "superseded");
+  const features = React.useMemo(() => summariseFeatures(active, links.links), [active, links.links]);
   const issuesOf = React.useMemo(() => new Map((quality?.items ?? []).map((item) => [item.requirement_id, item.issues])), [quality]);
 
-  const total = data.requirements.length;
+  const total = active.length;
   const counts = Object.fromEntries(
-    KIND_ORDER.map((entry) => [entry, data.requirements.filter((requirement) => requirement.kind === entry).length])
+    KIND_ORDER.map((entry) => [entry, active.filter((requirement) => requirement.kind === entry).length])
   ) as Record<RequirementKind, number>;
-  const visible = data.requirements.filter((requirement) => (kind === "all" || requirement.kind === kind) && matches(requirement, query));
+  const shows = (requirement: Requirement) => (kind === "all" || requirement.kind === kind) && matches(requirement, query);
+  const visible = active.filter(shows);
   const notes = visible.filter((requirement) => requirement.source === "note");
+  const retired = superseded.filter(shows);
   const groups = [
     ...data.documents.map((doc) => ({
       id: doc.document_id,
@@ -368,6 +379,7 @@ export function RequirementPanel({
       items: visible.filter((requirement) => requirement.document_id === doc.document_id),
     })),
     { id: NOTES_ID, name: "Your notes", items: notes },
+    { id: SUPERSEDED_ID, name: "Superseded", items: retired },
   ].filter((group) => group.items.length > 0);
   const pending = data.documents.filter((doc) => doc.status === "ready" && doc.count === 0);
   const processing = data.documents.filter((doc) => doc.status === "processing");
@@ -509,7 +521,7 @@ export function RequirementPanel({
       {groups.map(({ id: groupId, name, items }) => {
         const isCollapsed = collapsed.includes(groupId);
         return (
-          <section className={`req-group ${groupId === NOTES_ID ? "notes" : ""}`} key={groupId} aria-label={name}>
+          <section className={`req-group ${groupId === NOTES_ID ? "notes" : groupId === SUPERSEDED_ID ? "superseded" : ""}`} key={groupId} aria-label={name}>
             <button
               type="button"
               className="req-group-head"
@@ -518,6 +530,7 @@ export function RequirementPanel({
             >
               <ChevronSvg direction={isCollapsed ? "right" : "down"} />
               <span className="req-group-name">{name}</span>
+              {groupId === SUPERSEDED_ID && <span className="req-group-hint">set aside by a decision</span>}
               <span className="req-group-count">{items.length}</span>
             </button>
             {!isCollapsed && (
@@ -532,7 +545,7 @@ export function RequirementPanel({
                   return (
                     <li
                       key={requirement.id}
-                      className={`req-item ${open ? "open" : ""}`}
+                      className={`req-item ${open ? "open" : ""} ${requirement.status === "superseded" ? "superseded" : ""}`}
                       ref={(element) => {
                         if (element) rows.current.set(requirement.id, element);
                         else rows.current.delete(requirement.id);
@@ -545,6 +558,9 @@ export function RequirementPanel({
                           requirement.source === "note" && <code className="req-code note">note</code>
                         )}
                         <span className="req-title">{requirement.title}</span>
+                        {requirement.status === "superseded" && (
+                          <span className="req-superseded">superseded by {supersederLabel(requirement, byId.get(requirement.superseded_by ?? -1))}</span>
+                        )}
                         {issues.length > 0 && (
                           <span className={`req-flag quality ${issues.some((issue) => issue.severity === "high") ? "high" : "low"}`} title={plural(issues.length, "wording issue")}>
                             {issues.length}
@@ -586,7 +602,10 @@ export function RequirementPanel({
                                       {label(byId.get(otherId))}
                                     </button>
                                     {link.resolution ? (
-                                      <span>{decisionText(link, byId.get(link.source_id), byId.get(link.target_id))}</span>
+                                      <span>
+                                        {decisionText(link, byId.get(link.source_id), byId.get(link.target_id))}
+                                        {link.resolution_note ? ` · ${link.resolution_note}` : ""}
+                                      </span>
                                     ) : (
                                       link.explanation && <span>{link.explanation}</span>
                                     )}

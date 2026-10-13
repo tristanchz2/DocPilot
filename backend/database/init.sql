@@ -210,6 +210,8 @@ CREATE TABLE IF NOT EXISTS requirements (
     project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     document_id BIGINT REFERENCES project_documents(id) ON DELETE CASCADE,
     source VARCHAR(20) NOT NULL DEFAULT 'document' CHECK (source IN ('document', 'note')),
+    status VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded')),
+    superseded_by BIGINT REFERENCES requirements(id) ON DELETE SET NULL,
     code VARCHAR(40) NOT NULL DEFAULT '',
     title VARCHAR(120) NOT NULL,
     text TEXT NOT NULL,
@@ -254,6 +256,21 @@ CREATE INDEX IF NOT EXISTS requirement_links_project_idx
 
 CREATE INDEX IF NOT EXISTS requirement_links_target_idx
     ON requirement_links (target_id);
+
+CREATE TABLE IF NOT EXISTS requirement_versions (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    number INT NOT NULL,
+    trigger VARCHAR(40) NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+    snapshot JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (project_id, number)
+);
+
+CREATE INDEX IF NOT EXISTS requirement_versions_project_idx
+    ON requirement_versions (project_id, number DESC);
 
 CREATE TABLE IF NOT EXISTS concept_reviews (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

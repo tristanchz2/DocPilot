@@ -16,7 +16,7 @@ import type {
 } from "../../types";
 import { API_URL, apiRequest, apiError } from "../../api/client";
 import { PanelHeader } from "../../components/common/PanelHeader";
-import { ChatSvg, FolderSvg, GearSvg, GraphSvg, MapSvg, ArrowLeftSvg, CloseSvg } from "../../components/common/Icons";
+import { ChatSvg, ClockSvg, FolderSvg, GearSvg, GraphSvg, MapSvg, ArrowLeftSvg, CloseSvg } from "../../components/common/Icons";
 import { MindMapPanel } from "../../components/map/MindMapPanel";
 import { ExpertPlaceholder } from "../../components/experts/ExpertPlaceholder";
 import { EXPERTS, EXPERT_ORDER } from "../../experts";
@@ -26,6 +26,7 @@ import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
 import { StudyPanel } from "../../components/study/StudyPanel";
 import { RequirementPanel } from "../../components/requirements/RequirementPanel";
 import { RequirementMapPanel } from "../../components/requirements/RequirementMapPanel";
+import { RequirementHistoryPanel } from "../../components/requirements/RequirementHistoryPanel";
 import { ChartCard } from "../../components/charts/ChartCard";
 import { SourcesAccordion } from "./SourcesAccordion";
 
@@ -605,10 +606,25 @@ export function ProjectPage({
                 {expert === "academic" ? <MapSvg className="kb-btn-svg" /> : <GraphSvg className="kb-btn-svg" />}
               </button>
             )}
+            {expert === "requirement" && (
+              <button
+                type="button"
+                role="tab"
+                aria-label="History"
+                aria-selected={activeView === "history"}
+                className={`kb-btn ${activeView === "history" ? "active" : ""}`}
+                onClick={() => switchView("history")}
+                title="History"
+              >
+                <ClockSvg className="kb-btn-svg" />
+              </button>
+            )}
           </div>
         </section>
 
-        {activeView === "map" ? (
+        {activeView === "history" ? (
+          <RequirementHistoryPanel projectId={project.id} title={title} />
+        ) : activeView === "map" ? (
           expert === "requirement" ? (
             <RequirementMapPanel projectId={project.id} title={title} onOpenSettings={() => setShowSettings(true)} />
           ) : (

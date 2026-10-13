@@ -154,7 +154,7 @@ def analyse_links(
         raise RequirementLinkError(problem)
     if force:
         reset_requirement_analysis(project_id)
-    rows = list_project_requirement_rows(project_id)
+    rows = [row for row in list_project_requirement_rows(project_id) if row.get("status", "active") == "active"]
     by_id = {row["id"]: row for row in rows}
     pending = [row for row in rows if row["analysed_at"] is None and (only_ids is None or row["id"] in only_ids)]
     if not pending:

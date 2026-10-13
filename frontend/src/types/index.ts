@@ -318,12 +318,15 @@ export type AskRequest = Required<Omit<AskOptions, "input">> & {
 export type RequirementKind = "functional" | "non_functional" | "business_rule" | "constraint" | "other";
 
 export type RequirementSource = "document" | "note";
+export type RequirementStatus = "active" | "superseded";
 
 export type Requirement = {
   id: number;
   project_id: number;
   document_id: number | null;
   source: RequirementSource;
+  status: RequirementStatus;
+  superseded_by: number | null;
   filename: string;
   code: string;
   title: string;
@@ -441,4 +444,84 @@ export type TableSummary = {
   numeric: string[];
   rows: number;
   chunk_index: number;
+};
+
+export type VersionCounts = {
+  requirements: number;
+  superseded: number;
+  added: number;
+  removed: number;
+  changed: number;
+  links_added: number;
+  decided: number;
+};
+
+export type VersionRow = {
+  code: string;
+  title: string;
+  text: string;
+  kind: string;
+  feature: string;
+  filename: string;
+  source: string;
+};
+
+export type VersionChange = {
+  code: string;
+  title: string;
+  filename: string;
+  fields: string[];
+  before: Record<string, string>;
+  after: Record<string, string>;
+};
+
+export type VersionLinkChange = {
+  relation: string;
+  a: string;
+  b: string;
+  explanation: string;
+  resolution: string;
+  note: string;
+};
+
+export type VersionDiff = {
+  added: VersionRow[];
+  removed: VersionRow[];
+  changed: VersionChange[];
+  links_added: VersionLinkChange[];
+  links_removed: VersionLinkChange[];
+  decided: VersionLinkChange[];
+  reopened: VersionLinkChange[];
+  superseded: VersionRow[];
+  reinstated: VersionRow[];
+};
+
+export type RequirementVersion = {
+  id: number;
+  number: number;
+  trigger: string;
+  label: string;
+  created_at: string;
+  counts: VersionCounts;
+};
+
+export type SnapshotRequirement = {
+  id: number;
+  document_id: number | null;
+  filename: string;
+  source: string;
+  status: string;
+  superseded_by: number | null;
+  code: string;
+  title: string;
+  text: string;
+  kind: string;
+  priority: string;
+  feature: string;
+};
+
+export type RequirementVersionDetail = RequirementVersion & {
+  diff: VersionDiff;
+  requirements: SnapshotRequirement[];
+  links: { source_id: number; target_id: number; relation: string; explanation: string; resolution: string; resolution_note: string }[];
 };

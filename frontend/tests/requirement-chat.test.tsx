@@ -11,6 +11,8 @@ const requirement = {
   project_id: 2,
   document_id: 1,
   source: "document" as const,
+  status: "active" as const,
+  superseded_by: null,
   filename: "payments.md",
   code: "FR1",
   title: "Card payment",

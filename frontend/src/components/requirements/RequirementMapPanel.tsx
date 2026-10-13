@@ -68,8 +68,9 @@ export function RequirementMapPanel({
     return () => clearInterval(timer);
   }, [links.running, load]);
 
-  const layout = React.useMemo(() => buildRequirementMap({ requirements, links: links.links, onlyLinked }), [requirements, links.links, onlyLinked]);
-  const features = React.useMemo(() => summariseFeatures(requirements, links.links), [requirements, links.links]);
+  const kept = React.useMemo(() => requirements.filter((requirement) => requirement.status !== "superseded"), [requirements]);
+  const layout = React.useMemo(() => buildRequirementMap({ requirements: kept, links: links.links, onlyLinked }), [kept, links.links, onlyLinked]);
+  const features = React.useMemo(() => summariseFeatures(kept, links.links), [kept, links.links]);
   const byId = React.useMemo(() => new Map(requirements.map((requirement) => [requirement.id, requirement])), [requirements]);
   const linksOf = React.useMemo(() => {
     const index = new Map<number, RequirementLink[]>();
@@ -140,7 +141,7 @@ export function RequirementMapPanel({
     ? "Loading…"
     : !requirements.length
     ? "No requirements yet"
-    : `${requirements.length} requirement${requirements.length === 1 ? "" : "s"} in ${features.length} feature${features.length === 1 ? "" : "s"} · ${contradictions} contradiction${contradictions === 1 ? "" : "s"} · ${duplicates} duplicate${duplicates === 1 ? "" : "s"}${mode === "map" && layout.hidden ? ` · ${layout.hidden} hidden` : ""}`;
+    : `${kept.length} requirement${kept.length === 1 ? "" : "s"} in ${features.length} feature${features.length === 1 ? "" : "s"} · ${contradictions} contradiction${contradictions === 1 ? "" : "s"} · ${duplicates} duplicate${duplicates === 1 ? "" : "s"}${requirements.length > kept.length ? ` · ${requirements.length - kept.length} superseded` : ""}${mode === "map" && layout.hidden ? ` · ${layout.hidden} hidden` : ""}`;
   const pickedFeature = cell ? features.find((feature) => feature.label === cell.feature) : null;
   const pickedRequirements = pickedFeature
     ? cell!.kind === "conflicts"

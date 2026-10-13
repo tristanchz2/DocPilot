@@ -116,20 +116,28 @@ def test_a_contradiction_can_be_decided_and_the_decision_survives_a_recheck(sign
     assert decided.json()["resolution"] == "keep_target" and decided.json()["resolution_note"] == "Five seconds was agreed with finance." and decided.json()["resolved_at"]
     assert signed_in.patch(f"/api/projects/{project_id}/requirements/links/{contradiction['id']}", json={"resolution": "maybe"}).status_code == 422
 
+    rows = {row["id"]: row for row in signed_in.get(f"/api/projects/{project_id}/requirements").json()["requirements"]}
+    assert rows[contradiction["source_id"]]["status"] == "superseded" and rows[contradiction["source_id"]]["superseded_by"] == contradiction["target_id"]
+    assert rows[contradiction["target_id"]]["status"] == "active"
+    assert sum(1 for row in rows.values() if row["status"] == "active") == 4
+
     assert analyse(signed_in, project_id, force=True).status_code == 202
     rechecked = links(signed_in, project_id)["links"]
     kept = next(link for link in rechecked if link["relation"] == "contradiction")
+    rows = {row["id"]: row for row in signed_in.get(f"/api/projects/{project_id}/requirements").json()["requirements"]}
+    assert rows[kept["source_id"]]["status"] == "superseded"
     assert kept["resolution"] == "keep_target" and kept["resolution_note"] == "Five seconds was agreed with finance."
     assert next(link for link in rechecked if link["relation"] == "duplicate")["resolution"] == ""
 
     signed_in.post(f"/api/projects/{project_id}/requirements/ask", json={"question": "How fast must a payment be confirmed?"})
-    source = named[("payments.md", "NFR1")]["code"] if kept["source_id"] == named[("payments.md", "NFR1")]["id"] else named[("addendum.md", "NFR1")]["code"]
-    assert "Decisions:" in ask_model.calls[-1]
-    assert f"({source} is superseded)" not in ask_model.calls[-1]
-    assert "is superseded (Five seconds was agreed with finance.)" in ask_model.calls[-1]
+    prompt = ask_model.calls[-1]
+    assert "Decisions:" in prompt and "is superseded (Five seconds was agreed with finance.)" in prompt
+    assert rows[kept["source_id"]]["text"] not in prompt and rows[kept["target_id"]]["text"] in prompt
 
     reopened = signed_in.patch(f"/api/projects/{project_id}/requirements/links/{kept['id']}", json={"resolution": ""})
     assert reopened.json()["resolution"] == "" and reopened.json()["resolution_note"] == "" and reopened.json()["resolved_at"] is None
+    rows = signed_in.get(f"/api/projects/{project_id}/requirements").json()["requirements"]
+    assert all(row["status"] == "active" and row["superseded_by"] is None for row in rows)
 
     other_user()
 

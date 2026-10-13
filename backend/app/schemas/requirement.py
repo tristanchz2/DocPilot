@@ -17,6 +17,8 @@ class RequirementResponse(BaseModel):
     project_id: int
     document_id: Optional[int] = None
     source: RequirementSource = "document"
+    status: Literal["active", "superseded"] = "active"
+    superseded_by: Optional[int] = None
     filename: str
     code: str
     title: str
@@ -161,6 +163,95 @@ class RequirementNoteResponse(BaseModel):
     links: list[RequirementLinkResponse]
     checked: bool
     error: str = ""
+
+
+class VersionCounts(BaseModel):
+    requirements: int
+    superseded: int = 0
+    added: int
+    removed: int
+    changed: int
+    links_added: int
+    decided: int
+
+
+class VersionRow(BaseModel):
+    code: str = ""
+    title: str = ""
+    text: str = ""
+    kind: str = ""
+    feature: str = ""
+    filename: str = ""
+    source: str = "document"
+
+
+class VersionChange(BaseModel):
+    code: str = ""
+    title: str = ""
+    filename: str = ""
+    fields: list[str]
+    before: dict[str, str]
+    after: dict[str, str]
+
+
+class VersionLinkChange(BaseModel):
+    relation: str
+    a: str
+    b: str
+    explanation: str = ""
+    resolution: str = ""
+    note: str = ""
+
+
+class VersionDiff(BaseModel):
+    added: list[VersionRow] = Field(default_factory=list)
+    removed: list[VersionRow] = Field(default_factory=list)
+    changed: list[VersionChange] = Field(default_factory=list)
+    links_added: list[VersionLinkChange] = Field(default_factory=list)
+    links_removed: list[VersionLinkChange] = Field(default_factory=list)
+    decided: list[VersionLinkChange] = Field(default_factory=list)
+    reopened: list[VersionLinkChange] = Field(default_factory=list)
+    superseded: list[VersionRow] = Field(default_factory=list)
+    reinstated: list[VersionRow] = Field(default_factory=list)
+
+
+class RequirementVersionSummary(BaseModel):
+    id: int
+    number: int
+    trigger: str
+    label: str
+    created_at: datetime
+    counts: VersionCounts
+
+
+class SnapshotRequirement(BaseModel):
+    id: int
+    document_id: Optional[int] = None
+    filename: str = ""
+    source: str = "document"
+    status: str = "active"
+    superseded_by: Optional[int] = None
+    code: str = ""
+    title: str = ""
+    text: str = ""
+    kind: str = ""
+    priority: str = ""
+    feature: str = ""
+
+
+class SnapshotLink(BaseModel):
+    source_id: int
+    target_id: int
+    relation: str
+    explanation: str = ""
+    resolution: str = ""
+    resolution_note: str = ""
+
+
+class RequirementVersionDetail(RequirementVersionSummary):
+    diff: VersionDiff
+    requirements: list[SnapshotRequirement]
+    links: list[SnapshotLink]
 
 
 class RequirementChunkResponse(BaseModel):

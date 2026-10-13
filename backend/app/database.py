@@ -331,6 +331,8 @@ def initialize_database() -> None:
                 project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                 document_id BIGINT REFERENCES project_documents(id) ON DELETE CASCADE,
                 source VARCHAR(20) NOT NULL DEFAULT 'document' CHECK (source IN ('document', 'note')),
+                status VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded')),
+                superseded_by BIGINT REFERENCES requirements(id) ON DELETE SET NULL,
                 code VARCHAR(40) NOT NULL DEFAULT '',
                 title VARCHAR(120) NOT NULL,
                 text TEXT NOT NULL,
@@ -361,6 +363,10 @@ def initialize_database() -> None:
         connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS analysed_at TIMESTAMPTZ")
         connection.execute("ALTER TABLE requirements ALTER COLUMN document_id DROP NOT NULL")
         connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS source VARCHAR(20) NOT NULL DEFAULT 'document'")
+        connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'active'")
+        connection.execute(
+            "ALTER TABLE requirements ADD COLUMN IF NOT EXISTS superseded_by BIGINT REFERENCES requirements(id) ON DELETE SET NULL"
+        )
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS requirement_links (
@@ -385,6 +391,24 @@ def initialize_database() -> None:
         connection.execute("ALTER TABLE requirement_links ADD COLUMN IF NOT EXISTS resolution VARCHAR(20) NOT NULL DEFAULT ''")
         connection.execute("ALTER TABLE requirement_links ADD COLUMN IF NOT EXISTS resolution_note TEXT NOT NULL DEFAULT ''")
         connection.execute("ALTER TABLE requirement_links ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS requirement_versions (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                number INT NOT NULL,
+                trigger VARCHAR(40) NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+                snapshot JSONB NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (project_id, number)
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS requirement_versions_project_idx ON requirement_versions (project_id, number DESC)"
+        )
 
         if feature_enabled("DOCUMENT_FULLTEXT_ENABLED") or feature_enabled("DOCUMENT_FULLTEXT_CHAT_ENABLED"):
             connection.execute(Path(__file__).with_name("fulltext_schema.sql").read_text())
@@ -850,6 +874,7 @@ def delete_project_document(document_id: int, user_id: int) -> dict | None:
             (document_id,),
         )
         _prune_ungrounded_study_data(connection, doc["project_id"])
+        _apply_decisions(connection, doc["project_id"])
         return doc
 
 
@@ -893,6 +918,22 @@ def _vector_literal(embedding) -> str | None:
 
 def _lock_project(connection, project_id: int) -> None:
     connection.execute("SELECT pg_advisory_xact_lock(%s)", (project_id,))
+
+
+def _apply_decisions(connection, project_id: int) -> None:
+    connection.execute("UPDATE requirements SET status = 'active', superseded_by = NULL WHERE project_id = %s", (project_id,))
+    connection.execute(
+        """UPDATE requirements r SET status = 'superseded', superseded_by = l.source_id
+           FROM requirement_links l
+           WHERE l.project_id = %s AND l.resolution = 'keep_source' AND r.id = l.target_id""",
+        (project_id,),
+    )
+    connection.execute(
+        """UPDATE requirements r SET status = 'superseded', superseded_by = l.target_id
+           FROM requirement_links l
+           WHERE l.project_id = %s AND l.resolution = 'keep_target' AND r.id = l.source_id""",
+        (project_id,),
+    )
 
 
 def _prune_ungrounded_study_data(connection, project_id: int) -> None:
@@ -1576,7 +1617,7 @@ def replace_document_requirements(project_id: int, document_id: int, requirement
                 )
 
 
-REQUIREMENT_SELECT = """SELECT r.id, r.project_id, r.document_id, r.source, COALESCE(d.filename, '') AS filename, r.code, r.title,
+REQUIREMENT_SELECT = """SELECT r.id, r.project_id, r.document_id, r.source, r.status, r.superseded_by, COALESCE(d.filename, '') AS filename, r.code, r.title,
                       r.text, r.kind, r.priority, r.feature, r.position, r.created_at,
                       COALESCE(ARRAY_AGG(rc.chunk_id ORDER BY rc.chunk_id) FILTER (WHERE rc.chunk_id IS NOT NULL), '{}')
                           AS chunk_ids
@@ -1627,6 +1668,8 @@ def delete_requirement_note(requirement_id: int, project_id: int, user_id: int) 
                RETURNING r.id""",
             (requirement_id, project_id, user_id),
         ).fetchone()
+        if deleted:
+            _apply_decisions(connection, project_id)
         return deleted is not None
 
 
@@ -1690,7 +1733,7 @@ def get_requirement_chunks(requirement_id: int, project_id: int, user_id: int) -
 def list_project_requirement_rows(project_id: int) -> list[dict]:
     with connect() as connection:
         return connection.execute(
-            f"""SELECT r.id, r.code, r.title, r.text, r.kind, r.feature, r.document_id, r.source,
+            f"""SELECT r.id, r.code, r.title, r.text, r.kind, r.feature, r.document_id, r.source, r.status, r.superseded_by,
                       COALESCE(d.filename, 'Note') AS filename, r.analysed_at,
                       (r.embedding IS NOT NULL) AS embedded
                FROM requirements r
@@ -1746,8 +1789,10 @@ def replace_requirement_links(project_id: int, requirement_ids: list[int], links
         decisions = {(frozenset((row["source_id"], row["target_id"])), row["relation"]): row for row in decided}
         connection.execute(
             """DELETE FROM requirement_links
-               WHERE project_id = %s AND (source_id = ANY(%s::bigint[]) OR target_id = ANY(%s::bigint[]))""",
-            (project_id, requirement_ids, requirement_ids),
+               WHERE project_id = %s AND (source_id = ANY(%s::bigint[]) OR target_id = ANY(%s::bigint[]))
+                 AND NOT (resolution = 'keep_source' AND target_id <> ALL(%s::bigint[]))
+                 AND NOT (resolution = 'keep_target' AND source_id <> ALL(%s::bigint[]))""",
+            (project_id, requirement_ids, requirement_ids, requirement_ids, requirement_ids),
         )
         for link in links:
             kept = decisions.get((frozenset((link["source_id"], link["target_id"])), link["relation"]))
@@ -1773,6 +1818,7 @@ def replace_requirement_links(project_id: int, requirement_ids: list[int], links
             "UPDATE requirements SET analysed_at = CURRENT_TIMESTAMP WHERE project_id = %s AND id = ANY(%s::bigint[])",
             (project_id, requirement_ids),
         )
+        _apply_decisions(connection, project_id)
 
 
 def list_requirement_links(project_id: int, user_id: int) -> list[dict]:
@@ -1789,7 +1835,7 @@ def list_requirement_links(project_id: int, user_id: int) -> list[dict]:
 
 def resolve_requirement_link(link_id: int, project_id: int, user_id: int, resolution: str, note: str) -> dict | None:
     with connect() as connection:
-        return connection.execute(
+        row = connection.execute(
             """UPDATE requirement_links l
                SET resolution = %s, resolution_note = %s,
                    resolved_at = CASE WHEN %s = '' THEN NULL ELSE CURRENT_TIMESTAMP END
@@ -1798,6 +1844,9 @@ def resolve_requirement_link(link_id: int, project_id: int, user_id: int, resolu
                RETURNING l.id, l.source_id, l.target_id, l.relation, l.explanation, l.resolution, l.resolution_note, l.resolved_at, l.created_at""",
             (resolution, note if resolution else "", resolution, link_id, project_id, user_id),
         ).fetchone()
+        if row:
+            _apply_decisions(connection, project_id)
+        return row
 
 
 def requirements_near_vector(project_id: int, vector: list[float], limit: int) -> list[int]:
@@ -1817,3 +1866,48 @@ def requirements_near_vector(project_id: int, vector: list[float], limit: int) -
             connection.rollback()
             return []
     return [row["id"] for row in rows]
+
+
+def latest_requirement_version(project_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT id, number, trigger, label, summary, snapshot, created_at
+               FROM requirement_versions
+               WHERE project_id = %s
+               ORDER BY number DESC
+               LIMIT 1""",
+            (project_id,),
+        ).fetchone()
+
+
+def insert_requirement_version(project_id: int, number: int, trigger: str, label: str, summary: dict, snapshot: dict) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """INSERT INTO requirement_versions (project_id, number, trigger, label, summary, snapshot)
+               VALUES (%s, %s, %s, %s, %s, %s)
+               RETURNING id, number, trigger, label, summary, snapshot, created_at""",
+            (project_id, number, trigger, label, Jsonb(summary), Jsonb(snapshot)),
+        ).fetchone()
+
+
+def list_requirement_versions(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT v.id, v.number, v.trigger, v.label, v.summary, v.snapshot, v.created_at
+               FROM requirement_versions v
+               JOIN projects p ON p.id = v.project_id
+               WHERE v.project_id = %s AND p.user_id = %s
+               ORDER BY v.number DESC""",
+            (project_id, user_id),
+        ).fetchall()
+
+
+def get_requirement_version(version_id: int, project_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT v.id, v.number, v.trigger, v.label, v.summary, v.snapshot, v.created_at
+               FROM requirement_versions v
+               JOIN projects p ON p.id = v.project_id
+               WHERE v.id = %s AND v.project_id = %s AND p.user_id = %s""",
+            (version_id, project_id, user_id),
+        ).fetchone()

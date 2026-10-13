@@ -6,6 +6,7 @@ from ..database import (
     count_unsorted_concepts,
     find_project_by_id,
     get_document_chunks,
+    get_project_document,
     get_user_settings,
     replace_document_requirements,
     save_document_concepts,
@@ -86,7 +87,7 @@ def organise_when_idle(project_id: int, user_id: int) -> None:
         logger.warning("Couldn't organise the concept map for project %s: %s", project_id, exc)
 
 
-def run_link_analysis(project_id: int, user_id: int, force: bool = False) -> None:
+def run_link_analysis(project_id: int, user_id: int, force: bool = False, record: bool = True) -> None:
     LINKING.add(project_id)
     try:
         analyse_links(project_id, user_id, get_user_settings(user_id), force=force)
@@ -96,17 +97,24 @@ def run_link_analysis(project_id: int, user_id: int, force: bool = False) -> Non
         LINK_ERRORS[project_id] = str(exc)
     finally:
         LINKING.discard(project_id)
+    if record:
+        from .requirement_history_service import record_version
+
+        record_version(project_id, user_id, "relations")
 
 
 def link_when_idle(project_id: int, user_id: int) -> None:
     if project_id in LINKING or count_processing_documents(project_id) or not count_unanalysed_requirements(project_id):
         return
-    run_link_analysis(project_id, user_id)
+    run_link_analysis(project_id, user_id, record=False)
 
 
-def after_analysis(project_id: int, user_id: int) -> None:
+def after_analysis(project_id: int, user_id: int, label: str = "") -> None:
     organise_when_idle(project_id, user_id)
     link_when_idle(project_id, user_id)
+    from .requirement_history_service import record_version
+
+    record_version(project_id, user_id, "files", label)
 
 
 def reanalyse_documents(project_id: int, user_id: int, document_ids: list[int]) -> None:
@@ -129,4 +137,5 @@ def reanalyse_documents(project_id: int, user_id: int, document_ids: list[int]) 
                 processing_stage=kind,
                 error_message=f"{LABELS[kind]} failed: {exc}",
             )
-    after_analysis(project_id, user_id)
+    names = [document["filename"] for document in (get_project_document(document_id, user_id) for document_id in document_ids) if document]
+    after_analysis(project_id, user_id, f"{', '.join(names)} analysed" if names else "")

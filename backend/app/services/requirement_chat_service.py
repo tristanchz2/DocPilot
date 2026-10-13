@@ -57,11 +57,16 @@ DECISION_TEXT = {
 }
 
 
-def decision_lines(candidates: list[dict], links: list[dict]) -> list[str]:
-    codes = {row["id"]: row["code"] or f"#{row['id']}" for row in candidates}
+def decision_lines(candidates: list[dict], links: list[dict], rows: list[dict] | None = None) -> list[str]:
+    pool = rows or candidates
+    shared = {row["code"] for row in pool if row["code"] and sum(1 for other in pool if other["code"] == row["code"]) > 1}
+    codes = {row["id"]: (f"{row['code']} ({row['filename']})" if row["code"] in shared else row["code"]) or f"#{row['id']}" for row in pool}
+    wanted = {row["id"] for row in candidates}
     lines = []
     for link in links:
         if not link.get("resolution") or link["source_id"] not in codes or link["target_id"] not in codes:
+            continue
+        if link["source_id"] not in wanted and link["target_id"] not in wanted:
             continue
         text = DECISION_TEXT.get(link["resolution"], link["resolution"]).format(source=codes[link["source_id"]], target=codes[link["target_id"]])
         note = f" ({link['resolution_note']})" if link.get("resolution_note") else ""
@@ -119,7 +124,8 @@ def answer_question(
 ) -> dict:
     complete = complete or chat_complete
     fallback = fallback or execute_project_chat
-    rows = list_project_requirement_rows(project_id)
+    all_rows = list_project_requirement_rows(project_id)
+    rows = [row for row in all_rows if row.get("status", "active") == "active"]
     embedded_ids: list[int] = []
     if any(row["embedded"] for row in rows):
         vector = generate_query_embedding(question, user_settings)
@@ -140,7 +146,7 @@ def answer_question(
     is_ok, problem = check_llm_configured(user_settings)
     if not is_ok:
         raise RequirementChatError(problem)
-    decisions = decision_lines(candidates, list_requirement_links(project_id, user_id))
+    decisions = decision_lines(candidates, list_requirement_links(project_id, user_id), all_rows)
     answer = complete(SYSTEM_PROMPT, build_prompt(question, history, candidates, decisions), user_settings, timeout=CALL_TIMEOUT_SECONDS).strip()
     if not answer:
         raise RequirementChatError("The chat model returned an empty answer. Try again.")

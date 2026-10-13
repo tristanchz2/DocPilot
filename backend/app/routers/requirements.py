@@ -14,7 +14,9 @@ from ..database import (
     find_project_by_id,
     find_requirement,
     get_requirement_chunks,
+    get_requirement_version,
     get_user_settings,
+    list_requirement_versions,
     list_project_requirements,
     list_requirement_documents,
     list_project_requirement_rows,
@@ -32,6 +34,8 @@ from ..schemas.requirement import (
     QualityReport,
     QuestionsRequest,
     QuestionsResponse,
+    RequirementVersionDetail,
+    RequirementVersionSummary,
     RequirementAnswerResponse,
     RequirementAskRequest,
     RequirementNoteRequest,
@@ -47,6 +51,7 @@ from ..schemas.requirement import (
 from ..services.analysis_service import LINK_ERRORS, LINKING, analysis_kind, reanalyse_documents, run_link_analysis
 from ..services.requirement_chat_service import answer_question
 from ..services.requirement_note_service import add_note
+from ..services.requirement_history_service import record_version, version_counts
 from ..services.requirement_quality_service import quality_report, stakeholder_questions
 
 logger = logging.getLogger(__name__)
@@ -97,7 +102,7 @@ def export_requirements(
             "project": {"id": project["id"], "title": project["title"]},
             "exported_at": datetime.now(timezone.utc).isoformat(),
             "requirements": [
-                {key: row[key] for key in ("id", "document_id", "source", "filename", "code", "title", "text", "kind", "priority", "feature", "position", "chunk_ids")}
+                {key: row[key] for key in ("id", "document_id", "source", "status", "superseded_by", "filename", "code", "title", "text", "kind", "priority", "feature", "position", "chunk_ids")}
                 for row in rows
             ],
             "links": [{key: link[key] for key in ("id", "source_id", "target_id", "relation", "explanation")} for link in links],
@@ -106,9 +111,9 @@ def export_requirements(
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     if format == "csv":
-        writer.writerow(["id", "code", "title", "kind", "priority", "feature", "source", "filename", "text", "chunk_ids"])
+        writer.writerow(["id", "code", "title", "kind", "priority", "feature", "source", "status", "superseded_by", "filename", "text", "chunk_ids"])
         for row in rows:
-            writer.writerow([row["id"], row["code"], row["title"], row["kind"], row["priority"], row["feature"], row["source"], row["filename"], row["text"], " ".join(str(chunk) for chunk in row["chunk_ids"])])
+            writer.writerow([row["id"], row["code"], row["title"], row["kind"], row["priority"], row["feature"], row["source"], row["status"], row["superseded_by"] or "", row["filename"], row["text"], " ".join(str(chunk) for chunk in row["chunk_ids"])])
         return _attachment(f"{stem}-requirements", "csv", buffer.getvalue(), "text/csv; charset=utf-8")
     codes = {row["id"]: row["code"] or row["title"] for row in rows}
     writer.writerow(["id", "source_id", "source_code", "target_id", "target_code", "relation", "explanation"])
@@ -200,13 +205,42 @@ def resolve_link(project_id: int, link_id: int, payload: LinkResolveRequest, use
     row = resolve_requirement_link(link_id, project_id, user["id"], payload.resolution, payload.note.strip())
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Relation not found")
+    record_version(project_id, user["id"], "decision", "Decision reopened" if not payload.resolution else "Decision recorded")
     return RequirementLinkResponse(**row)
+
+
+@router.get("/versions", response_model=list[RequirementVersionSummary])
+def get_versions(project_id: int, user: dict = Depends(current_user)) -> list[RequirementVersionSummary]:
+    _verify_project_access(project_id, user["id"])
+    return [
+        RequirementVersionSummary(id=row["id"], number=row["number"], trigger=row["trigger"], label=row["label"], created_at=row["created_at"], counts=version_counts(row))
+        for row in list_requirement_versions(project_id, user["id"])
+    ]
+
+
+@router.get("/versions/{version_id}", response_model=RequirementVersionDetail)
+def get_version(project_id: int, version_id: int, user: dict = Depends(current_user)) -> RequirementVersionDetail:
+    _verify_project_access(project_id, user["id"])
+    row = get_requirement_version(version_id, project_id, user["id"])
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found")
+    return RequirementVersionDetail(
+        id=row["id"],
+        number=row["number"],
+        trigger=row["trigger"],
+        label=row["label"],
+        created_at=row["created_at"],
+        counts=version_counts(row),
+        diff=row["summary"],
+        requirements=row["snapshot"].get("requirements", []),
+        links=row["snapshot"].get("links", []),
+    )
 
 
 @router.get("/quality", response_model=QualityReport)
 def get_quality(project_id: int, user: dict = Depends(current_user)) -> QualityReport:
     _verify_project_access(project_id, user["id"])
-    return QualityReport(**quality_report(list_project_requirement_rows(project_id)))
+    return QualityReport(**quality_report([row for row in list_project_requirement_rows(project_id) if row["status"] == "active"]))
 
 
 @router.post("/questions", response_model=QuestionsResponse)
@@ -233,6 +267,7 @@ def create_note(project_id: int, payload: RequirementNoteRequest, user: dict = D
     result = add_note(
         project_id, user["id"], payload.text, payload.kind, payload.feature, payload.code, payload.title, get_user_settings(user["id"])
     )
+    record_version(project_id, user["id"], "note", "Note added")
     return RequirementNoteResponse(
         requirement=RequirementResponse(**result["requirement"]),
         links=[RequirementLinkResponse(**row) for row in result["links"]],
@@ -246,6 +281,7 @@ def remove_note(project_id: int, requirement_id: int, user: dict = Depends(curre
     _verify_project_access(project_id, user["id"])
     if not delete_requirement_note(requirement_id, project_id, user["id"]):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
+    record_version(project_id, user["id"], "note_removed", "Note removed")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

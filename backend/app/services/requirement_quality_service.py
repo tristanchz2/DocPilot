@@ -163,7 +163,7 @@ def parse_questions(reply: str, codes: set[str]) -> list[dict]:
 
 def stakeholder_questions(project_id: int, user_id: int, feature: str, user_settings: dict | None, complete=None) -> list[dict]:
     complete = complete or chat_complete
-    rows = list_project_requirement_rows(project_id)
+    rows = [row for row in list_project_requirement_rows(project_id) if row.get("status", "active") == "active"]
     wanted = feature.strip().casefold()
     if wanted:
         rows = [row for row in rows if row["feature"].strip().casefold() == wanted]
