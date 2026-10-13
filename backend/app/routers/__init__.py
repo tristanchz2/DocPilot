@@ -1,4 +1,5 @@
 from .auth import router as auth_router
+from .charts import router as charts_router
 from .chat import router as chat_router
 from .chunking import router as chunking_router
 from .collections import router as collections_router
@@ -14,6 +15,7 @@ from .study import router as study_router
 
 __all__ = [
     "auth_router",
+    "charts_router",
     "chat_router",
     "chunking_router",
     "collections_router",

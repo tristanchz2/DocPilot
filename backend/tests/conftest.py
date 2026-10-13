@@ -265,6 +265,33 @@ def ask_model(monkeypatch):
     return model
 
 
+class FakeChartModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        numeric = re.search(r"^Numeric columns: (.*)$", user, re.M).group(1)
+        series = [name.strip() for name in numeric.split(",") if name.strip() and name.strip() != "none"][:2]
+        header = user.split("\n\n", 2)[2].splitlines()[0].split("\t")
+        x = next((name for name in header if name not in series), header[0])
+        title = re.search(r"^Table from [^:\n]*(?:: (.*?))? \(\d+ rows\)$", user, re.M).group(1) or "Table"
+        return json.dumps({"title": f"{title} chart", "form": "bar", "x": x, "series": series, "note": "Values from the table."})
+
+
+@pytest.fixture(autouse=True)
+def chart_model(monkeypatch):
+    model = FakeChartModel()
+    monkeypatch.setattr("app.services.chart_service.chat_complete", model)
+    return model
+
+
 class FakeStudyModel:
     def __init__(self) -> None:
         self.calls: list[str] = []

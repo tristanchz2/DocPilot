@@ -13,6 +13,7 @@ from .routers import (
     chat_router,
     chunking_router,
     collections_router,
+    charts_router,
     concepts_router,
     requirements_router,
     documents_router,
@@ -79,6 +80,7 @@ app.include_router(preprocessors_router)
 app.include_router(projects_router)
 app.include_router(collections_router)
 app.include_router(documents_router)
+app.include_router(charts_router)
 app.include_router(concepts_router)
 app.include_router(requirements_router)
 app.include_router(study_router)

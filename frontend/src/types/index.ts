@@ -176,6 +176,7 @@ export type ChatMessage = {
   text: string;
   sources?: ChatSource[];
   requirements?: RequirementRef[];
+  chart?: ChartSpec;
   answer_path?: ChatAnswerPath | null;
   isError?: boolean;
 };
@@ -372,4 +373,37 @@ export type RequirementNoteResult = {
   links: RequirementLink[];
   checked: boolean;
   error: string;
+};
+
+export type ChartForm = "bar" | "grouped_bar" | "line" | "stat";
+
+export type ChartSource = {
+  document_id: number;
+  filename: string;
+  table_index: number;
+  table_title: string;
+  chunk_index: number;
+  rows: number;
+  header: string[];
+  table: string[][];
+};
+
+export type ChartSpec = {
+  title: string;
+  form: ChartForm;
+  x: { name: string; values: string[] };
+  series: { name: string; values: (number | null)[] }[];
+  note: string;
+  source: ChartSource;
+};
+
+export type TableSummary = {
+  document_id: number;
+  filename: string;
+  index: number;
+  title: string;
+  header: string[];
+  numeric: string[];
+  rows: number;
+  chunk_index: number;
 };

@@ -11,6 +11,8 @@ import type {
   ChatSource,
   DocumentUploadResponse,
   RequirementRef,
+  ChartSpec,
+  TableSummary,
 } from "../../types";
 import { API_URL, apiRequest, apiError } from "../../api/client";
 import { PanelHeader } from "../../components/common/PanelHeader";
@@ -24,10 +26,13 @@ import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
 import { StudyPanel } from "../../components/study/StudyPanel";
 import { RequirementPanel } from "../../components/requirements/RequirementPanel";
 import { RequirementMapPanel } from "../../components/requirements/RequirementMapPanel";
+import { ChartCard } from "../../components/charts/ChartCard";
 import { SourcesAccordion } from "./SourcesAccordion";
 
 const MAX_UPLOAD_MB = 50;
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+
+const CHART_PATTERN = /\b(chart|plot|graph|visuali[sz]e|visuali[sz]ation|diagram)\b|图表|画图|作图|可视化/i;
 
 const STAGE_LABELS: Record<string, string> = {
   preprocessing: "Preprocessing...",
@@ -84,6 +89,7 @@ export function ProjectPage({
   const [expert, setExpert] = React.useState<Expert>(project.expert);
   const [expertError, setExpertError] = React.useState("");
   const [focusRequirement, setFocusRequirement] = React.useState<{ id: number; nonce: number } | null>(null);
+  const [tables, setTables] = React.useState<TableSummary[]>([]);
   const [sources, setSources] = React.useState<ProjectSource[]>([]);
   const [sourcesLoading, setSourcesLoading] = React.useState(false);
   const [sourceError, setSourceError] = React.useState("");
@@ -177,6 +183,20 @@ export function ProjectPage({
   React.useEffect(() => {
     setExpert(project.expert);
   }, [project.id, project.expert]);
+
+  const readyCount = sources.filter((source) => source.status === "ready").length;
+  React.useEffect(() => {
+    if (project.id === 0) return;
+    let cancelled = false;
+    apiRequest<TableSummary[]>(`/api/projects/${project.id}/tables`)
+      .then((loaded) => {
+        if (!cancelled) setTables(loaded);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [project.id, readyCount]);
 
   function switchView(view: ProjectView) {
     setActiveView(view);
@@ -385,6 +405,22 @@ export function ProjectPage({
         role: m.role,
         content: m.text,
       }));
+
+      if (CHART_PATTERN.test(prompt)) {
+        try {
+          const chart = await apiRequest<ChartSpec>(`/api/projects/${project.id}/charts`, {
+            method: "POST",
+            signal: controller.signal,
+            body: JSON.stringify({ question: prompt }),
+          });
+          if (controller.signal.aborted) return;
+          setMessages((current) => [...current, { id: assistantMsgId, role: "assistant", text: chart.title, chart, sources: [] }]);
+          return;
+        } catch (err) {
+          if (controller.signal.aborted) return;
+          if ((err as { status?: number }).status !== 404) throw err;
+        }
+      }
 
       type Reply = {
         answer: string;
@@ -607,7 +643,7 @@ export function ProjectPage({
                           {item.role === "assistant" ? EXPERTS[expert].initial : user.username.charAt(0).toUpperCase()}
                         </span>
                         <div className="chat-message-body">
-                          <p>{item.text}</p>
+                          {item.chart ? <ChartCard chart={item.chart} /> : <p>{item.text}</p>}
                           {item.isError && (
                             <button
                               type="button"
@@ -658,7 +694,10 @@ export function ProjectPage({
                     </p>
                     <p className="intro-lead">{EXPERTS[expert].intro}</p>
                     <div className="intro-suggestions" aria-label="Suggested questions">
-                      {EXPERTS[expert].suggestions(sources[0]?.name).map((suggestion) => (
+                      {[
+                        ...(tables.length ? [`Chart ${tables[0].title || `the table in ${tables[0].filename}`}`] : []),
+                        ...EXPERTS[expert].suggestions(sources[0]?.name),
+                      ].map((suggestion) => (
                         <button
                           type="button"
                           key={suggestion}

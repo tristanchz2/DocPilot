@@ -1558,8 +1558,6 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .req-relations li.contradiction{background:#fff5f5}
 .req-relations button{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0;border:0;background:transparent;color:#1e293b;font:inherit;font-size:.72rem;font-weight:600;text-align:left;cursor:pointer}
 .req-relations button:hover{text-decoration:underline;text-underline-offset:2px}
-.req-check{align-self:flex-start;padding:0;border:0;background:transparent;color:#4d62b5;font:inherit;font-size:.7rem;font-weight:600;cursor:pointer;text-decoration:underline;text-decoration-color:#4d62b566;text-underline-offset:2px}
-.req-check:hover{text-decoration-color:currentColor}
 .req-body .studio-empty .req-check{margin-top:12px}
 .req-notice{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;border:1px solid #e3e6ee;border-radius:8px;background:#f8fafc;color:#525a6b;font-size:.72rem;line-height:1.45}
 .req-notice button{margin-left:auto;height:26px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#1e293b;font:inherit;font-size:.7rem;font-weight:700;cursor:pointer;transition:border-color .2s ease,background .2s ease}
@@ -1600,10 +1598,10 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .map-swatch.edge.refinement{border-color:#2563eb}
 .rmap-drawer-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .map-drawer-head h3 .req-code{margin-right:4px;vertical-align:middle}
-.req-check{height:32px;width:100%;display:inline-flex;align-items:center;justify-content:center;padding:0 12px;border:1px solid #e3e6ee;border-radius:8px;background:#fff;color:#424959;font:inherit;font-size:.72rem;font-weight:600;cursor:pointer;text-decoration:none;transition:border-color .2s ease,background .2s ease,color .2s ease}
+.req-check{align-self:stretch;height:32px;width:100%;display:inline-flex;align-items:center;justify-content:center;padding:0 12px;border:1px solid #e3e6ee;border-radius:8px;background:#fff;color:#424959;font:inherit;font-size:.72rem;font-weight:600;cursor:pointer;text-decoration:none;transition:border-color .2s ease,background .2s ease,color .2s ease}
 .req-check:hover{border-color:#cbd5e1;background:#f8fafc;color:#0f172a}
-.req-body .studio-empty .req-check{width:auto;margin-top:14px}
-.study-error .req-check{width:auto;height:26px;padding:0 10px;border-color:#fecaca;color:#b91c1c}
+.req-body .studio-empty .req-check{align-self:center;width:auto;margin-top:14px}
+.study-error .req-check{align-self:flex-start;width:auto;height:26px;padding:0 10px;border-color:#fecaca;color:#b91c1c}
 .study-error .req-check:hover{background:#fff5f5;color:#991b1b}
 .req-features{margin:0;padding:0;display:flex;flex-direction:column;gap:6px;list-style:none}
 .req-feature{border:1px solid #e3e6ee;border-radius:10px;background:#fff;transition:border-color .2s ease,box-shadow .26s ease}
@@ -1664,3 +1662,34 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .req-compose-actions .req-check{width:auto;height:32px}
 .req-code.note{background:#e4f4f1;color:#0f766e;text-transform:uppercase;letter-spacing:.04em}
 .req-group.notes .req-group-head svg{color:#0f766e}
+.chart-card{width:min(100%,600px);margin:0;padding:14px 16px 12px;border:1px solid #e3e6ee;border-radius:14px;background:#fff;box-shadow:0 6px 18px #1d2b4a0f;animation:lp-msg-in .32s cubic-bezier(.22,.8,.3,1)}
+.chart-card figcaption{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 14px;margin-bottom:8px}
+.chart-card figcaption strong{color:#0f172a;font-size:.84rem;font-weight:700;text-wrap:balance}
+.chart-legend{margin:0;padding:0;display:flex;flex-wrap:wrap;gap:4px 12px;list-style:none;color:#4b5567;font-size:.68rem;font-weight:600}
+.chart-legend li{display:inline-flex;align-items:center;gap:6px}
+.chart-legend i{width:10px;height:10px;border-radius:3px}
+.chart-svg{width:100%;height:auto;display:block;font-family:"DM Sans",sans-serif}
+.chart-grid line{stroke:#eceff5;stroke-width:1}
+.chart-grid text{fill:#8a93a5;font-size:11px;text-anchor:end;dominant-baseline:middle;font-variant-numeric:tabular-nums}
+.chart-axis{stroke:#cbd2e1;stroke-width:1}
+.chart-bar{stroke:#fff;stroke-width:1}
+.chart-value{fill:#303749;font-size:10.5px;font-weight:600;text-anchor:middle;font-variant-numeric:tabular-nums}
+.chart-line{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.chart-point{stroke:#fff;stroke-width:2}
+.chart-series-label{font-size:11px;font-weight:700}
+.chart-x-label{fill:#4b5567;font-size:11px;text-anchor:middle}
+.chart-x-name{fill:#8a93a5;font-size:10.5px;font-weight:600;text-anchor:middle;letter-spacing:.02em}
+.chart-stat{display:flex;flex-direction:column;gap:2px;padding:6px 0 10px}
+.chart-stat b{color:#0f172a;font-family:"Manrope",sans-serif;font-size:2.4rem;font-weight:800;line-height:1.05;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.chart-stat span{color:#626a7b;font-size:.76rem;font-weight:600}
+.chart-note{margin:8px 0 0;color:#303749;font-size:.76rem;line-height:1.5}
+.chat-message .chat-message-body .chart-note{max-width:none;padding:0;background:transparent;border-radius:0;color:#303749;font-size:.76rem}
+.chart-source{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;margin-top:10px;padding-top:8px;border-top:1px solid #eceff5;color:#626a7b;font-size:.68rem}
+.chart-source button{padding:0;border:0;background:transparent;color:#4d62b5;font:inherit;font-size:.68rem;font-weight:600;cursor:pointer;text-decoration:underline;text-decoration-color:#4d62b566;text-underline-offset:2px}
+.chart-source button:hover{text-decoration-color:currentColor}
+.chart-data{margin-top:8px;max-height:260px;overflow:auto;border:1px solid #e3e6ee;border-radius:8px;scrollbar-width:thin;scrollbar-color:#cbd2e1 transparent}
+.chart-data table{width:100%;border-collapse:collapse;font-size:.7rem;font-variant-numeric:tabular-nums}
+.chart-data th,.chart-data td{padding:5px 9px;border-bottom:1px solid #eceff5;text-align:left;white-space:nowrap}
+.chart-data th{position:sticky;top:0;background:#f8f9fd;color:#4b5567;font-weight:700}
+.chart-data tr:last-child td{border-bottom:0}
+.chat-message-body .chart-card{max-width:100%}

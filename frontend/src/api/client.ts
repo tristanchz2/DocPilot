@@ -28,7 +28,9 @@ export async function apiRequest<T>(path: string, options?: RequestInit): Promis
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
-      throw new Error(apiError(payload, "Unable to complete the request."));
+      const error = new Error(apiError(payload, "Unable to complete the request.")) as Error & { status?: number };
+      error.status = response.status;
+      throw error;
     }
     if (response.status === 204) return undefined as T;
     return await response.json() as T;
