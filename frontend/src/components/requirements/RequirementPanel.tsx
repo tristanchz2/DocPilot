@@ -589,7 +589,7 @@ export function RequirementPanel({
               aria-expanded={!isCollapsed}
               onClick={() => setCollapsed((current) => (isCollapsed ? current.filter((entry) => entry !== groupId) : [...current, groupId]))}
             >
-              <ChevronSvg direction={isCollapsed ? "right" : "down"} />
+              <ChevronSvg direction="down" />
               <span className="req-group-name">{name}</span>
               {groupId === SUPERSEDED_ID && <span className="req-group-hint">set aside by a decision</span>}
               <span className="req-group-count">{items.length}</span>

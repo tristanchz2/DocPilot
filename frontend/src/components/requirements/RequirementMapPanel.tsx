@@ -352,9 +352,11 @@ export function RequirementMapPanel({
                       return (
                         <tr key={feature.label}>
                           <th scope="row">
-                            <span className="rmatrix-feature">{feature.label}</span>
-                            <small>{feature.total}</small>
-                            {gaps.length > 0 && <em title={gaps.join(" ")}>gap</em>}
+                            <span className="rmatrix-head">
+                              <span className="rmatrix-feature">{feature.label}</span>
+                              <small>{feature.total}</small>
+                              {gaps.length > 0 && <em title={gaps.join(" ")}>gap</em>}
+                            </span>
                           </th>
                           {KIND_ORDER.map((kind) => {
                             const count = feature.counts[kind];

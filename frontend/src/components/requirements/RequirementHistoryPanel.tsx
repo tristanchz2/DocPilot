@@ -184,6 +184,7 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const [notice, setNotice] = React.useState("");
+  const [saved, setSaved] = React.useState<number | null>(null);
   const { pending, commit, discard } = usePendingChanges(projectId);
   const { confirm, promptFor, dialog } = useAskDialog();
 
@@ -206,8 +207,15 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
   }, [loadVersions]);
   useRequirementsChanged(React.useCallback(() => loadVersions(true), [loadVersions]));
 
+  React.useEffect(() => {
+    if (saved === null) return;
+    const timer = setTimeout(() => setSaved(null), 2400);
+    return () => clearTimeout(timer);
+  }, [saved]);
+
   const latest = versions[0];
   const hasPending = Boolean(pending && pending.total > 0);
+  const nowCount = hasPending && pending ? pending.requirements.filter((row) => row.status !== "superseded").length : latest?.counts.requirements ?? 0;
   const effective = selected === PENDING && !hasPending ? latest?.id ?? null : selected ?? (hasPending ? PENDING : latest?.id ?? null);
 
   React.useEffect(() => {
@@ -244,6 +252,7 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
     try {
       const version = await commit(label.trim());
       setSelected(version.id);
+      setSaved(version.id);
       setNotice(`Saved as version ${version.number}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't commit the changes.");
@@ -279,7 +288,7 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
     : versions.length || hasPending
     ? [
         plural(versions.length, "version"),
-        latest ? `${plural(latest.counts.requirements, "requirement")} now` : "",
+        latest || hasPending ? `${plural(nowCount, "requirement")} now` : "",
         hasPending && pending ? `${pending.total} uncommitted` : "",
       ]
         .filter(Boolean)
@@ -346,12 +355,12 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
                   </li>
                 )}
                 {versions.map((version, index) => (
-                  <li key={version.id} className={`${version.id === effective ? "selected" : ""} ${index === 0 ? "latest" : ""}`}>
+                  <li key={version.id} className={`${version.id === effective ? "selected" : ""} ${index === 0 ? "latest" : ""} ${version.id === saved ? "saved" : ""}`}>
                     <button type="button" aria-current={version.id === effective ? "true" : undefined} onClick={() => setSelected(version.id)}>
                       <i className={`rhist-dot ${version.trigger}`} aria-hidden="true" />
                       <span className="rhist-when">
                         {formatWhen(version.created_at)}
-                        {index === 0 && <b>current</b>}
+                        {index === 0 && <b>{hasPending ? "latest" : "current"}</b>}
                       </span>
                       <strong>{version.label}</strong>
                       <span className="rhist-chips">
@@ -396,7 +405,7 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
                   <header className="rhist-head">
                     <h3>
                       Version {current.number}
-                      {latest && current.id === latest.id && <span className="rhist-current">current</span>}
+                      {latest && current.id === latest.id && <span className="rhist-current">{hasPending ? "latest" : "current"}</span>}
                     </h3>
                     <p>
                       {current.label} · {formatWhen(current.created_at)} · {plural(current.counts.requirements, "requirement")}

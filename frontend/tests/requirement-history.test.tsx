@@ -146,7 +146,9 @@ describe("requirement history", () => {
     const timeline = await screen.findByRole("complementary", { name: "Versions" });
     await waitFor(() => expect(within(timeline).getAllByRole("button")[0]).toHaveTextContent("Uncommitted changes"));
     expect(within(timeline).getAllByRole("button")[0]).toHaveAttribute("aria-current", "true");
-    expect(screen.getByText(/3 versions · 2 requirements now · 2 uncommitted/)).toBeInTheDocument();
+    expect(within(timeline).getByText("latest")).toBeInTheDocument();
+    expect(within(timeline).queryByText("current")).not.toBeInTheDocument();
+    expect(screen.getByText(/3 versions · 3 requirements now · 2 uncommitted/)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /Uncommitted changes/ })).toBeInTheDocument();
     expect(screen.getByText(/1 decision · 1 note · since version 3 \(Decision\)/)).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "Decisions" })).getByText("Finance agreed.")).toBeInTheDocument();
@@ -166,6 +168,7 @@ describe("requirement history", () => {
     await waitFor(() => expect(within(timeline).queryByText("Uncommitted changes")).not.toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("heading", { name: /Version 4/ })).toBeInTheDocument());
     expect(within(timeline).getAllByRole("button")[0]).toHaveTextContent("Sprint 2");
+    expect(within(timeline).getAllByRole("button")[0].closest("li")).toHaveClass("saved");
   });
 
   it("diffs words and parses the history route", () => {
