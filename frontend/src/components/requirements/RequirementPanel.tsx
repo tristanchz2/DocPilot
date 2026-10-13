@@ -372,7 +372,8 @@ export function RequirementPanel({
     try {
       const next = await discard();
       await load(true);
-      setNotice({ text: next.total ? `Decisions and notes restored. ${plural(next.total, "file change")} still waiting to be committed.` : "Changes undone.", warn: false });
+      if (next.warnings.length) setNotice({ text: next.warnings.join(" "), warn: true });
+      else setNotice({ text: next.total ? `Decisions and notes restored. ${plural(next.total, "file change")} still waiting to be committed.` : "Changes undone.", warn: false });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't undo the changes.");
     } finally {

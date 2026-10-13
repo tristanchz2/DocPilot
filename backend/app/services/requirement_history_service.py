@@ -9,6 +9,7 @@ from ..database import (
     latest_requirement_version,
     list_project_requirements,
     list_requirement_links,
+    project_transaction,
     resolve_requirement_link,
 )
 from .analysis_service import analysis_kind
@@ -227,12 +228,12 @@ def pending_changes(project_id: int, user_id: int) -> dict:
         "pending_note_ids": pending_note_ids,
         "has_file_changes": counts["requirements"] > 0,
         "requirements": snapshot["requirements"],
+        "warnings": [],
     }
 
 
 def commit_changes(project_id: int, user_id: int, label: str = "") -> dict | None:
-    last = latest_requirement_version(project_id)
-    return record_version(project_id, user_id, "commit" if last else "initial", label)
+    return record_version(project_id, user_id, "commit", label)
 
 
 def discard_changes(project_id: int, user_id: int, user_settings: dict | None) -> dict:
@@ -250,12 +251,14 @@ def discard_changes(project_id: int, user_id: int, user_settings: dict | None) -
             remaining[key].pop()
         else:
             delete_requirement_note(row["id"], project_id, user_id)
+    warnings = []
     for rows in remaining.values():
         for row in rows:
             try:
                 add_note(project_id, user_id, row.get("text", ""), row.get("kind", ""), row.get("feature", ""), row.get("code", ""), row.get("title", ""), user_settings)
             except Exception as exc:
                 logger.warning("Couldn't restore a note for project %s: %s", project_id, exc)
+                warnings.append(f"The note \"{row.get('title') or row.get('text', '')[:60]}\" couldn't be restored: {exc}")
     rows = list_project_requirements(project_id, user_id)
     rows_by_id = {row["id"]: row for row in rows}
     base_by_id = {row["id"]: row for row in base.get("requirements", [])}
@@ -267,28 +270,35 @@ def discard_changes(project_id: int, user_id: int, user_settings: dict | None) -
         note = wanted.get("resolution_note", "") if wanted else ""
         if (link.get("resolution", ""), link.get("resolution_note", "")) != (resolution, note):
             resolve_requirement_link(link["id"], project_id, user_id, resolution, note)
-    return pending_changes(project_id, user_id)
+    result = pending_changes(project_id, user_id)
+    result["warnings"] = warnings
+    return result
 
 
 def record_initial_version(project_id: int, user_id: int, label: str = "") -> dict | None:
-    if latest_requirement_version(project_id):
-        return None
-    return record_version(project_id, user_id, "initial", label)
+    return record_version(project_id, user_id, "initial", label, only_first=True)
 
 
-def record_version(project_id: int, user_id: int, trigger: str, label: str = "") -> dict | None:
+def record_version(project_id: int, user_id: int, trigger: str, label: str = "", only_first: bool = False) -> dict | None:
     project = find_project_by_id(project_id, user_id)
     if not project or analysis_kind(project["expert"]) != "requirements":
         return None
     try:
-        snapshot = current_snapshot(project_id, user_id)
-        last = latest_requirement_version(project_id)
-        diff = diff_snapshots(last["snapshot"] if last else {}, snapshot)
-        if last and is_empty(diff):
-            return None
-        if not last and not snapshot["requirements"]:
-            return None
-        return insert_requirement_version(project_id, (last["number"] if last else 0) + 1, trigger, label or TRIGGER_LABELS.get(trigger, trigger), diff, snapshot)
+        with project_transaction(project_id) as connection:
+            last = latest_requirement_version(project_id, connection)
+            if only_first and last:
+                return None
+            if not last and trigger == "commit":
+                trigger = "initial"
+            snapshot = current_snapshot(project_id, user_id)
+            diff = diff_snapshots(last["snapshot"] if last else {}, snapshot)
+            if last and is_empty(diff):
+                return None
+            if not last and not snapshot["requirements"]:
+                return None
+            return insert_requirement_version(
+                project_id, (last["number"] if last else 0) + 1, trigger, label or TRIGGER_LABELS.get(trigger, trigger), diff, snapshot, connection
+            )
     except Exception as exc:
         logger.warning("Couldn't record a requirement version for project %s: %s", project_id, exc)
         return None

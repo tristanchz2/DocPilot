@@ -122,7 +122,9 @@ def test_a_contradiction_can_be_decided_and_the_decision_survives_a_recheck(sign
     assert sum(1 for row in rows.values() if row["status"] == "active") == 4
 
     assert analyse(signed_in, project_id, force=True).status_code == 202
-    rechecked = links(signed_in, project_id)["links"]
+    status = links(signed_in, project_id)
+    assert status["pending"] == 0
+    rechecked = status["links"]
     kept = next(link for link in rechecked if link["relation"] == "contradiction")
     rows = {row["id"]: row for row in signed_in.get(f"/api/projects/{project_id}/requirements").json()["requirements"]}
     assert rows[kept["source_id"]]["status"] == "superseded"
@@ -142,6 +144,35 @@ def test_a_contradiction_can_be_decided_and_the_decision_survives_a_recheck(sign
     other_user()
 
     assert signed_in.patch(f"/api/projects/{project_id}/requirements/links/{kept['id']}", json={"resolution": "both"}).status_code == 404
+
+
+def test_open_relations_of_a_superseded_requirement_are_set_aside_with_it(signed_in, link_model):
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "payments.md", SRS_A)
+    upload(signed_in, project_id, "addendum.md", SRS_B)
+    named = requirements(signed_in, project_id)
+    note = signed_in.post(
+        f"/api/projects/{project_id}/requirements/notes",
+        json={"text": "The system shall confirm a payment within five seconds.", "kind": "non_functional"},
+    ).json()["requirement"]
+    found = links(signed_in, project_id)["links"]
+    slow = named[("payments.md", "NFR1")]["id"]
+    fast = named[("addendum.md", "NFR1")]["id"]
+    touching_note = [link for link in found if note["id"] in (link["source_id"], link["target_id"])]
+    assert sorted(link["relation"] for link in touching_note) == ["contradiction", "duplicate"]
+    between = next(link for link in found if {link["source_id"], link["target_id"]} == {slow, fast})
+
+    keep_fast = "keep_target" if between["target_id"] == fast else "keep_source"
+    assert signed_in.patch(f"/api/projects/{project_id}/requirements/links/{between['id']}", json={"resolution": keep_fast}).status_code == 200
+
+    shown = links(signed_in, project_id)["links"]
+    assert [link["id"] for link in shown if link["id"] == between["id"]] == [between["id"]]
+    assert all(slow not in (link["source_id"], link["target_id"]) or link["id"] == between["id"] for link in shown)
+    assert sum(1 for link in shown if note["id"] in (link["source_id"], link["target_id"])) == 1
+    assert signed_in.get(f"/api/projects/{project_id}/requirements/changes").json()["counts"]["decisions"] == 1
+
+    assert signed_in.patch(f"/api/projects/{project_id}/requirements/links/{between['id']}", json={"resolution": ""}).status_code == 200
+    assert len(links(signed_in, project_id)["links"]) == len(found)
 
 
 def test_model_problems_are_reported_and_retried(signed_in, link_model):

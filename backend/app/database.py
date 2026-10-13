@@ -1,4 +1,5 @@
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from .core.document_chat import feature_enabled
 
@@ -920,6 +921,13 @@ def _lock_project(connection, project_id: int) -> None:
     connection.execute("SELECT pg_advisory_xact_lock(%s)", (project_id,))
 
 
+@contextmanager
+def project_transaction(project_id: int):
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        yield connection
+
+
 def _apply_decisions(connection, project_id: int) -> None:
     connection.execute("UPDATE requirements SET status = 'active', superseded_by = NULL WHERE project_id = %s", (project_id,))
     connection.execute(
@@ -1751,7 +1759,7 @@ def embedding_neighbours(project_id: int, requirement_id: int, limit: int) -> li
                 """SELECT n.id
                    FROM requirements r
                    JOIN requirements n ON n.project_id = r.project_id AND n.id <> r.id
-                   WHERE r.id = %s AND r.project_id = %s AND r.embedding IS NOT NULL AND n.embedding IS NOT NULL
+                   WHERE r.id = %s AND r.project_id = %s AND r.embedding IS NOT NULL AND n.embedding IS NOT NULL AND n.status = 'active'
                    ORDER BY n.embedding <=> r.embedding ASC
                    LIMIT %s""",
                 (requirement_id, project_id, limit),
@@ -1765,7 +1773,7 @@ def embedding_neighbours(project_id: int, requirement_id: int, limit: int) -> li
 def count_unanalysed_requirements(project_id: int) -> int:
     with connect() as connection:
         return connection.execute(
-            "SELECT COUNT(*) AS total FROM requirements WHERE project_id = %s AND analysed_at IS NULL",
+            "SELECT COUNT(*) AS total FROM requirements WHERE project_id = %s AND analysed_at IS NULL AND status = 'active'",
             (project_id,),
         ).fetchone()["total"]
 
@@ -1827,7 +1835,10 @@ def list_requirement_links(project_id: int, user_id: int) -> list[dict]:
             """SELECT l.id, l.source_id, l.target_id, l.relation, l.explanation, l.resolution, l.resolution_note, l.resolved_at, l.created_at
                FROM requirement_links l
                JOIN projects p ON p.id = l.project_id
+               JOIN requirements s ON s.id = l.source_id
+               JOIN requirements t ON t.id = l.target_id
                WHERE l.project_id = %s AND p.user_id = %s
+                 AND (l.resolution <> '' OR (s.status = 'active' AND t.status = 'active'))
                ORDER BY CASE l.relation WHEN 'contradiction' THEN 0 WHEN 'duplicate' THEN 1 ELSE 2 END, l.id ASC""",
             (project_id, user_id),
         ).fetchall()
@@ -1857,7 +1868,7 @@ def requirements_near_vector(project_id: int, vector: list[float], limit: int) -
         try:
             rows = connection.execute(
                 """SELECT id FROM requirements
-                   WHERE project_id = %s AND embedding IS NOT NULL
+                   WHERE project_id = %s AND embedding IS NOT NULL AND status = 'active'
                    ORDER BY embedding <=> %s ASC
                    LIMIT %s""",
                 (project_id, literal, limit),
@@ -1868,26 +1879,27 @@ def requirements_near_vector(project_id: int, vector: list[float], limit: int) -
     return [row["id"] for row in rows]
 
 
-def latest_requirement_version(project_id: int) -> dict | None:
-    with connect() as connection:
-        return connection.execute(
-            """SELECT id, number, trigger, label, summary, snapshot, created_at
+def latest_requirement_version(project_id: int, connection=None) -> dict | None:
+    query = """SELECT id, number, trigger, label, summary, snapshot, created_at
                FROM requirement_versions
                WHERE project_id = %s
                ORDER BY number DESC
-               LIMIT 1""",
-            (project_id,),
-        ).fetchone()
+               LIMIT 1"""
+    if connection is not None:
+        return connection.execute(query, (project_id,)).fetchone()
+    with connect() as fresh:
+        return fresh.execute(query, (project_id,)).fetchone()
 
 
-def insert_requirement_version(project_id: int, number: int, trigger: str, label: str, summary: dict, snapshot: dict) -> dict:
-    with connect() as connection:
-        return connection.execute(
-            """INSERT INTO requirement_versions (project_id, number, trigger, label, summary, snapshot)
+def insert_requirement_version(project_id: int, number: int, trigger: str, label: str, summary: dict, snapshot: dict, connection=None) -> dict:
+    query = """INSERT INTO requirement_versions (project_id, number, trigger, label, summary, snapshot)
                VALUES (%s, %s, %s, %s, %s, %s)
-               RETURNING id, number, trigger, label, summary, snapshot, created_at""",
-            (project_id, number, trigger, label, Jsonb(summary), Jsonb(snapshot)),
-        ).fetchone()
+               RETURNING id, number, trigger, label, summary, snapshot, created_at"""
+    params = (project_id, number, trigger, label, Jsonb(summary), Jsonb(snapshot))
+    if connection is not None:
+        return connection.execute(query, params).fetchone()
+    with connect() as fresh:
+        return fresh.execute(query, params).fetchone()
 
 
 def list_requirement_versions(project_id: int, user_id: int) -> list[dict]:

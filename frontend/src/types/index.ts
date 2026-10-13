@@ -536,6 +536,7 @@ export type PendingChanges = {
   pending_note_ids: number[];
   has_file_changes: boolean;
   requirements: SnapshotRequirement[];
+  warnings: string[];
 };
 
 export type RequirementVersionDetail = RequirementVersion & {

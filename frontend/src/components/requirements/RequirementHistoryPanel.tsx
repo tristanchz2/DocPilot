@@ -275,7 +275,8 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
     setError("");
     try {
       const next = await discard();
-      setNotice(next.total ? `Decisions and notes restored. ${plural(next.total, "file change")} still waiting to be committed.` : "Changes undone.");
+      if (next.warnings.length) setError(next.warnings.join(" "));
+      else setNotice(next.total ? `Decisions and notes restored. ${plural(next.total, "file change")} still waiting to be committed.` : "Changes undone.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't undo the changes.");
     } finally {

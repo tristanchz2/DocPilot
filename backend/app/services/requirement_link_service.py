@@ -88,6 +88,7 @@ def feature_neighbours(requirement: dict, others: list[dict], limit: int) -> lis
 
 def candidate_pairs(project_id: int, pending: list[dict], rows: list[dict]) -> dict[tuple[int, int], tuple[int, int]]:
     pairs: dict[tuple[int, int], tuple[int, int]] = {}
+    allowed = {row["id"] for row in rows}
     for requirement in pending:
         neighbours: list[int] = []
         if requirement["embedded"]:
@@ -96,7 +97,7 @@ def candidate_pairs(project_id: int, pending: list[dict], rows: list[dict]) -> d
         neighbours.extend(feature_neighbours(requirement, rows, NEIGHBOURS))
         chosen: list[int] = []
         for neighbour in neighbours:
-            if neighbour not in chosen:
+            if neighbour in allowed and neighbour not in chosen:
                 chosen.append(neighbour)
             if len(chosen) >= NEIGHBOURS:
                 break

@@ -47,7 +47,7 @@ const requirements = [
 
 const noLinks = { links: [] as RequirementLink[], pending: 0, running: false, error: "" };
 const emptyDiff = { added: [], removed: [], changed: [], links_added: [], links_removed: [], decided: [], reopened: [], superseded: [], reinstated: [] };
-const noChanges = { base: { id: 11, number: 2, label: "Sprint 1", created_at: "2026-10-14T08:00:00Z" }, diff: emptyDiff, counts: { decisions: 0, notes: 0, requirements: 0, relations: 0 }, total: 0, pending_link_ids: [], pending_note_ids: [], has_file_changes: false, requirements: [] };
+const noChanges = { base: { id: 11, number: 2, label: "Sprint 1", created_at: "2026-10-14T08:00:00Z" }, diff: emptyDiff, counts: { decisions: 0, notes: 0, requirements: 0, relations: 0 }, total: 0, pending_link_ids: [], pending_note_ids: [], has_file_changes: false, requirements: [], warnings: [] };
 
 function renderPanel(
   extra: NonNullable<Parameters<typeof mockApi>[0]["extra"]> = [],

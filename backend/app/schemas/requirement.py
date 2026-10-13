@@ -286,6 +286,7 @@ class PendingChanges(BaseModel):
     pending_note_ids: list[int] = Field(default_factory=list)
     has_file_changes: bool = False
     requirements: list[SnapshotRequirement] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class CommitRequest(BaseModel):

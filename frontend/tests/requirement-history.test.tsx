@@ -51,7 +51,7 @@ const details = {
   },
 };
 
-const noChanges = { base: { id: 13, number: 3, label: "Decision", created_at: "2026-10-15T10:00:00Z" }, diff: empty, counts: { decisions: 0, notes: 0, requirements: 0, relations: 0 }, total: 0, pending_link_ids: [], pending_note_ids: [], has_file_changes: false, requirements: [] };
+const noChanges = { base: { id: 13, number: 3, label: "Decision", created_at: "2026-10-15T10:00:00Z" }, diff: empty, counts: { decisions: 0, notes: 0, requirements: 0, relations: 0 }, total: 0, pending_link_ids: [], pending_note_ids: [], has_file_changes: false, requirements: [], warnings: [] };
 
 function renderHistory(extra: NonNullable<Parameters<typeof mockApi>[0]["extra"]> = []) {
   const api = mockApi({
