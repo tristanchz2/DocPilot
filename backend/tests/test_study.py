@@ -16,7 +16,7 @@ def concept_reply(*concepts: tuple[str, list[int]]) -> str:
 
 
 def create_project(client, title: str = "Study") -> int:
-    return client.post("/api/projects", json={"title": title}).json()["id"]
+    return client.post("/api/projects", json={"title": title, "expert": "academic"}).json()["id"]
 
 
 def upload(client, project_id: int, filename: str, body: bytes) -> dict:

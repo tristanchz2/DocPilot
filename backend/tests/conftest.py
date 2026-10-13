@@ -155,6 +155,48 @@ def tree_model(monkeypatch):
     return model
 
 
+def requirements_from_prompt(prompt: str) -> str:
+    kinds = {"FR": "functional", "NFR": "non_functional", "BR": "business_rule", "C": "constraint"}
+    requirements = []
+    for match in re.finditer(r'<chunk index="(\d+)">\n(.*?)\n</chunk>', prompt, re.S):
+        index, text = int(match.group(1)), match.group(2)
+        for section in re.finditer(r"^#+\s*([A-Z]+-?\d+)\s*-\s*(.+?)\s*$\n(.*?)(?=^#+\s|\Z)", text, re.S | re.M):
+            code, title, body = section.group(1), section.group(2), section.group(3)
+            priority = re.search(r"Priority:\s*(\w+)", body)
+            statement = next((line.strip() for line in body.splitlines() if line.strip() and not line.startswith("Priority")), "")
+            if not statement:
+                continue
+            prefix = re.match(r"[A-Z]+", code).group(0)
+            requirements.append({
+                "code": code, "title": title, "text": statement, "kind": kinds.get(prefix, "other"),
+                "priority": priority.group(1) if priority else "", "feature": title, "chunks": [index],
+            })
+    return json.dumps({"requirements": requirements})
+
+
+class FakeRequirementModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.extract = requirements_from_prompt
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        return self.extract(user)
+
+
+@pytest.fixture(autouse=True)
+def requirement_model(monkeypatch):
+    model = FakeRequirementModel()
+    monkeypatch.setattr("app.services.requirement_service.chat_complete", model)
+    return model
+
+
 class FakeStudyModel:
     def __init__(self) -> None:
         self.calls: list[str] = []

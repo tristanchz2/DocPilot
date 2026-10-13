@@ -7,6 +7,7 @@ from .documents import router as documents_router
 from .health import router as health_router
 from .preprocessors import router as preprocessors_router
 from .projects import router as projects_router
+from .requirements import router as requirements_router
 from .retrieval import router as retrieval_router
 from .settings import router as settings_router
 from .study import router as study_router
@@ -21,6 +22,7 @@ __all__ = [
     "health_router",
     "preprocessors_router",
     "projects_router",
+    "requirements_router",
     "retrieval_router",
     "settings_router",
     "study_router",

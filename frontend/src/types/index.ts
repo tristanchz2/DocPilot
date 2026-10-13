@@ -302,3 +302,35 @@ export type AskRequest = Required<Omit<AskOptions, "input">> & {
   input: { label: string; defaultValue: string } | null;
   resolve: (value: string | null) => void;
 };
+
+export type RequirementKind = "functional" | "non_functional" | "business_rule" | "constraint" | "other";
+
+export type Requirement = {
+  id: number;
+  project_id: number;
+  document_id: number;
+  filename: string;
+  code: string;
+  title: string;
+  text: string;
+  kind: RequirementKind;
+  priority: string;
+  feature: string;
+  position: number;
+  chunk_ids: number[];
+  created_at: string;
+};
+
+export type RequirementDocument = {
+  document_id: number;
+  filename: string;
+  status: string;
+  processing_stage: string;
+  error_message: string | null;
+  count: number;
+};
+
+export type RequirementList = {
+  requirements: Requirement[];
+  documents: RequirementDocument[];
+};

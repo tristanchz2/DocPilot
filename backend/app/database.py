@@ -324,6 +324,38 @@ def initialize_database() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS study_attempts_item_idx ON study_attempts (item_id, created_at)"
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS requirements (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                document_id BIGINT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+                code VARCHAR(40) NOT NULL DEFAULT '',
+                title VARCHAR(120) NOT NULL,
+                text TEXT NOT NULL,
+                kind VARCHAR(20) NOT NULL CHECK (kind IN ('functional', 'non_functional', 'business_rule', 'constraint', 'other')),
+                priority VARCHAR(20) NOT NULL DEFAULT '',
+                feature VARCHAR(80) NOT NULL DEFAULT '',
+                position INT NOT NULL DEFAULT 0,
+                embedding vector,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS requirements_project_idx ON requirements (project_id, document_id, position)"
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS requirement_chunks (
+                requirement_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+                chunk_id BIGINT NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
+                PRIMARY KEY (requirement_id, chunk_id)
+            )
+            """
+        )
+        connection.execute("CREATE INDEX IF NOT EXISTS requirement_chunks_chunk_idx ON requirement_chunks (chunk_id)")
 
         if feature_enabled("DOCUMENT_FULLTEXT_ENABLED") or feature_enabled("DOCUMENT_FULLTEXT_CHAT_ENABLED"):
             connection.execute(Path(__file__).with_name("fulltext_schema.sql").read_text())
@@ -766,6 +798,7 @@ def restart_failed_document(document_id: int) -> dict | None:
         ).fetchone()
         if document:
             connection.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
+            connection.execute("DELETE FROM requirements WHERE document_id = %s", (document_id,))
             if connection.execute("SELECT to_regclass('document_fulltexts') AS name").fetchone()["name"]:
                 connection.execute("DELETE FROM document_fulltexts WHERE document_id = %s", (document_id,))
         return document
@@ -1484,3 +1517,106 @@ def hybrid_search_chunks(
         except Exception:
             return []
 
+
+def replace_document_requirements(project_id: int, document_id: int, requirements: list[dict]) -> None:
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        connection.execute("DELETE FROM requirements WHERE document_id = %s", (document_id,))
+        for position, requirement in enumerate(requirements):
+            requirement_id = connection.execute(
+                """INSERT INTO requirements (project_id, document_id, code, title, text, kind, priority, feature, position, embedding)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   RETURNING id""",
+                (
+                    project_id,
+                    document_id,
+                    requirement["code"],
+                    requirement["title"],
+                    requirement["text"],
+                    requirement["kind"],
+                    requirement["priority"],
+                    requirement["feature"],
+                    position,
+                    _vector_literal(requirement.get("embedding")),
+                ),
+            ).fetchone()["id"]
+            for chunk_id in requirement["chunk_ids"]:
+                connection.execute(
+                    "INSERT INTO requirement_chunks (requirement_id, chunk_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (requirement_id, chunk_id),
+                )
+
+
+def list_project_requirements(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT r.id, r.project_id, r.document_id, d.filename, r.code, r.title, r.text, r.kind, r.priority,
+                      r.feature, r.position, r.created_at,
+                      COALESCE(ARRAY_AGG(rc.chunk_id ORDER BY rc.chunk_id) FILTER (WHERE rc.chunk_id IS NOT NULL), '{}')
+                          AS chunk_ids
+               FROM requirements r
+               JOIN projects p ON p.id = r.project_id
+               JOIN project_documents d ON d.id = r.document_id
+               LEFT JOIN requirement_chunks rc ON rc.requirement_id = r.id
+               WHERE r.project_id = %s AND p.user_id = %s
+               GROUP BY r.id, d.id
+               ORDER BY d.created_at ASC, d.id ASC, r.position ASC, r.id ASC""",
+            (project_id, user_id),
+        ).fetchall()
+
+
+def list_requirement_documents(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT d.id AS document_id, d.filename, d.status, d.processing_stage, d.error_message,
+                      (SELECT COUNT(*) FROM requirements r WHERE r.document_id = d.id) AS count
+               FROM project_documents d
+               JOIN projects p ON p.id = d.project_id
+               WHERE d.project_id = %s AND p.user_id = %s
+               ORDER BY d.created_at ASC, d.id ASC""",
+            (project_id, user_id),
+        ).fetchall()
+
+
+def select_documents_for_analysis(project_id: int, user_id: int, document_ids: list[int] | None) -> list[dict]:
+    if document_ids is None:
+        scope = "AND NOT EXISTS (SELECT 1 FROM requirements r WHERE r.document_id = d.id)"
+        params: tuple = (project_id, user_id)
+    else:
+        scope = "AND d.id = ANY(%s::bigint[])"
+        params = (project_id, user_id, document_ids)
+    with connect() as connection:
+        return connection.execute(
+            f"""SELECT d.id, d.total_chunks
+                FROM project_documents d
+                JOIN projects p ON p.id = d.project_id
+                WHERE d.project_id = %s AND p.user_id = %s AND d.status = 'ready' {scope}
+                ORDER BY d.created_at ASC, d.id ASC""",
+            params,
+        ).fetchall()
+
+
+def find_requirement(requirement_id: int, project_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT r.id, r.project_id, r.document_id, r.code, r.title, r.text, r.kind
+               FROM requirements r
+               JOIN projects p ON p.id = r.project_id
+               WHERE r.id = %s AND r.project_id = %s AND p.user_id = %s""",
+            (requirement_id, project_id, user_id),
+        ).fetchone()
+
+
+def get_requirement_chunks(requirement_id: int, project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT ch.id, ch.document_id, d.filename, ch.chunk_index, ch.content, ch.token_count
+               FROM requirement_chunks rc
+               JOIN requirements r ON r.id = rc.requirement_id
+               JOIN projects p ON p.id = r.project_id
+               JOIN document_chunks ch ON ch.id = rc.chunk_id
+               JOIN project_documents d ON d.id = ch.document_id
+               WHERE rc.requirement_id = %s AND r.project_id = %s AND p.user_id = %s
+               ORDER BY ch.chunk_index ASC""",
+            (requirement_id, project_id, user_id),
+        ).fetchall()

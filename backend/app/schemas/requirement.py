@@ -1,0 +1,56 @@
+from datetime import datetime
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
+
+from .study import BIGINT_MAX
+
+RequirementKind = Literal["functional", "non_functional", "business_rule", "constraint", "other"]
+
+
+class RequirementResponse(BaseModel):
+    id: int
+    project_id: int
+    document_id: int
+    filename: str
+    code: str
+    title: str
+    text: str
+    kind: RequirementKind
+    priority: str
+    feature: str
+    position: int
+    chunk_ids: list[int]
+    created_at: datetime
+
+
+class RequirementDocumentStatus(BaseModel):
+    document_id: int
+    filename: str
+    status: str
+    processing_stage: str
+    error_message: Optional[str] = None
+    count: int
+
+
+class RequirementListResponse(BaseModel):
+    requirements: list[RequirementResponse]
+    documents: list[RequirementDocumentStatus]
+
+
+class AnalyseRequest(BaseModel):
+    document_ids: Optional[list[int]] = Field(default=None, max_length=40)
+
+    def ids(self) -> Optional[list[int]]:
+        if self.document_ids is None:
+            return None
+        return [document_id for document_id in self.document_ids if 1 <= document_id <= BIGINT_MAX]
+
+
+class RequirementChunkResponse(BaseModel):
+    id: int
+    document_id: int
+    filename: str
+    chunk_index: int
+    content: str
+    token_count: int

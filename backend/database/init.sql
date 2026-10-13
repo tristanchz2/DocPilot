@@ -205,6 +205,34 @@ CREATE TABLE IF NOT EXISTS study_attempts (
 CREATE INDEX IF NOT EXISTS study_attempts_item_idx
     ON study_attempts (item_id, created_at);
 
+CREATE TABLE IF NOT EXISTS requirements (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    document_id BIGINT NOT NULL REFERENCES project_documents(id) ON DELETE CASCADE,
+    code VARCHAR(40) NOT NULL DEFAULT '',
+    title VARCHAR(120) NOT NULL,
+    text TEXT NOT NULL,
+    kind VARCHAR(20) NOT NULL CHECK (kind IN ('functional', 'non_functional', 'business_rule', 'constraint', 'other')),
+    priority VARCHAR(20) NOT NULL DEFAULT '',
+    feature VARCHAR(80) NOT NULL DEFAULT '',
+    position INT NOT NULL DEFAULT 0,
+    embedding vector,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS requirements_project_idx
+    ON requirements (project_id, document_id, position);
+
+CREATE TABLE IF NOT EXISTS requirement_chunks (
+    requirement_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    chunk_id BIGINT NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
+    PRIMARY KEY (requirement_id, chunk_id)
+);
+
+CREATE INDEX IF NOT EXISTS requirement_chunks_chunk_idx
+    ON requirement_chunks (chunk_id);
+
 CREATE TABLE IF NOT EXISTS concept_reviews (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     concept_id BIGINT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,

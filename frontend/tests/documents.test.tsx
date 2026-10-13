@@ -143,8 +143,11 @@ describe("retrying a failed file", () => {
 });
 
 describe("processing stages", () => {
-  it("shows the concept extraction stage on the card and in the file view", async () => {
-    const document = makeDocument({ status: "processing", processing_stage: "concepts" });
+  it.each([
+    { stage: "concepts", label: "Extracting concepts..." },
+    { stage: "requirements", label: "Extracting requirements..." },
+  ])("shows the $stage stage on the card and in the file view", async ({ stage, label }) => {
+    const document = makeDocument({ status: "processing", processing_stage: stage });
     mockApi({
       extra: [
         { method: "GET", path: "/api/projects/1/documents", body: [document] },
@@ -153,13 +156,13 @@ describe("processing stages", () => {
     });
     renderFiles();
 
-    expect(await screen.findByText("Extracting concepts...")).toBeInTheDocument();
+    expect(await screen.findByText(label)).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "View chunks for notes.md" }));
 
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Extracting concepts...")).toBeInTheDocument();
-    expect(within(dialog).getByText("Key Concept Extraction")).toBeInTheDocument();
-    expect(within(dialog).getByText(/Current Stage: Concepts/)).toBeInTheDocument();
+    expect(within(dialog).getByText(label)).toBeInTheDocument();
+    expect(within(dialog).getByText("Concept or Requirement Extraction")).toBeInTheDocument();
+    expect(within(dialog).getByText(/Current Stage: Analysis/)).toBeInTheDocument();
   });
 });

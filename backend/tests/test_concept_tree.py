@@ -25,7 +25,7 @@ def node(concept_id: int, *children) -> dict:
 
 
 def create_project(client, title: str = "Study") -> int:
-    return client.post("/api/projects", json={"title": title}).json()["id"]
+    return client.post("/api/projects", json={"title": title, "expert": "academic"}).json()["id"]
 
 
 def upload(client, project_id: int, filename: str, body: bytes) -> dict:

@@ -21,6 +21,7 @@ import { useAskDialog } from "../../hooks/useAskDialog";
 import { SettingsDialog } from "../../components/dialogs/SettingsDialog";
 import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
 import { StudyPanel } from "../../components/study/StudyPanel";
+import { RequirementPanel } from "../../components/requirements/RequirementPanel";
 import { SourcesAccordion } from "./SourcesAccordion";
 
 const MAX_UPLOAD_MB = 50;
@@ -32,6 +33,7 @@ const STAGE_LABELS: Record<string, string> = {
   summary: "Summarizing...",
   embedding: "Embedding vectors...",
   concepts: "Extracting concepts...",
+  requirements: "Extracting requirements...",
   completed: "Ready",
 };
 
@@ -695,6 +697,12 @@ export function ProjectPage({
 
                 {expert === "academic" ? (
                   <StudyPanel projectId={project.id} onOpenSettings={() => setShowSettings(true)} />
+                ) : expert === "requirement" ? (
+                  <RequirementPanel
+                    projectId={project.id}
+                    refreshKey={sources.filter((source) => source.status === "ready").length}
+                    onOpenSettings={() => setShowSettings(true)}
+                  />
                 ) : (
                   <ExpertPlaceholder expert={expert} />
                 )}
@@ -831,6 +839,8 @@ export function ProjectPage({
                               ? "Embedding..."
                               : source.processing_stage === "concepts"
                               ? "Extracting concepts..."
+                              : source.processing_stage === "requirements"
+                              ? "Extracting requirements..."
                               : "Preprocessing..."}
                           </span>
                         ) : (
