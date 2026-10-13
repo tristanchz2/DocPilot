@@ -334,3 +334,21 @@ export type RequirementList = {
   requirements: Requirement[];
   documents: RequirementDocument[];
 };
+
+export type RequirementRelation = "duplicate" | "refinement" | "contradiction";
+
+export type RequirementLink = {
+  id: number;
+  source_id: number;
+  target_id: number;
+  relation: RequirementRelation;
+  explanation: string;
+  created_at: string;
+};
+
+export type RequirementLinks = {
+  links: RequirementLink[];
+  pending: number;
+  running: boolean;
+  error: string;
+};

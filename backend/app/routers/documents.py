@@ -26,7 +26,7 @@ from ..schemas.document import (
     DocumentUploadResponse,
 )
 from ..services.chunking_service import chunk_markdown_with_chonkie
-from ..services.analysis_service import LABELS, analyse_document, analysis_kind, organise_when_idle
+from ..services.analysis_service import LABELS, after_analysis, analyse_document, analysis_kind
 from ..services.embedding_service import generate_embeddings_for_chunks
 from ..services.preprocessing import PreprocessingError, run_preprocessing
 from ..services.storage_service import StorageUnavailableError, storage_service
@@ -92,7 +92,7 @@ def _process_document_in_background(
         fail_unfinished_documents(
             f"Processing stopped unexpectedly ({e}). Retry to process the file again.", document_id
         )
-    organise_when_idle(project_id, user_id)
+    after_analysis(project_id, user_id)
 
 
 def _process_document(

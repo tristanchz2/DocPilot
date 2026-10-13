@@ -13,7 +13,7 @@ import type {
 } from "../../types";
 import { API_URL, apiRequest, apiError } from "../../api/client";
 import { PanelHeader } from "../../components/common/PanelHeader";
-import { ChatSvg, FolderSvg, GearSvg, MapSvg, ArrowLeftSvg, CloseSvg } from "../../components/common/Icons";
+import { ChatSvg, FolderSvg, GearSvg, GraphSvg, MapSvg, ArrowLeftSvg, CloseSvg } from "../../components/common/Icons";
 import { MindMapPanel } from "../../components/map/MindMapPanel";
 import { ExpertPlaceholder } from "../../components/experts/ExpertPlaceholder";
 import { EXPERTS, EXPERT_ORDER } from "../../experts";
@@ -22,6 +22,7 @@ import { SettingsDialog } from "../../components/dialogs/SettingsDialog";
 import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
 import { StudyPanel } from "../../components/study/StudyPanel";
 import { RequirementPanel } from "../../components/requirements/RequirementPanel";
+import { RequirementMapPanel } from "../../components/requirements/RequirementMapPanel";
 import { SourcesAccordion } from "./SourcesAccordion";
 
 const MAX_UPLOAD_MB = 50;
@@ -543,24 +544,28 @@ export function ProjectPage({
             >
               <FolderSvg className="kb-btn-svg" />
             </button>
-            {expert === "academic" && (
+            {(expert === "academic" || expert === "requirement") && (
               <button
                 type="button"
                 role="tab"
-                aria-label="Mind Map"
+                aria-label={expert === "academic" ? "Mind Map" : "Requirement map"}
                 aria-selected={activeView === "map"}
                 className={`kb-btn ${activeView === "map" ? "active" : ""}`}
                 onClick={() => switchView("map")}
-                title="Mind Map"
+                title={expert === "academic" ? "Mind Map" : "Requirement map"}
               >
-                <MapSvg className="kb-btn-svg" />
+                {expert === "academic" ? <MapSvg className="kb-btn-svg" /> : <GraphSvg className="kb-btn-svg" />}
               </button>
             )}
           </div>
         </section>
 
         {activeView === "map" ? (
-          <MindMapPanel projectId={project.id} title={title} onOpenSettings={() => setShowSettings(true)} />
+          expert === "requirement" ? (
+            <RequirementMapPanel projectId={project.id} title={title} onOpenSettings={() => setShowSettings(true)} />
+          ) : (
+            <MindMapPanel projectId={project.id} title={title} onOpenSettings={() => setShowSettings(true)} />
+          )
         ) : activeView === "chat" ? (
           <>
             <section className="project-panel chat-panel">

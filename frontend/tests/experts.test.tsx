@@ -36,6 +36,7 @@ describe("experts", () => {
       extra: [
         { method: "GET", path: "/api/projects/2/documents", body: [] },
         { method: "GET", path: "/api/projects/2/requirements", body: { requirements: [], documents: [] } },
+        { method: "GET", path: "/api/projects/2/requirements/links", body: { links: [], pending: 0, running: false, error: "" } },
       ],
     });
     render(

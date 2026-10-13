@@ -3,23 +3,29 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 
 from ..database import (
+    count_unanalysed_requirements,
     find_project_by_id,
     find_requirement,
     get_requirement_chunks,
     list_project_requirements,
     list_requirement_documents,
+    list_requirement_links,
+    reset_requirement_analysis,
     select_documents_for_analysis,
     update_project_document_status,
 )
 from ..dependencies import current_user
 from ..schemas.requirement import (
     AnalyseRequest,
+    LinkAnalyseRequest,
     RequirementChunkResponse,
     RequirementDocumentStatus,
+    RequirementLinkResponse,
+    RequirementLinksResponse,
     RequirementListResponse,
     RequirementResponse,
 )
-from ..services.analysis_service import analysis_kind, reanalyse_documents
+from ..services.analysis_service import LINK_ERRORS, LINKING, analysis_kind, reanalyse_documents, run_link_analysis
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +68,42 @@ def analyse(
     if documents:
         background_tasks.add_task(reanalyse_documents, project_id, user["id"], [document["id"] for document in documents])
     return _documents(project_id, user["id"])
+
+
+def _links(project_id: int, user_id: int) -> RequirementLinksResponse:
+    return RequirementLinksResponse(
+        links=[RequirementLinkResponse(**row) for row in list_requirement_links(project_id, user_id)],
+        pending=count_unanalysed_requirements(project_id),
+        running=project_id in LINKING,
+        error=LINK_ERRORS.get(project_id, ""),
+    )
+
+
+@router.get("/links", response_model=RequirementLinksResponse)
+def get_links(project_id: int, user: dict = Depends(current_user)) -> RequirementLinksResponse:
+    _verify_project_access(project_id, user["id"])
+    return _links(project_id, user["id"])
+
+
+@router.post("/links/analyse", response_model=RequirementLinksResponse, status_code=status.HTTP_202_ACCEPTED)
+def analyse_links(
+    project_id: int,
+    background_tasks: BackgroundTasks,
+    payload: LinkAnalyseRequest | None = None,
+    user: dict = Depends(current_user),
+) -> RequirementLinksResponse:
+    project = _verify_project_access(project_id, user["id"])
+    if analysis_kind(project["expert"]) != "requirements":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Requirement projects check requirement relations.")
+    force = bool(payload and payload.force)
+    if project_id not in LINKING:
+        if force:
+            reset_requirement_analysis(project_id)
+        if count_unanalysed_requirements(project_id):
+            LINKING.add(project_id)
+            LINK_ERRORS.pop(project_id, None)
+            background_tasks.add_task(run_link_analysis, project_id, user["id"])
+    return _links(project_id, user["id"])
 
 
 @router.get("/{requirement_id}/chunks", response_model=list[RequirementChunkResponse])

@@ -338,6 +338,7 @@ def initialize_database() -> None:
                 feature VARCHAR(80) NOT NULL DEFAULT '',
                 position INT NOT NULL DEFAULT 0,
                 embedding vector,
+                analysed_at TIMESTAMPTZ,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
@@ -356,6 +357,25 @@ def initialize_database() -> None:
             """
         )
         connection.execute("CREATE INDEX IF NOT EXISTS requirement_chunks_chunk_idx ON requirement_chunks (chunk_id)")
+        connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS analysed_at TIMESTAMPTZ")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS requirement_links (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                source_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+                target_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+                relation VARCHAR(20) NOT NULL CHECK (relation IN ('duplicate', 'refinement', 'contradiction')),
+                explanation TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (source_id, target_id)
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS requirement_links_project_idx ON requirement_links (project_id, relation)"
+        )
+        connection.execute("CREATE INDEX IF NOT EXISTS requirement_links_target_idx ON requirement_links (target_id)")
 
         if feature_enabled("DOCUMENT_FULLTEXT_ENABLED") or feature_enabled("DOCUMENT_FULLTEXT_CHAT_ENABLED"):
             connection.execute(Path(__file__).with_name("fulltext_schema.sql").read_text())
@@ -1619,4 +1639,91 @@ def get_requirement_chunks(requirement_id: int, project_id: int, user_id: int) -
                WHERE rc.requirement_id = %s AND r.project_id = %s AND p.user_id = %s
                ORDER BY ch.chunk_index ASC""",
             (requirement_id, project_id, user_id),
+        ).fetchall()
+
+
+def list_project_requirement_rows(project_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT r.id, r.code, r.title, r.text, r.kind, r.feature, r.document_id, d.filename, r.analysed_at,
+                      (r.embedding IS NOT NULL) AS embedded
+               FROM requirements r
+               JOIN project_documents d ON d.id = r.document_id
+               WHERE r.project_id = %s
+               ORDER BY d.created_at ASC, d.id ASC, r.position ASC, r.id ASC""",
+            (project_id,),
+        ).fetchall()
+
+
+def embedding_neighbours(project_id: int, requirement_id: int, limit: int) -> list[int]:
+    with connect() as connection:
+        try:
+            rows = connection.execute(
+                """SELECT n.id
+                   FROM requirements r
+                   JOIN requirements n ON n.project_id = r.project_id AND n.id <> r.id
+                   WHERE r.id = %s AND r.project_id = %s AND r.embedding IS NOT NULL AND n.embedding IS NOT NULL
+                   ORDER BY n.embedding <=> r.embedding ASC
+                   LIMIT %s""",
+                (requirement_id, project_id, limit),
+            ).fetchall()
+        except Exception:
+            connection.rollback()
+            return []
+    return [row["id"] for row in rows]
+
+
+def count_unanalysed_requirements(project_id: int) -> int:
+    with connect() as connection:
+        return connection.execute(
+            "SELECT COUNT(*) AS total FROM requirements WHERE project_id = %s AND analysed_at IS NULL",
+            (project_id,),
+        ).fetchone()["total"]
+
+
+def reset_requirement_analysis(project_id: int) -> None:
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        connection.execute("DELETE FROM requirement_links WHERE project_id = %s", (project_id,))
+        connection.execute("UPDATE requirements SET analysed_at = NULL WHERE project_id = %s", (project_id,))
+
+
+def replace_requirement_links(project_id: int, requirement_ids: list[int], links: list[dict]) -> None:
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        connection.execute(
+            """DELETE FROM requirement_links
+               WHERE project_id = %s AND (source_id = ANY(%s::bigint[]) OR target_id = ANY(%s::bigint[]))""",
+            (project_id, requirement_ids, requirement_ids),
+        )
+        for link in links:
+            connection.execute(
+                """INSERT INTO requirement_links (project_id, source_id, target_id, relation, explanation)
+                   SELECT %s, %s, %s, %s, %s
+                   WHERE EXISTS (SELECT 1 FROM requirements WHERE id = %s AND project_id = %s)
+                     AND EXISTS (SELECT 1 FROM requirements WHERE id = %s AND project_id = %s)
+                   ON CONFLICT (source_id, target_id) DO UPDATE SET
+                       relation = EXCLUDED.relation,
+                       explanation = EXCLUDED.explanation,
+                       created_at = CURRENT_TIMESTAMP""",
+                (
+                    project_id, link["source_id"], link["target_id"], link["relation"], link["explanation"],
+                    link["source_id"], project_id, link["target_id"], project_id,
+                ),
+            )
+        connection.execute(
+            "UPDATE requirements SET analysed_at = CURRENT_TIMESTAMP WHERE project_id = %s AND id = ANY(%s::bigint[])",
+            (project_id, requirement_ids),
+        )
+
+
+def list_requirement_links(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT l.id, l.source_id, l.target_id, l.relation, l.explanation, l.created_at
+               FROM requirement_links l
+               JOIN projects p ON p.id = l.project_id
+               WHERE l.project_id = %s AND p.user_id = %s
+               ORDER BY CASE l.relation WHEN 'contradiction' THEN 0 WHEN 'duplicate' THEN 1 ELSE 2 END, l.id ASC""",
+            (project_id, user_id),
         ).fetchall()

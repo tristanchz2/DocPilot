@@ -1,8 +1,18 @@
 import React from "react";
-import type { ConceptChunk, Requirement, RequirementDocument, RequirementKind, RequirementList } from "../../types";
+import type {
+  ConceptChunk,
+  Requirement,
+  RequirementDocument,
+  RequirementKind,
+  RequirementLink,
+  RequirementLinks,
+  RequirementList,
+  RequirementRelation,
+} from "../../types";
 import { apiRequest } from "../../api/client";
 import { PanelHeader } from "../common/PanelHeader";
 import { ChevronSvg, DocumentSvg, GearSvg } from "../common/Icons";
+import { RELATION_LABELS, RELATION_ORDER, RELATION_VERBS } from "./requirementLayout";
 
 const KIND_LABELS: Record<RequirementKind, string> = {
   functional: "Functional",
@@ -13,6 +23,9 @@ const KIND_LABELS: Record<RequirementKind, string> = {
 };
 const KIND_ORDER: RequirementKind[] = ["functional", "non_functional", "business_rule", "constraint", "other"];
 const EMPTY: RequirementList = { requirements: [], documents: [] };
+const EMPTY_LINKS: RequirementLinks = { links: [], pending: 0, running: false, error: "" };
+
+type Tab = "list" | "conflicts";
 
 function matches(requirement: Requirement, query: string) {
   const needle = query.trim().toLowerCase();
@@ -24,6 +37,11 @@ function matches(requirement: Requirement, query: string) {
 
 function plural(count: number, word: string) {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function label(requirement: Requirement | undefined) {
+  if (!requirement) return "a removed requirement";
+  return `${requirement.code ? `${requirement.code} ` : ""}${requirement.title}`;
 }
 
 function emptyState(documents: RequirementDocument[], pending: number) {
@@ -45,8 +63,10 @@ export function RequirementPanel({
   onOpenSettings?: () => void;
 }) {
   const [data, setData] = React.useState<RequirementList>(EMPTY);
+  const [links, setLinks] = React.useState<RequirementLinks>(EMPTY_LINKS);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
+  const [tab, setTab] = React.useState<Tab>("list");
   const [kind, setKind] = React.useState<RequirementKind | "all">("all");
   const [query, setQuery] = React.useState("");
   const [openId, setOpenId] = React.useState<number | null>(null);
@@ -54,6 +74,8 @@ export function RequirementPanel({
   const [shown, setShown] = React.useState<number[]>([]);
   const [passages, setPassages] = React.useState<Record<number, ConceptChunk[] | "loading">>({});
   const [analysing, setAnalysing] = React.useState(false);
+  const [scrollTo, setScrollTo] = React.useState<number | null>(null);
+  const rows = React.useRef(new Map<number, HTMLLIElement>());
   const loadedOnce = React.useRef(false);
 
   const load = React.useCallback(
@@ -61,7 +83,12 @@ export function RequirementPanel({
       if (!projectId) return;
       if (!quiet) setLoading(true);
       try {
-        setData(await apiRequest<RequirementList>(`/api/projects/${projectId}/requirements`));
+        const [list, found] = await Promise.all([
+          apiRequest<RequirementList>(`/api/projects/${projectId}/requirements`),
+          apiRequest<RequirementLinks>(`/api/projects/${projectId}/requirements/links`),
+        ]);
+        setData(list);
+        setLinks(found);
       } catch (err) {
         if (!quiet) setError(err instanceof Error ? err.message : "Couldn't load the requirements.");
       } finally {
@@ -78,10 +105,16 @@ export function RequirementPanel({
 
   const busy = data.documents.some((doc) => doc.status === "processing");
   React.useEffect(() => {
-    if (!busy) return;
+    if (!busy && !links.running) return;
     const timer = setInterval(() => load(true), 2000);
     return () => clearInterval(timer);
-  }, [busy, load]);
+  }, [busy, links.running, load]);
+
+  React.useEffect(() => {
+    if (scrollTo === null) return;
+    rows.current.get(scrollTo)?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    setScrollTo(null);
+  }, [scrollTo, tab]);
 
   async function analyse() {
     setAnalysing(true);
@@ -99,6 +132,20 @@ export function RequirementPanel({
     }
   }
 
+  async function checkLinks(force: boolean) {
+    setError("");
+    try {
+      setLinks(
+        await apiRequest<RequirementLinks>(`/api/projects/${projectId}/requirements/links/analyse`, {
+          method: "POST",
+          body: JSON.stringify({ force }),
+        })
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't check the relations.");
+    }
+  }
+
   async function togglePassages(requirement: Requirement) {
     if (shown.includes(requirement.id)) {
       setShown((current) => current.filter((id) => id !== requirement.id));
@@ -108,8 +155,8 @@ export function RequirementPanel({
     if (passages[requirement.id]) return;
     setPassages((current) => ({ ...current, [requirement.id]: "loading" }));
     try {
-      const rows = await apiRequest<ConceptChunk[]>(`/api/projects/${projectId}/requirements/${requirement.id}/chunks`);
-      setPassages((current) => ({ ...current, [requirement.id]: rows }));
+      const chunks = await apiRequest<ConceptChunk[]>(`/api/projects/${projectId}/requirements/${requirement.id}/chunks`);
+      setPassages((current) => ({ ...current, [requirement.id]: chunks }));
     } catch (err) {
       setPassages((current) => {
         const next = { ...current };
@@ -120,6 +167,27 @@ export function RequirementPanel({
       setError(err instanceof Error ? err.message : "Couldn't load the passage.");
     }
   }
+
+  function jumpTo(id: number) {
+    const target = data.requirements.find((requirement) => requirement.id === id);
+    if (!target) return;
+    setTab("list");
+    setKind("all");
+    setQuery("");
+    setCollapsed((current) => current.filter((documentId) => documentId !== target.document_id));
+    setOpenId(id);
+    setScrollTo(id);
+  }
+
+  const byId = React.useMemo(() => new Map(data.requirements.map((requirement) => [requirement.id, requirement])), [data.requirements]);
+  const linksOf = React.useMemo(() => {
+    const index = new Map<number, RequirementLink[]>();
+    for (const link of links.links) {
+      index.set(link.source_id, [...(index.get(link.source_id) ?? []), link]);
+      index.set(link.target_id, [...(index.get(link.target_id) ?? []), link]);
+    }
+    return index;
+  }, [links.links]);
 
   const total = data.requirements.length;
   const counts = Object.fromEntries(
@@ -132,20 +200,249 @@ export function RequirementPanel({
   const pending = data.documents.filter((doc) => doc.status === "ready" && doc.count === 0);
   const processing = data.documents.filter((doc) => doc.status === "processing");
   const failed = data.documents.filter((doc) => doc.status === "failed");
-  const needsSettings = /settings|api key|llm|ollama/i.test(error);
+  const contradictions = links.links.filter((link) => link.relation === "contradiction").length;
+  const needsSettings = /settings|api key|llm|ollama/i.test(error || links.error);
   const analyseLabel = analysing ? "Starting…" : `Analyse ${plural(pending.length, "file")}`;
   const [emptyTitle, emptyHint] = emptyState(data.documents, pending.length);
+
+  function relationOf(requirement: Requirement, link: RequirementLink) {
+    if (link.relation === "refinement" && link.target_id === requirement.id) return "is refined by";
+    return RELATION_VERBS[link.relation];
+  }
+
+  function worst(requirement: Requirement): RequirementRelation | null {
+    const own = linksOf.get(requirement.id) ?? [];
+    return RELATION_ORDER.find((relation) => own.some((link) => link.relation === relation)) ?? null;
+  }
+
+  const listView = loading ? (
+    <p className="study-summary">Loading requirements…</p>
+  ) : total === 0 ? (
+    processing.length === 0 && (
+      <div className="studio-empty">
+        <span>
+          <DocumentSvg />
+        </span>
+        <strong>{emptyTitle}</strong>
+        <p>{emptyHint}</p>
+        {pending.length > 0 && (
+          <button type="button" className="study-generate" onClick={analyse} disabled={analysing}>
+            {analyseLabel}
+          </button>
+        )}
+      </div>
+    )
+  ) : (
+    <>
+      <div className="req-filters" role="tablist" aria-label="Requirement kinds">
+        <button type="button" role="tab" aria-selected={kind === "all"} onClick={() => setKind("all")}>
+          All <b>{total}</b>
+        </button>
+        {KIND_ORDER.filter((entry) => counts[entry] > 0).map((entry) => (
+          <button type="button" role="tab" key={entry} aria-selected={kind === entry} onClick={() => setKind(entry)}>
+            {KIND_LABELS[entry]} <b>{counts[entry]}</b>
+          </button>
+        ))}
+      </div>
+      <input
+        className="req-search"
+        type="search"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder="Filter by code, wording or feature"
+        aria-label="Filter requirements"
+      />
+      {groups.length === 0 && <p className="study-summary">No requirements match.</p>}
+      {groups.map(({ doc, items }) => {
+        const isCollapsed = collapsed.includes(doc.document_id);
+        return (
+          <section className="req-group" key={doc.document_id} aria-label={doc.filename}>
+            <button
+              type="button"
+              className="req-group-head"
+              aria-expanded={!isCollapsed}
+              onClick={() =>
+                setCollapsed((current) => (isCollapsed ? current.filter((id) => id !== doc.document_id) : [...current, doc.document_id]))
+              }
+            >
+              <ChevronSvg direction={isCollapsed ? "right" : "down"} />
+              <span className="req-group-name">{doc.filename}</span>
+              <span className="req-group-count">{items.length}</span>
+            </button>
+            {!isCollapsed && (
+              <ul className="req-list">
+                {items.map((requirement) => {
+                  const open = openId === requirement.id;
+                  const loaded = passages[requirement.id];
+                  const showing = shown.includes(requirement.id);
+                  const flag = worst(requirement);
+                  const own = linksOf.get(requirement.id) ?? [];
+                  return (
+                    <li
+                      key={requirement.id}
+                      className={`req-item ${open ? "open" : ""}`}
+                      ref={(element) => {
+                        if (element) rows.current.set(requirement.id, element);
+                        else rows.current.delete(requirement.id);
+                      }}
+                    >
+                      <button type="button" className="req-row" aria-expanded={open} onClick={() => setOpenId(open ? null : requirement.id)}>
+                        {requirement.code && <code className="req-code">{requirement.code}</code>}
+                        <span className="req-title">{requirement.title}</span>
+                        {flag && (
+                          <span className={`req-flag ${flag}`} title={`${plural(own.length, "relation")}`}>
+                            {own.length}
+                          </span>
+                        )}
+                        <span className={`req-kind ${requirement.kind}`}>{KIND_LABELS[requirement.kind]}</span>
+                      </button>
+                      {open && (
+                        <div className="req-detail">
+                          <p className="req-text">{requirement.text}</p>
+                          {(requirement.feature || requirement.priority) && (
+                            <div className="req-meta">
+                              {requirement.feature && <span>{requirement.feature}</span>}
+                              {requirement.priority && <span>{requirement.priority} priority</span>}
+                            </div>
+                          )}
+                          {own.length > 0 && (
+                            <ul className="req-relations" aria-label="Relations">
+                              {own.map((link) => {
+                                const otherId = link.source_id === requirement.id ? link.target_id : link.source_id;
+                                return (
+                                  <li key={link.id} className={link.relation}>
+                                    <button type="button" onClick={() => jumpTo(otherId)}>
+                                      <span className={`req-relation ${link.relation}`}>{relationOf(requirement, link)}</span>{" "}
+                                      {label(byId.get(otherId))}
+                                    </button>
+                                    {link.explanation && <span>{link.explanation}</span>}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                          <div className="study-sources">
+                            <button type="button" onClick={() => togglePassages(requirement)}>
+                              {showing ? "Hide passage" : "Show passage"}
+                            </button>
+                            {showing && loaded === "loading" && <p className="study-summary">Loading passage…</p>}
+                            {showing &&
+                              Array.isArray(loaded) &&
+                              loaded.map((chunk) => (
+                                <p className="study-passage" key={chunk.id}>
+                                  <small>
+                                    {chunk.filename} · chunk #{chunk.chunk_index}
+                                  </small>
+                                  {chunk.content}
+                                </p>
+                              ))}
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        );
+      })}
+    </>
+  );
+
+  const conflictsView = (
+    <>
+      {links.running ? (
+        <div className="req-progress" role="status">
+          <span className="req-progress-dot" aria-hidden="true" />
+          Comparing each requirement with the ones most like it…
+        </div>
+      ) : links.error ? (
+        <div className="study-error" role="alert">
+          Relations couldn't be checked: {links.error}
+          <button type="button" className="req-check" onClick={() => checkLinks(false)}>
+            Try again
+          </button>
+          {needsSettings && onOpenSettings && (
+            <button type="button" className="chat-fix-btn" onClick={onOpenSettings}>
+              <GearSvg /> Configure LLM in Settings
+            </button>
+          )}
+        </div>
+      ) : links.pending > 0 ? (
+        <div className="req-notice" role="status">
+          {plural(links.pending, "requirement")} not compared with the others yet.
+          <button type="button" onClick={() => checkLinks(false)}>
+            Check now
+          </button>
+        </div>
+      ) : null}
+      {!loading && links.links.length === 0 && !links.running ? (
+        total > 0 && links.pending === 0 && !links.error ? (
+          <div className="studio-empty">
+            <span>
+              <DocumentSvg />
+            </span>
+            <strong>Nothing conflicts</strong>
+            <p>Every requirement was compared with the ones most like it. Duplicates, refinements and contradictions would be listed here.</p>
+            <button type="button" className="req-check" onClick={() => checkLinks(true)}>
+              Compare everything again
+            </button>
+          </div>
+        ) : null
+      ) : (
+        RELATION_ORDER.map((relation) => {
+          const entries = links.links.filter((link) => link.relation === relation);
+          if (!entries.length) return null;
+          return (
+            <section className="req-section" key={relation} aria-label={RELATION_LABELS[relation]}>
+              <h3 className="req-section-title">
+                {RELATION_LABELS[relation]} <b>{entries.length}</b>
+              </h3>
+              {entries.map((link) => {
+                const source = byId.get(link.source_id);
+                const target = byId.get(link.target_id);
+                return (
+                  <article className={`req-pair ${relation}`} key={link.id}>
+                    <button type="button" className="req-ref" onClick={() => jumpTo(link.source_id)} disabled={!source}>
+                      <span className="req-ref-title">{label(source)}</span>
+                      {source && <small>{source.filename}</small>}
+                    </button>
+                    <span className={`req-relation ${relation}`}>{RELATION_VERBS[relation]}</span>
+                    <button type="button" className="req-ref" onClick={() => jumpTo(link.target_id)} disabled={!target}>
+                      <span className="req-ref-title">{label(target)}</span>
+                      {target && <small>{target.filename}</small>}
+                    </button>
+                    {link.explanation && <p className="req-why">{link.explanation}</p>}
+                  </article>
+                );
+              })}
+            </section>
+          );
+        })
+      )}
+      {links.links.length > 0 && !links.running && (
+        <button type="button" className="req-check" onClick={() => checkLinks(true)}>
+          Compare everything again
+        </button>
+      )}
+    </>
+  );
 
   return (
     <section className="project-panel studio-panel req-panel" aria-label="Requirements">
       <PanelHeader title="Requirements">
-        <div className="req-tools">
-          {total > 0 && (
-            <span className="req-count" aria-label={`${total} requirements`}>
-              {total}
-            </span>
-          )}
-          {total > 0 && pending.length > 0 && !busy && (
+        <div className="req-head">
+          <div className="study-tabs" role="tablist" aria-label="Requirement views">
+            <button type="button" role="tab" aria-selected={tab === "list"} onClick={() => setTab("list")}>
+              List
+            </button>
+            <button type="button" role="tab" aria-selected={tab === "conflicts"} onClick={() => setTab("conflicts")}>
+              Conflicts
+              {contradictions > 0 && <span className="req-tab-badge">{contradictions}</span>}
+            </button>
+          </div>
+          {tab === "list" && total > 0 && pending.length > 0 && !busy && (
             <button type="button" className="req-analyse" onClick={analyse} disabled={analysing}>
               {analyseLabel}
             </button>
@@ -163,129 +460,20 @@ export function RequirementPanel({
             )}
           </div>
         )}
-        {processing.length > 0 && (
+        {tab === "list" && processing.length > 0 && (
           <div className="req-progress" role="status">
             <span className="req-progress-dot" aria-hidden="true" />
             Extracting requirements from {processing.length === 1 ? processing[0].filename : plural(processing.length, "file")}…
           </div>
         )}
-        {failed.map((doc) => (
-          <div className="study-error" role="alert" key={doc.document_id}>
-            <strong>{doc.filename}</strong>
-            {doc.error_message ?? "Processing failed."} Retry it from the files view.
-          </div>
-        ))}
-        {loading ? (
-          <p className="study-summary">Loading requirements…</p>
-        ) : total === 0 ? (
-          processing.length === 0 && (
-            <div className="studio-empty">
-              <span>
-                <DocumentSvg />
-              </span>
-              <strong>{emptyTitle}</strong>
-              <p>{emptyHint}</p>
-              {pending.length > 0 && (
-                <button type="button" className="study-generate" onClick={analyse} disabled={analysing}>
-                  {analyseLabel}
-                </button>
-              )}
+        {tab === "list" &&
+          failed.map((doc) => (
+            <div className="study-error" role="alert" key={doc.document_id}>
+              <strong>{doc.filename}</strong>
+              {doc.error_message ?? "Processing failed."} Retry it from the files view.
             </div>
-          )
-        ) : (
-          <>
-            <div className="req-filters" role="tablist" aria-label="Requirement kinds">
-              <button type="button" role="tab" aria-selected={kind === "all"} onClick={() => setKind("all")}>
-                All <b>{total}</b>
-              </button>
-              {KIND_ORDER.filter((entry) => counts[entry] > 0).map((entry) => (
-                <button type="button" role="tab" key={entry} aria-selected={kind === entry} onClick={() => setKind(entry)}>
-                  {KIND_LABELS[entry]} <b>{counts[entry]}</b>
-                </button>
-              ))}
-            </div>
-            <input
-              className="req-search"
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Filter by code, wording or feature"
-              aria-label="Filter requirements"
-            />
-            {groups.length === 0 && <p className="study-summary">No requirements match.</p>}
-            {groups.map(({ doc, items }) => {
-              const isCollapsed = collapsed.includes(doc.document_id);
-              return (
-                <section className="req-group" key={doc.document_id} aria-label={doc.filename}>
-                  <button
-                    type="button"
-                    className="req-group-head"
-                    aria-expanded={!isCollapsed}
-                    onClick={() =>
-                      setCollapsed((current) =>
-                        isCollapsed ? current.filter((id) => id !== doc.document_id) : [...current, doc.document_id]
-                      )
-                    }
-                  >
-                    <ChevronSvg direction={isCollapsed ? "right" : "down"} />
-                    <span className="req-group-name">{doc.filename}</span>
-                    <span className="req-group-count">{items.length}</span>
-                  </button>
-                  {!isCollapsed && (
-                    <ul className="req-list">
-                      {items.map((requirement) => {
-                        const open = openId === requirement.id;
-                        const loaded = passages[requirement.id];
-                        const showing = shown.includes(requirement.id);
-                        return (
-                          <li key={requirement.id} className={`req-item ${open ? "open" : ""}`}>
-                            <button
-                              type="button"
-                              className="req-row"
-                              aria-expanded={open}
-                              onClick={() => setOpenId(open ? null : requirement.id)}
-                            >
-                              {requirement.code && <code className="req-code">{requirement.code}</code>}
-                              <span className="req-title">{requirement.title}</span>
-                              <span className={`req-kind ${requirement.kind}`}>{KIND_LABELS[requirement.kind]}</span>
-                            </button>
-                            {open && (
-                              <div className="req-detail">
-                                <p className="req-text">{requirement.text}</p>
-                                {(requirement.feature || requirement.priority) && (
-                                  <div className="req-meta">
-                                    {requirement.feature && <span>{requirement.feature}</span>}
-                                    {requirement.priority && <span>{requirement.priority} priority</span>}
-                                  </div>
-                                )}
-                                <div className="study-sources">
-                                  <button type="button" onClick={() => togglePassages(requirement)}>
-                                    {showing ? "Hide passage" : "Show passage"}
-                                  </button>
-                                  {showing && loaded === "loading" && <p className="study-summary">Loading passage…</p>}
-                                  {showing &&
-                                    Array.isArray(loaded) &&
-                                    loaded.map((chunk) => (
-                                      <p className="study-passage" key={chunk.id}>
-                                        <small>
-                                          {chunk.filename} · chunk #{chunk.chunk_index}
-                                        </small>
-                                        {chunk.content}
-                                      </p>
-                                    ))}
-                                </div>
-                              </div>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </section>
-              );
-            })}
-          </>
-        )}
+          ))}
+        {tab === "list" ? listView : conflictsView}
       </div>
     </section>
   );

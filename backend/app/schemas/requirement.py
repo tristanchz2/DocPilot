@@ -47,6 +47,29 @@ class AnalyseRequest(BaseModel):
         return [document_id for document_id in self.document_ids if 1 <= document_id <= BIGINT_MAX]
 
 
+RequirementRelation = Literal["duplicate", "refinement", "contradiction"]
+
+
+class RequirementLinkResponse(BaseModel):
+    id: int
+    source_id: int
+    target_id: int
+    relation: RequirementRelation
+    explanation: str
+    created_at: datetime
+
+
+class RequirementLinksResponse(BaseModel):
+    links: list[RequirementLinkResponse]
+    pending: int
+    running: bool = False
+    error: str = ""
+
+
+class LinkAnalyseRequest(BaseModel):
+    force: bool = False
+
+
 class RequirementChunkResponse(BaseModel):
     id: int
     document_id: int

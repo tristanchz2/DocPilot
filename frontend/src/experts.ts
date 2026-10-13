@@ -53,10 +53,7 @@ export const EXPERTS: Record<Expert, ExpertProfile> = {
     intro: "Ask about the requirements in your documents. Every requirement found in your files is listed on the right with its type and the passage it comes from.",
     available: true,
     note: "",
-    coming: [
-      "Flag duplicates, refinements and contradictions between requirements",
-      "Assemble the complete requirement set for one feature on request",
-    ],
+    coming: ["Assemble the complete requirement set for one feature on request"],
     suggestions: (file) => [
       `List the functional requirements in ${file ?? "the specification"}`,
       "Which requirements mention performance or security?",

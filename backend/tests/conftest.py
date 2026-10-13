@@ -197,6 +197,51 @@ def requirement_model(monkeypatch):
     return model
 
 
+def links_from_prompt(prompt: str) -> str:
+    pairs = []
+    for match in re.finditer(r'<pair a="(\d+)" b="(\d+)">(.*?)</pair>', prompt, re.S):
+        first, second = re.findall(r"<requirement[^>]*>\n(.*?)\n</requirement>", match.group(3), re.S)
+        seconds = [re.search(r"within (\w+) seconds", text) for text in (first, second)]
+        if first.strip() == second.strip():
+            relation, explanation = "duplicate", "Same statement in both files."
+        elif all(seconds) and seconds[0].group(1) != seconds[1].group(1):
+            relation = "contradiction"
+            explanation = f"One says within {seconds[0].group(1)} seconds, the other within {seconds[1].group(1)} seconds."
+        elif first.strip().startswith(second.strip().rstrip(".")):
+            relation, explanation = "refinement", "The first adds detail to the second."
+        else:
+            relation, explanation = "consistent", ""
+        pairs.append({"a": int(match.group(1)), "b": int(match.group(2)), "relation": relation, "explanation": explanation})
+    return json.dumps({"pairs": pairs})
+
+
+class FakeLinkModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.extract = links_from_prompt
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        return self.extract(user)
+
+
+@pytest.fixture(autouse=True)
+def link_model(monkeypatch):
+    model = FakeLinkModel()
+    monkeypatch.setattr("app.services.requirement_link_service.chat_complete", model)
+    from app.services import analysis_service
+
+    analysis_service.LINKING.clear()
+    analysis_service.LINK_ERRORS.clear()
+    return model
+
+
 class FakeStudyModel:
     def __init__(self) -> None:
         self.calls: list[str] = []

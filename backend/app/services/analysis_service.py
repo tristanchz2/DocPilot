@@ -2,6 +2,7 @@ import logging
 
 from ..database import (
     count_processing_documents,
+    count_unanalysed_requirements,
     count_unsorted_concepts,
     find_project_by_id,
     get_document_chunks,
@@ -12,9 +13,13 @@ from ..database import (
 )
 from .concept_service import embed_concepts, extract_concepts
 from .concept_tree_service import organise_concepts
+from .requirement_link_service import analyse_links
 from .requirement_service import embed_requirements, extract_requirements
 
 logger = logging.getLogger(__name__)
+
+LINKING: set[int] = set()
+LINK_ERRORS: dict[int, str] = {}
 
 KIND_FOR_EXPERT = {"academic": "concepts", "requirement": "requirements"}
 LABELS = {"concepts": "Concept extraction", "requirements": "Requirement extraction"}
@@ -81,6 +86,29 @@ def organise_when_idle(project_id: int, user_id: int) -> None:
         logger.warning("Couldn't organise the concept map for project %s: %s", project_id, exc)
 
 
+def run_link_analysis(project_id: int, user_id: int, force: bool = False) -> None:
+    LINKING.add(project_id)
+    try:
+        analyse_links(project_id, user_id, get_user_settings(user_id), force=force)
+        LINK_ERRORS.pop(project_id, None)
+    except Exception as exc:
+        logger.warning("Couldn't check the requirement relations for project %s: %s", project_id, exc)
+        LINK_ERRORS[project_id] = str(exc)
+    finally:
+        LINKING.discard(project_id)
+
+
+def link_when_idle(project_id: int, user_id: int) -> None:
+    if project_id in LINKING or count_processing_documents(project_id) or not count_unanalysed_requirements(project_id):
+        return
+    run_link_analysis(project_id, user_id)
+
+
+def after_analysis(project_id: int, user_id: int) -> None:
+    organise_when_idle(project_id, user_id)
+    link_when_idle(project_id, user_id)
+
+
 def reanalyse_documents(project_id: int, user_id: int, document_ids: list[int]) -> None:
     project = find_project_by_id(project_id, user_id)
     kind = analysis_kind(project["expert"]) if project else None
@@ -101,4 +129,4 @@ def reanalyse_documents(project_id: int, user_id: int, document_ids: list[int]) 
                 processing_stage=kind,
                 error_message=f"{LABELS[kind]} failed: {exc}",
             )
-    organise_when_idle(project_id, user_id)
+    after_analysis(project_id, user_id)

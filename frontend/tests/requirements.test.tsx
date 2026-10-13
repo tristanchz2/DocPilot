@@ -1,8 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RequirementPanel } from "../src/components/requirements/RequirementPanel";
-import type { Requirement, RequirementDocument, RequirementKind } from "../src/types";
+import type { Requirement, RequirementDocument, RequirementKind, RequirementLink } from "../src/types";
 import { mockApi } from "./helpers";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -42,11 +42,20 @@ const requirements = [
   requirement(4, 2, "", "Refund approval", "functional"),
 ];
 
+const noLinks = { links: [] as RequirementLink[], pending: 0, running: false, error: "" };
+
 function renderPanel(
   extra: NonNullable<Parameters<typeof mockApi>[0]["extra"]> = [],
-  body: { requirements: Requirement[]; documents: RequirementDocument[] } = { requirements, documents }
+  body: { requirements: Requirement[]; documents: RequirementDocument[] } = { requirements, documents },
+  links = noLinks
 ) {
-  const api = mockApi({ extra: [{ method: "GET", path: "/api/projects/1/requirements", body }, ...extra] });
+  const api = mockApi({
+    extra: [
+      { method: "GET", path: "/api/projects/1/requirements", body },
+      { method: "GET", path: "/api/projects/1/requirements/links", body: links },
+      ...extra,
+    ],
+  });
   render(<RequirementPanel projectId={1} />);
   return api;
 }
@@ -57,7 +66,6 @@ describe("requirement panel", () => {
 
     expect(await screen.findByRole("region", { name: "payments-srs.md" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "refunds-urs.md" })).toBeInTheDocument();
-    expect(screen.getByLabelText("4 requirements")).toBeInTheDocument();
     expect(screen.getByText("FR1")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("tab", { name: /^Functional/ }));
@@ -106,6 +114,49 @@ describe("requirement panel", () => {
     expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/requirements/analyse", body: {} });
     expect(await screen.findByRole("status")).toHaveTextContent("Extracting requirements from payments-srs.md");
     expect(screen.queryByRole("button", { name: "Analyse 1 file" })).not.toBeInTheDocument();
+  });
+
+  it("lists conflicts and jumps to the requirements involved", async () => {
+    const links = {
+      links: [
+        { id: 9, source_id: 2, target_id: 4, relation: "contradiction" as const, explanation: "Two seconds versus five.", created_at: "2026-10-13T08:00:00Z" },
+        { id: 10, source_id: 1, target_id: 3, relation: "duplicate" as const, explanation: "", created_at: "2026-10-13T08:00:00Z" },
+      ],
+      pending: 0,
+      running: false,
+      error: "",
+    };
+    renderPanel([], undefined, links);
+
+    const tab = await screen.findByRole("tab", { name: /Conflicts/ });
+    expect(tab).toHaveTextContent("1");
+    expect(screen.getAllByTitle("1 relation")).toHaveLength(4);
+    await userEvent.click(tab);
+
+    const contradictions = screen.getByRole("region", { name: "Contradictions" });
+    expect(within(contradictions).getByText("contradicts")).toBeInTheDocument();
+    expect(within(contradictions).getByText("Two seconds versus five.")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Duplicates" })).toHaveTextContent("FR1 Card payment");
+    await userEvent.click(within(contradictions).getByRole("button", { name: /Refund approval/ }));
+
+    expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Refund approval statement.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /is refined by|contradicts NFR1 Checkout latency/ })).toBeInTheDocument();
+  });
+
+  it("offers to compare requirements that haven't been checked", async () => {
+    const api = renderPanel(
+      [{ method: "POST", path: "/api/projects/1/requirements/links/analyse", body: { ...noLinks, pending: 0, running: true } }],
+      undefined,
+      { ...noLinks, pending: 4 }
+    );
+
+    await userEvent.click(await screen.findByRole("tab", { name: /Conflicts/ }));
+    expect(screen.getByRole("status")).toHaveTextContent("4 requirements not compared with the others yet.");
+    await userEvent.click(screen.getByRole("button", { name: "Check now" }));
+
+    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/requirements/links/analyse", body: { force: false } });
+    expect(await screen.findByRole("status")).toHaveTextContent("Comparing each requirement");
   });
 
   it("explains a failed file", async () => {

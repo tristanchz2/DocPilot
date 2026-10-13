@@ -217,6 +217,7 @@ CREATE TABLE IF NOT EXISTS requirements (
     feature VARCHAR(80) NOT NULL DEFAULT '',
     position INT NOT NULL DEFAULT 0,
     embedding vector,
+    analysed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -232,6 +233,23 @@ CREATE TABLE IF NOT EXISTS requirement_chunks (
 
 CREATE INDEX IF NOT EXISTS requirement_chunks_chunk_idx
     ON requirement_chunks (chunk_id);
+
+CREATE TABLE IF NOT EXISTS requirement_links (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    target_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    relation VARCHAR(20) NOT NULL CHECK (relation IN ('duplicate', 'refinement', 'contradiction')),
+    explanation TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (source_id, target_id)
+);
+
+CREATE INDEX IF NOT EXISTS requirement_links_project_idx
+    ON requirement_links (project_id, relation);
+
+CREATE INDEX IF NOT EXISTS requirement_links_target_idx
+    ON requirement_links (target_id);
 
 CREATE TABLE IF NOT EXISTS concept_reviews (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

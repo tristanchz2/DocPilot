@@ -1,0 +1,176 @@
+import io
+import json
+
+import pytest
+
+from app.services.requirement_link_service import RequirementLinkError, build_prompt, lexical_neighbours, parse_reply
+
+SRS_A = b"""# Payments SRS
+
+## FR1 - Card payment
+
+The system shall let a customer pay an order with a credit card.
+
+## NFR1 - Checkout latency
+
+The system shall confirm a payment within two seconds.
+
+## BR1 - Refund window
+
+Refunds are allowed only within 14 days of purchase.
+"""
+
+SRS_B = b"""# Payments addendum
+
+## FR1 - Card payment
+
+The system shall let a customer pay an order with a credit card.
+
+## NFR1 - Payment response time
+
+The system shall confirm a payment within five seconds.
+"""
+
+
+def create_project(client, title: str = "Payments", expert: str = "requirement") -> int:
+    return client.post("/api/projects", json={"title": title, "expert": expert}).json()["id"]
+
+
+def upload(client, project_id: int, filename: str, body: bytes) -> dict:
+    response = client.post(f"/api/projects/{project_id}/documents", files={"file": (filename, io.BytesIO(body), "text/markdown")})
+    assert response.status_code == 201, response.text
+    return response.json()["document"]
+
+
+def requirements(client, project_id: int) -> dict[tuple[str, str], dict]:
+    rows = client.get(f"/api/projects/{project_id}/requirements").json()["requirements"]
+    return {(row["filename"], row["code"]): row for row in rows}
+
+
+def links(client, project_id: int) -> dict:
+    response = client.get(f"/api/projects/{project_id}/requirements/links")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def analyse(client, project_id: int, **body):
+    return client.post(f"/api/projects/{project_id}/requirements/links/analyse", json=body or None)
+
+
+def test_relations_are_found_across_files_once_the_project_is_idle(signed_in, link_model):
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "payments.md", SRS_A)
+    assert links(signed_in, project_id) == {"links": [], "pending": 0, "running": False, "error": ""}
+    assert len(link_model.calls) == 1
+    assert link_model.calls[0].startswith("Classify each pair.\n\n<pair ")
+
+    upload(signed_in, project_id, "addendum.md", SRS_B)
+
+    named = requirements(signed_in, project_id)
+    found = links(signed_in, project_id)
+    assert found["pending"] == 0 and found["running"] is False and found["error"] == ""
+    by_relation = {(link["relation"]): link for link in found["links"]}
+    assert set(by_relation) == {"duplicate", "contradiction"}
+    duplicate = by_relation["duplicate"]
+    assert {duplicate["source_id"], duplicate["target_id"]} == {named[("payments.md", "FR1")]["id"], named[("addendum.md", "FR1")]["id"]}
+    contradiction = by_relation["contradiction"]
+    assert {contradiction["source_id"], contradiction["target_id"]} == {named[("payments.md", "NFR1")]["id"], named[("addendum.md", "NFR1")]["id"]}
+    assert "within two seconds" in contradiction["explanation"] and "within five seconds" in contradiction["explanation"]
+    assert len(link_model.calls) == 2
+
+
+def test_relations_can_be_rechecked_and_follow_deleted_files(signed_in, link_model):
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "payments.md", SRS_A)
+    addendum = upload(signed_in, project_id, "addendum.md", SRS_B)
+    assert len(links(signed_in, project_id)["links"]) == 2
+    calls_before = len(link_model.calls)
+
+    nothing = analyse(signed_in, project_id)
+    assert nothing.status_code == 202
+    assert len(link_model.calls) == calls_before
+
+    forced = analyse(signed_in, project_id, force=True)
+    assert forced.status_code == 202
+    assert forced.json()["running"] is True
+    assert len(link_model.calls) > calls_before
+    rechecked = links(signed_in, project_id)
+    assert rechecked["running"] is False
+    assert sorted(link["relation"] for link in rechecked["links"]) == ["contradiction", "duplicate"]
+
+    assert signed_in.delete(f"/api/projects/{project_id}/documents/{addendum['id']}").status_code == 204
+    assert links(signed_in, project_id)["links"] == []
+
+
+def test_model_problems_are_reported_and_retried(signed_in, link_model):
+    project_id = create_project(signed_in)
+    link_model.error = "model offline"
+
+    upload(signed_in, project_id, "payments.md", SRS_A)
+
+    status = links(signed_in, project_id)
+    assert status["pending"] == 3
+    assert status["error"] == "model offline"
+    assert status["links"] == []
+
+    link_model.error = None
+    assert analyse(signed_in, project_id).status_code == 202
+    status = links(signed_in, project_id)
+    assert status["pending"] == 0 and status["error"] == ""
+
+    link_model.replies = ["Not JSON", "Still not JSON"]
+    assert analyse(signed_in, project_id, force=True).status_code == 202
+    assert "usable requirement relation JSON" in links(signed_in, project_id)["error"]
+
+
+def test_links_are_private_and_only_for_requirement_projects(signed_in, other_user):
+    academic = create_project(signed_in, "Lectures", "academic")
+    assert analyse(signed_in, academic).status_code == 400
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "payments.md", SRS_A)
+
+    other_user()
+
+    assert signed_in.get(f"/api/projects/{project_id}/requirements/links").status_code == 404
+    assert analyse(signed_in, project_id).status_code == 404
+
+
+def test_replies_are_cleaned_before_they_reach_the_database():
+    allowed = {(1, 2), (3, 4), (5, 6)}
+    reply = json.dumps({"pairs": [
+        {"a": 2, "b": 1, "relation": "Contradiction", "explanation": "  Two seconds   versus five. "},
+        {"a": 1, "b": 2, "relation": "duplicate", "explanation": "ignored repeat"},
+        {"a": 4, "b": 3, "relation": "refinement", "explanation": "4 narrows 3"},
+        {"a": 5, "b": 6, "relation": "consistent", "explanation": ""},
+        {"a": 7, "b": 8, "relation": "contradiction", "explanation": "not a candidate"},
+        {"a": 5, "b": 6, "relation": "weird", "explanation": ""},
+    ]})
+
+    assert parse_reply(reply, allowed) == [
+        {"source_id": 1, "target_id": 2, "relation": "contradiction", "explanation": "Two seconds versus five."},
+        {"source_id": 4, "target_id": 3, "relation": "refinement", "explanation": "4 narrows 3"},
+    ]
+
+
+@pytest.mark.parametrize("text", ["Sure!", '{"pairs": "nope"}', '{"pairs": [{"a": "x"}]}'])
+def test_replies_that_are_not_link_json_are_rejected(text):
+    with pytest.raises(RequirementLinkError):
+        parse_reply(text, {(1, 2)})
+
+
+def test_prompts_and_lexical_neighbours():
+    rows = [
+        {"id": 1, "code": "NFR1", "filename": "a.md", "text": "The system shall confirm a payment within two seconds.", "feature": ""},
+        {"id": 2, "code": "", "filename": "b.md", "text": "The system shall confirm a payment within five seconds.", "feature": ""},
+        {"id": 3, "code": "BR1", "filename": "a.md", "text": "Refunds are allowed only within 14 days of purchase.", "feature": ""},
+        {"id": 4, "code": "FR9", "filename": "a.md", "text": "Nothing in common here.", "feature": ""},
+    ]
+
+    assert lexical_neighbours(rows[0], rows, 3) == [2, 3]
+    assert build_prompt([(rows[0], rows[1])]) == (
+        "Classify each pair.\n\n"
+        '<pair a="1" b="2">\n'
+        '<requirement id="1" code="NFR1" file="a.md">\nThe system shall confirm a payment within two seconds.\n</requirement>\n'
+        '<requirement id="2" file="b.md">\nThe system shall confirm a payment within five seconds.\n</requirement>\n'
+        "</pair>"
+    )
