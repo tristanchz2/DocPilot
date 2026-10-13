@@ -27,7 +27,6 @@ from ..schemas.document import (
 )
 from ..services.chunking_service import chunk_markdown_with_chonkie
 from ..services.analysis_service import LABELS, after_analysis, analyse_document, analysis_kind
-from ..services.requirement_history_service import record_version
 from ..services.embedding_service import generate_embeddings_for_chunks
 from ..services.preprocessing import PreprocessingError, run_preprocessing
 from ..services.storage_service import StorageUnavailableError, storage_service
@@ -456,7 +455,6 @@ def remove_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found",
         )
-    record_version(project_id, user["id"], "file_removed", f"{deleted['filename']} removed")
     # Also delete physical file from S3/MinIO
     try:
         storage_service.delete_file(deleted["storage_key"])

@@ -51,9 +51,13 @@ const details = {
   },
 };
 
-function renderHistory() {
+const noChanges = { base: { id: 13, number: 3, label: "Decision", created_at: "2026-10-15T10:00:00Z" }, diff: empty, counts: { decisions: 0, notes: 0, requirements: 0, relations: 0 }, total: 0, pending_link_ids: [], pending_note_ids: [], has_file_changes: false, requirements: [] };
+
+function renderHistory(extra: NonNullable<Parameters<typeof mockApi>[0]["extra"]> = []) {
   const api = mockApi({
     extra: [
+      ...extra,
+      { method: "GET", path: "/api/projects/1/requirements/changes", body: noChanges },
       { method: "GET", path: "/api/projects/1/requirements/versions", body: versions },
       { method: "GET", path: "/api/projects/1/requirements/versions/13", body: details[13] },
       { method: "GET", path: "/api/projects/1/requirements/versions/12", body: details[12] },
@@ -114,6 +118,54 @@ describe("requirement history", () => {
     expect(within(group).getAllByRole("listitem")).toHaveLength(2);
     expect(within(group).getAllByText("new")).toHaveLength(2);
     expect(screen.queryByRole("region", { name: "addendum.md" })).not.toBeInTheDocument();
+  });
+
+  it("shows uncommitted changes first and commits them as the next version", async () => {
+    const pending = {
+      ...noChanges,
+      diff: { ...empty, decided: [{ relation: "contradiction", a: "NFR1", b: "NFR1", explanation: "", resolution: "keep_target", note: "Finance agreed." }], added: [{ ...row(4, "", "Receipts are emailed", ""), source: "note" }] },
+      counts: { decisions: 1, notes: 1, requirements: 0, relations: 0 },
+      total: 2,
+      pending_link_ids: [9],
+      pending_note_ids: [4],
+      requirements: [...details[13].requirements, { ...row(4, "", "Receipts are emailed", ""), source: "note" }],
+    };
+    let changes = pending;
+    const committed = { id: 14, number: 4, trigger: "commit", label: "Sprint 2", created_at: "2026-10-16T10:00:00Z", counts: { requirements: 3, superseded: 1, added: 1, removed: 0, changed: 0, links_added: 0, decided: 1 } };
+    let list = versions;
+    const api = renderHistory([
+      { method: "GET", path: "/api/projects/1/requirements/changes", body: () => changes },
+      { method: "GET", path: "/api/projects/1/requirements/versions", body: () => list },
+      { method: "GET", path: "/api/projects/1/requirements/versions/14", body: { ...committed, diff: pending.diff, requirements: pending.requirements, links: [] } },
+      { method: "POST", path: "/api/projects/1/requirements/changes/commit", body: () => {
+        list = [committed, ...versions];
+        return committed;
+      }, status: 201 },
+    ]);
+
+    const timeline = await screen.findByRole("complementary", { name: "Versions" });
+    await waitFor(() => expect(within(timeline).getAllByRole("button")[0]).toHaveTextContent("Uncommitted changes"));
+    expect(within(timeline).getAllByRole("button")[0]).toHaveAttribute("aria-current", "true");
+    expect(screen.getByText(/3 versions · 2 requirements now · 2 uncommitted/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Uncommitted changes/ })).toBeInTheDocument();
+    expect(screen.getByText(/1 decision · 1 note · since version 3 \(Decision\)/)).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Decisions" })).getByText("Finance agreed.")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Added" })).getByText("Receipts are emailed")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: "Requirements" }));
+    expect(within(screen.getByRole("region", { name: "Your notes" })).getByText("new")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: /Commit as version 4/ }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Save 2 changes as version 4?");
+    changes = { ...noChanges, base: { id: 14, number: 4, label: "Sprint 2", created_at: "2026-10-16T10:00:00Z" } };
+    await userEvent.click(within(dialog).getByRole("button", { name: "Commit" }));
+
+    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/requirements/changes/commit", body: { label: "" } });
+    expect(await screen.findByText("Saved as version 4.")).toBeInTheDocument();
+    await waitFor(() => expect(within(timeline).queryByText("Uncommitted changes")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("heading", { name: /Version 4/ })).toBeInTheDocument());
+    expect(within(timeline).getAllByRole("button")[0]).toHaveTextContent("Sprint 2");
   });
 
   it("diffs words and parses the history route", () => {

@@ -17,6 +17,7 @@ import { apiRequest, downloadFile } from "../../api/client";
 import { PanelHeader } from "../common/PanelHeader";
 import { ChevronSvg, CloseSvg, DocumentSvg, GearSvg, PlusSvg } from "../common/Icons";
 import { useAskDialog } from "../../hooks/useAskDialog";
+import { describeChanges, notifyRequirementsChanged, usePendingChanges } from "./usePendingChanges";
 import { KIND_LABELS, KIND_ORDER, RELATION_LABELS, RELATION_ORDER, RELATION_VERBS, UNASSIGNED, featureGaps, summariseFeatures } from "./requirementLayout";
 
 const EMPTY: RequirementList = { requirements: [], documents: [] };
@@ -122,7 +123,9 @@ export function RequirementPanel({
   const [notice, setNotice] = React.useState<{ text: string; warn: boolean } | null>(null);
   const [noteFor, setNoteFor] = React.useState<{ id: number; text: string } | null>(null);
   const [questions, setQuestions] = React.useState<Record<string, StakeholderQuestion[] | "loading">>({});
-  const { confirm, dialog } = useAskDialog();
+  const { confirm, promptFor, dialog } = useAskDialog();
+  const { pending: changes, commit, discard } = usePendingChanges(projectId);
+  const [committing, setCommitting] = React.useState(false);
   const rows = React.useRef(new Map<number, HTMLLIElement>());
   const loadedOnce = React.useRef(false);
   const focused = React.useRef(0);
@@ -207,6 +210,7 @@ export function RequirementPanel({
         links: current.links.filter((link) => link.source_id !== requirement.id && link.target_id !== requirement.id),
       }));
       if (openId === requirement.id) setOpenId(null);
+      notifyRequirementsChanged();
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't remove the note.");
@@ -228,6 +232,7 @@ export function RequirementPanel({
       setLinks((current) => ({ ...current, links: [...current.links, ...result.links] }));
       setDraft(BLANK_NOTE);
       setComposing(false);
+      notifyRequirementsChanged();
       const contradictions = result.links.filter((link) => link.relation === "contradiction");
       if (contradictions.length) {
         const others = contradictions.map((link) => byId.get(link.source_id === result.requirement.id ? link.target_id : link.source_id));
@@ -295,6 +300,8 @@ export function RequirementPanel({
       });
       setLinks((current) => ({ ...current, links: current.links.map((entry) => (entry.id === updated.id ? updated : entry)) }));
       setNoteFor(resolution && !note ? { id: updated.id, text: "" } : null);
+      notifyRequirementsChanged();
+      refreshList();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't save the decision.");
     }
@@ -316,6 +323,60 @@ export function RequirementPanel({
         return next;
       });
       setError(err instanceof Error ? err.message : "Couldn't prepare the questions.");
+    }
+  }
+
+  async function refreshList() {
+    try {
+      setData(await apiRequest<RequirementList>(`/api/projects/${projectId}/requirements`));
+    } catch {
+      return;
+    }
+  }
+
+  async function commitChanges() {
+    if (!changes || !changes.total || committing) return;
+    const number = (changes.base?.number ?? 0) + 1;
+    const label = await promptFor({
+      kicker: "COMMIT",
+      title: `Save ${plural(changes.total, "change")} as version ${number}?`,
+      message: `${describeChanges(changes)}. Everything since ${changes.base ? `version ${changes.base.number}` : "the start"} becomes one version.`,
+      confirmLabel: "Commit",
+      input: { label: "Label (optional)", defaultValue: "" },
+    });
+    if (label === null) return;
+    setCommitting(true);
+    setError("");
+    try {
+      const version = await commit(label.trim());
+      setNotice({ text: `Saved as version ${version.number}.`, warn: false });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't commit the changes.");
+    } finally {
+      setCommitting(false);
+    }
+  }
+
+  async function undoChanges() {
+    if (!changes || !changes.total || committing) return;
+    const confirmed = await confirm({
+      kicker: "UNDO",
+      title: `Undo ${plural(changes.total, "uncommitted change")}?`,
+      message: `Decisions and notes go back to ${changes.base ? `version ${changes.base.number}` : "the start"}.${changes.has_file_changes ? " Requirements that came from files stay; remove the file to drop them." : ""}`,
+      confirmLabel: "Undo changes",
+      danger: true,
+    });
+    if (!confirmed) return;
+    setCommitting(true);
+    setError("");
+    try {
+      const next = await discard();
+      await load(true);
+      setNotice({ text: next.total ? `Decisions and notes restored. ${plural(next.total, "file change")} still waiting to be committed.` : "Changes undone.", warn: false });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't undo the changes.");
+    } finally {
+      setCommitting(false);
     }
   }
 
@@ -561,6 +622,7 @@ export function RequirementPanel({
                         {requirement.status === "superseded" && (
                           <span className="req-superseded">superseded by {supersederLabel(requirement, byId.get(requirement.superseded_by ?? -1))}</span>
                         )}
+                        {requirement.source === "note" && changes?.pending_note_ids.includes(requirement.id) && <span className="req-uncommitted">uncommitted</span>}
                         {issues.length > 0 && (
                           <span className={`req-flag quality ${issues.some((issue) => issue.severity === "high") ? "high" : "low"}`} title={plural(issues.length, "wording issue")}>
                             {issues.length}
@@ -862,6 +924,7 @@ export function RequirementPanel({
                   <button type="button" className="req-ref" onClick={() => jumpTo(link.target_id)} disabled={!target}>
                     <span className="req-ref-title">{label(target)}</span>
                   </button>
+                  {changes?.pending_link_ids.includes(link.id) && <span className="req-uncommitted">uncommitted</span>}
                 </div>
                 <p className="req-decision">
                   <b>{decisionText(link, source, target)}</b>
@@ -968,6 +1031,21 @@ export function RequirementPanel({
         </div>
       </PanelHeader>
       <div className="req-body">
+        {changes && changes.total > 0 && (
+          <div className="req-pending" role="status">
+            <span>
+              <strong>{plural(changes.total, "uncommitted change")}</strong> · {describeChanges(changes)}
+            </span>
+            <div className="req-pending-actions">
+              <button type="button" onClick={undoChanges} disabled={committing}>
+                Undo
+              </button>
+              <button type="button" className="primary" onClick={commitChanges} disabled={committing}>
+                Commit…
+              </button>
+            </div>
+          </div>
+        )}
         {error && (
           <div className="study-error" role="alert">
             {error}

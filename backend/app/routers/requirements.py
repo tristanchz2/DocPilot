@@ -36,6 +36,8 @@ from ..schemas.requirement import (
     QuestionsResponse,
     RequirementVersionDetail,
     RequirementVersionSummary,
+    PendingChanges,
+    CommitRequest,
     RequirementAnswerResponse,
     RequirementAskRequest,
     RequirementNoteRequest,
@@ -51,7 +53,7 @@ from ..schemas.requirement import (
 from ..services.analysis_service import LINK_ERRORS, LINKING, analysis_kind, reanalyse_documents, run_link_analysis
 from ..services.requirement_chat_service import answer_question
 from ..services.requirement_note_service import add_note
-from ..services.requirement_history_service import record_version, version_counts
+from ..services.requirement_history_service import commit_changes, discard_changes, pending_changes, version_counts
 from ..services.requirement_quality_service import quality_report, stakeholder_questions
 
 logger = logging.getLogger(__name__)
@@ -205,8 +207,32 @@ def resolve_link(project_id: int, link_id: int, payload: LinkResolveRequest, use
     row = resolve_requirement_link(link_id, project_id, user["id"], payload.resolution, payload.note.strip())
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Relation not found")
-    record_version(project_id, user["id"], "decision", "Decision reopened" if not payload.resolution else "Decision recorded")
     return RequirementLinkResponse(**row)
+
+
+@router.get("/changes", response_model=PendingChanges)
+def get_changes(project_id: int, user: dict = Depends(current_user)) -> PendingChanges:
+    _verify_project_access(project_id, user["id"])
+    return PendingChanges(**pending_changes(project_id, user["id"]))
+
+
+@router.post("/changes/commit", response_model=RequirementVersionSummary, status_code=status.HTTP_201_CREATED)
+def commit(project_id: int, payload: CommitRequest | None = None, user: dict = Depends(current_user)) -> RequirementVersionSummary:
+    project = _verify_project_access(project_id, user["id"])
+    if analysis_kind(project["expert"]) != "requirements":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Requirement projects keep versions.")
+    version = commit_changes(project_id, user["id"], (payload.label if payload else "").strip())
+    if not version:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Nothing to commit")
+    return RequirementVersionSummary(
+        id=version["id"], number=version["number"], trigger=version["trigger"], label=version["label"], created_at=version["created_at"], counts=version_counts(version)
+    )
+
+
+@router.post("/changes/discard", response_model=PendingChanges)
+def discard(project_id: int, user: dict = Depends(current_user)) -> PendingChanges:
+    _verify_project_access(project_id, user["id"])
+    return PendingChanges(**discard_changes(project_id, user["id"], get_user_settings(user["id"])))
 
 
 @router.get("/versions", response_model=list[RequirementVersionSummary])
@@ -267,7 +293,6 @@ def create_note(project_id: int, payload: RequirementNoteRequest, user: dict = D
     result = add_note(
         project_id, user["id"], payload.text, payload.kind, payload.feature, payload.code, payload.title, get_user_settings(user["id"])
     )
-    record_version(project_id, user["id"], "note", "Note added")
     return RequirementNoteResponse(
         requirement=RequirementResponse(**result["requirement"]),
         links=[RequirementLinkResponse(**row) for row in result["links"]],
@@ -281,7 +306,6 @@ def remove_note(project_id: int, requirement_id: int, user: dict = Depends(curre
     _verify_project_access(project_id, user["id"])
     if not delete_requirement_note(requirement_id, project_id, user["id"]):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
-    record_version(project_id, user["id"], "note_removed", "Note removed")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

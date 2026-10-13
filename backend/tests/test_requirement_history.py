@@ -44,52 +44,94 @@ def detail(client, project_id: int, version_id: int) -> dict:
     return response.json()
 
 
-def test_every_change_to_the_requirement_set_becomes_a_version(signed_in, requirement_model):
+def changes(client, project_id: int) -> dict:
+    response = client.get(f"/api/projects/{project_id}/requirements/changes")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def commit(client, project_id: int, label: str = ""):
+    return client.post(f"/api/projects/{project_id}/requirements/changes/commit", json={"label": label})
+
+
+def discard(client, project_id: int) -> dict:
+    response = client.post(f"/api/projects/{project_id}/requirements/changes/discard")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def rows(client, project_id: int) -> list[dict]:
+    return client.get(f"/api/projects/{project_id}/requirements").json()["requirements"]
+
+
+def test_the_first_analysis_is_the_initial_version_and_later_changes_wait_for_a_commit(signed_in, requirement_model):
     project_id = create_project(signed_in)
     assert versions(signed_in, project_id) == []
+    assert changes(signed_in, project_id)["total"] == 0
     first = upload(signed_in, project_id, "payments.md", SRS_A)
 
     listed = versions(signed_in, project_id)
-    assert [(entry["number"], entry["trigger"], entry["label"]) for entry in listed] == [(1, "files", "payments.md analysed")]
+    assert [(entry["number"], entry["trigger"], entry["label"]) for entry in listed] == [(1, "initial", "payments.md analysed")]
     assert listed[0]["counts"] == {"requirements": 2, "superseded": 0, "added": 2, "removed": 0, "changed": 0, "links_added": 0, "decided": 0}
+    assert changes(signed_in, project_id)["total"] == 0
 
     upload(signed_in, project_id, "addendum.md", SRS_B)
-    listed = versions(signed_in, project_id)
-    assert [entry["number"] for entry in listed] == [2, 1]
-    second = detail(signed_in, project_id, listed[0]["id"])
-    assert second["label"] == "addendum.md analysed"
-    assert [row["code"] for row in second["diff"]["added"]] == ["NFR1"] and second["diff"]["added"][0]["filename"] == "addendum.md"
-    assert second["diff"]["removed"] == [] and second["diff"]["changed"] == []
-    assert [(link["relation"], link["a"], link["b"]) for link in second["diff"]["links_added"]] == [("contradiction", "NFR1", "NFR1")]
-    assert len(second["requirements"]) == 3 and len(second["links"]) == 1
+    assert [entry["number"] for entry in versions(signed_in, project_id)] == [1]
+    pending = changes(signed_in, project_id)
+    assert pending["base"]["number"] == 1 and pending["has_file_changes"] is True
+    assert pending["counts"] == {"decisions": 0, "notes": 0, "requirements": 1, "relations": 1} and pending["total"] == 2
+    assert [row["filename"] for row in pending["diff"]["added"]] == ["addendum.md"]
+    assert pending["pending_link_ids"] == [] and len(pending["requirements"]) == 3
 
     note = signed_in.post(f"/api/projects/{project_id}/requirements/notes", json={"text": "Receipts are emailed after payment.", "kind": "business_rule"}).json()
-    listed = versions(signed_in, project_id)
-    assert listed[0]["number"] == 3 and listed[0]["trigger"] == "note" and listed[0]["counts"]["added"] == 1
-    assert detail(signed_in, project_id, listed[0]["id"])["diff"]["added"][0]["source"] == "note"
+    pending = changes(signed_in, project_id)
+    assert pending["counts"]["notes"] == 1 and pending["pending_note_ids"] == [note["requirement"]["id"]]
 
     contradiction = signed_in.get(f"/api/projects/{project_id}/requirements/links").json()["links"][0]
     signed_in.patch(f"/api/projects/{project_id}/requirements/links/{contradiction['id']}", json={"resolution": "keep_target", "note": "Finance agreed."})
-    listed = versions(signed_in, project_id)
-    assert listed[0]["number"] == 4 and listed[0]["trigger"] == "decision"
-    version = detail(signed_in, project_id, listed[0]["id"])
-    assert version["diff"]["decided"] == [{"relation": "contradiction", "a": "NFR1", "b": "NFR1", "explanation": contradiction["explanation"], "resolution": "keep_target", "note": "Finance agreed."}]
-    assert [(row["code"], row["filename"]) for row in version["diff"]["superseded"]] == [("NFR1", "payments.md")]
-    assert version["counts"]["requirements"] == 3 and version["counts"]["superseded"] == 1
-    assert [row["status"] for row in version["requirements"]].count("superseded") == 1
+    pending = changes(signed_in, project_id)
+    assert pending["counts"]["decisions"] == 1 and pending["pending_link_ids"] == [contradiction["id"]] and pending["total"] == 4
+    assert [entry["number"] for entry in versions(signed_in, project_id)] == [1]
 
-    signed_in.delete(f"/api/projects/{project_id}/requirements/notes/{note['requirement']['id']}")
-    listed = versions(signed_in, project_id)
-    assert listed[0]["number"] == 5 and listed[0]["trigger"] == "note_removed" and listed[0]["counts"]["removed"] == 1
+    saved = commit(signed_in, project_id, "Sprint 1 agreed")
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["number"] == 2 and saved.json()["trigger"] == "commit" and saved.json()["label"] == "Sprint 1 agreed"
+    assert saved.json()["counts"] == {"requirements": 3, "superseded": 1, "added": 2, "removed": 0, "changed": 0, "links_added": 1, "decided": 1}
+    version = detail(signed_in, project_id, saved.json()["id"])
+    assert version["diff"]["decided"][0]["note"] == "Finance agreed." and [row["code"] for row in version["diff"]["superseded"]] == ["NFR1"]
+    assert sorted(row["source"] for row in version["diff"]["added"]) == ["document", "note"]
+    assert changes(signed_in, project_id)["total"] == 0
+    assert commit(signed_in, project_id).status_code == 409
+
+    signed_in.patch(f"/api/projects/{project_id}/requirements/links/{contradiction['id']}", json={"resolution": ""})
+    assert changes(signed_in, project_id)["counts"]["decisions"] == 1
+    after = discard(signed_in, project_id)
+    assert after["total"] == 0
+    link = next(entry for entry in signed_in.get(f"/api/projects/{project_id}/requirements/links").json()["links"] if entry["id"] == contradiction["id"])
+    assert link["resolution"] == "keep_target" and link["resolution_note"] == "Finance agreed."
+    assert sum(1 for row in rows(signed_in, project_id) if row["status"] == "superseded") == 1
+
+    assert signed_in.delete(f"/api/projects/{project_id}/requirements/notes/{note['requirement']['id']}").status_code == 204
+    assert changes(signed_in, project_id)["counts"]["notes"] == 1
+    assert discard(signed_in, project_id)["total"] == 0
+    restored = [row for row in rows(signed_in, project_id) if row["source"] == "note"]
+    assert [row["text"] for row in restored] == ["Receipts are emailed after payment."] and restored[0]["kind"] == "business_rule"
+
+    extra = signed_in.post(f"/api/projects/{project_id}/requirements/notes", json={"text": "Refunds are approved by a manager.", "kind": "business_rule"}).json()
+    assert changes(signed_in, project_id)["pending_note_ids"] == [extra["requirement"]["id"]]
+    assert discard(signed_in, project_id)["total"] == 0
+    assert [row["text"] for row in rows(signed_in, project_id) if row["source"] == "note"] == ["Receipts are emailed after payment."]
 
     signed_in.delete(f"/api/projects/{project_id}/documents/{first['id']}")
-    listed = versions(signed_in, project_id)
-    assert listed[0]["number"] == 6 and listed[0]["label"] == "payments.md removed"
-    assert [row["code"] for row in detail(signed_in, project_id, listed[0]["id"])["diff"]["removed"]] == ["FR1", "NFR1"]
-    assert listed[0]["counts"]["requirements"] == 1
+    pending = changes(signed_in, project_id)
+    assert pending["has_file_changes"] is True and [row["code"] for row in pending["diff"]["removed"]] == ["FR1", "NFR1"]
+    assert discard(signed_in, project_id)["has_file_changes"] is True
+    saved = commit(signed_in, project_id)
+    assert saved.status_code == 201 and saved.json()["number"] == 3 and saved.json()["label"] == "Changes committed"
+    assert saved.json()["counts"]["requirements"] == 2 and saved.json()["counts"]["removed"] == 2
 
 
-def test_reanalysing_a_file_records_what_changed(signed_in, requirement_model):
+def test_reanalysing_a_file_shows_up_as_pending_until_committed(signed_in, requirement_model):
     project_id = create_project(signed_in)
     doc = upload(signed_in, project_id, "payments.md", SRS_A)
     revised = json.dumps({"requirements": [
@@ -100,16 +142,20 @@ def test_reanalysing_a_file_records_what_changed(signed_in, requirement_model):
 
     assert signed_in.post(f"/api/projects/{project_id}/requirements/analyse", json={"document_ids": [doc["id"]]}).status_code == 202
 
-    listed = versions(signed_in, project_id)
-    assert listed[0]["number"] == 2 and listed[0]["counts"] == {"requirements": 2, "superseded": 0, "added": 1, "removed": 1, "changed": 1, "links_added": 0, "decided": 0}
-    diff = detail(signed_in, project_id, listed[0]["id"])["diff"]
+    assert [entry["number"] for entry in versions(signed_in, project_id)] == [1]
+    diff = changes(signed_in, project_id)["diff"]
     assert [row["code"] for row in diff["added"]] == ["FR9"]
     assert [row["code"] for row in diff["removed"]] == ["NFR1"]
     assert diff["changed"][0]["code"] == "FR1" and set(diff["changed"][0]["fields"]) == {"text", "priority", "feature"}
     assert diff["changed"][0]["before"]["text"].endswith("credit card.") and diff["changed"][0]["after"]["text"].endswith("credit or debit card.")
 
+    saved = commit(signed_in, project_id)
+    assert saved.status_code == 201
+    assert saved.json()["number"] == 2 and saved.json()["counts"] == {"requirements": 2, "superseded": 0, "added": 1, "removed": 1, "changed": 1, "links_added": 0, "decided": 0}
+
     assert signed_in.post(f"/api/projects/{project_id}/requirements/analyse", json={"document_ids": [doc["id"]]}).status_code == 202
-    assert versions(signed_in, project_id)[0]["number"] == 2
+    assert changes(signed_in, project_id)["total"] == 0
+    assert commit(signed_in, project_id).status_code == 409
 
 
 def test_versions_are_private(signed_in, other_user):
@@ -122,6 +168,9 @@ def test_versions_are_private(signed_in, other_user):
 
     assert signed_in.get(f"/api/projects/{project_id}/requirements/versions").status_code == 404
     assert signed_in.get(f"/api/projects/{project_id}/requirements/versions/{version_id}").status_code == 404
+    assert signed_in.get(f"/api/projects/{project_id}/requirements/changes").status_code == 404
+    assert commit(signed_in, project_id).status_code == 404
+    assert signed_in.post(f"/api/projects/{project_id}/requirements/changes/discard").status_code == 404
 
 
 def test_rows_are_matched_by_code_then_similar_text():

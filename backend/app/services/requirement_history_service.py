@@ -3,13 +3,16 @@ import re
 from difflib import SequenceMatcher
 
 from ..database import (
+    delete_requirement_note,
     find_project_by_id,
     insert_requirement_version,
     latest_requirement_version,
     list_project_requirements,
     list_requirement_links,
+    resolve_requirement_link,
 )
 from .analysis_service import analysis_kind
+from .requirement_note_service import add_note
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +21,8 @@ LINK_FIELDS = ("source_id", "target_id", "relation", "explanation", "resolution"
 COMPARED = ("text", "kind", "feature", "priority")
 SIMILAR = 0.8
 TRIGGER_LABELS = {
+    "initial": "Initial version",
+    "commit": "Changes committed",
     "files": "Files analysed",
     "file_removed": "File removed",
     "note": "Note added",
@@ -166,6 +171,109 @@ def diff_snapshots(before: dict, after: dict) -> dict:
 
 def is_empty(diff: dict) -> bool:
     return not any(diff.values())
+
+
+def change_counts(diff: dict) -> dict:
+    notes = [row for row in diff.get("added", []) + diff.get("removed", []) if row.get("source") == "note"]
+    from_files = len(diff.get("added", [])) + len(diff.get("removed", [])) - len(notes) + len(diff.get("changed", []))
+    return {
+        "decisions": len(diff.get("decided", [])) + len(diff.get("reopened", [])),
+        "notes": len(notes),
+        "requirements": from_files,
+        "relations": len(diff.get("links_added", [])) + len(diff.get("links_removed", [])),
+    }
+
+
+def pending_changes(project_id: int, user_id: int) -> dict:
+    last = latest_requirement_version(project_id)
+    base = last["snapshot"] if last else {"requirements": [], "links": []}
+    rows = list_project_requirements(project_id, user_id)
+    links = list_requirement_links(project_id, user_id)
+    snapshot = {
+        "requirements": [{field: row[field] for field in ROW_FIELDS} for row in rows],
+        "links": [{field: link[field] for field in LINK_FIELDS} for link in links],
+    }
+    diff = diff_snapshots(base, snapshot)
+    counts = change_counts(diff)
+    rows_by_id = {row["id"]: row for row in rows}
+    base_by_id = {row["id"]: row for row in base.get("requirements", [])}
+    base_links = {key: link for link in base.get("links", []) if (key := link_key(link, base_by_id))}
+    pending_link_ids = []
+    for link in links:
+        key = link_key(link, rows_by_id)
+        wanted = base_links.get(key) if key else None
+        before = (wanted.get("resolution", ""), wanted.get("resolution_note", "")) if wanted else ("", "")
+        if (link.get("resolution", ""), link.get("resolution_note", "")) != before:
+            pending_link_ids.append(link["id"])
+    base_notes: dict[str, int] = {}
+    for row in base.get("requirements", []):
+        if row.get("source") == "note":
+            base_notes[normalise(row.get("text", ""))] = base_notes.get(normalise(row.get("text", "")), 0) + 1
+    pending_note_ids = []
+    for row in rows:
+        if row["source"] != "note":
+            continue
+        key = normalise(row["text"])
+        if base_notes.get(key):
+            base_notes[key] -= 1
+        else:
+            pending_note_ids.append(row["id"])
+    return {
+        "base": {"id": last["id"], "number": last["number"], "label": last["label"], "created_at": last["created_at"]} if last else None,
+        "diff": diff,
+        "counts": counts,
+        "total": sum(counts.values()),
+        "pending_link_ids": pending_link_ids,
+        "pending_note_ids": pending_note_ids,
+        "has_file_changes": counts["requirements"] > 0,
+        "requirements": snapshot["requirements"],
+    }
+
+
+def commit_changes(project_id: int, user_id: int, label: str = "") -> dict | None:
+    last = latest_requirement_version(project_id)
+    return record_version(project_id, user_id, "commit" if last else "initial", label)
+
+
+def discard_changes(project_id: int, user_id: int, user_settings: dict | None) -> dict:
+    last = latest_requirement_version(project_id)
+    base = last["snapshot"] if last else {"requirements": [], "links": []}
+    remaining: dict[str, list[dict]] = {}
+    for row in base.get("requirements", []):
+        if row.get("source") == "note":
+            remaining.setdefault(normalise(row.get("text", "")), []).append(row)
+    for row in list_project_requirements(project_id, user_id):
+        if row["source"] != "note":
+            continue
+        key = normalise(row["text"])
+        if remaining.get(key):
+            remaining[key].pop()
+        else:
+            delete_requirement_note(row["id"], project_id, user_id)
+    for rows in remaining.values():
+        for row in rows:
+            try:
+                add_note(project_id, user_id, row.get("text", ""), row.get("kind", ""), row.get("feature", ""), row.get("code", ""), row.get("title", ""), user_settings)
+            except Exception as exc:
+                logger.warning("Couldn't restore a note for project %s: %s", project_id, exc)
+    rows = list_project_requirements(project_id, user_id)
+    rows_by_id = {row["id"]: row for row in rows}
+    base_by_id = {row["id"]: row for row in base.get("requirements", [])}
+    base_links = {key: link for link in base.get("links", []) if (key := link_key(link, base_by_id))}
+    for link in list_requirement_links(project_id, user_id):
+        key = link_key(link, rows_by_id)
+        wanted = base_links.get(key) if key else None
+        resolution = wanted.get("resolution", "") if wanted else ""
+        note = wanted.get("resolution_note", "") if wanted else ""
+        if (link.get("resolution", ""), link.get("resolution_note", "")) != (resolution, note):
+            resolve_requirement_link(link["id"], project_id, user_id, resolution, note)
+    return pending_changes(project_id, user_id)
+
+
+def record_initial_version(project_id: int, user_id: int, label: str = "") -> dict | None:
+    if latest_requirement_version(project_id):
+        return None
+    return record_version(project_id, user_id, "initial", label)
 
 
 def record_version(project_id: int, user_id: int, trigger: str, label: str = "") -> dict | None:

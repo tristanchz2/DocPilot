@@ -1,14 +1,16 @@
 import React from "react";
-import type { RequirementVersion, RequirementVersionDetail, VersionLinkChange, VersionRow } from "../../types";
+import type { RequirementVersion, RequirementVersionDetail, SnapshotRequirement, VersionDiff, VersionLinkChange, VersionRow } from "../../types";
 import { apiRequest } from "../../api/client";
-import { SparkSvg } from "../common/Icons";
+import { CloseSvg, SparkSvg } from "../common/Icons";
+import { useAskDialog } from "../../hooks/useAskDialog";
 import { KIND_LABELS, RELATION_VERBS } from "./requirementLayout";
 import { formatWhen, wordDiff } from "./requirementHistory";
+import { describeChanges, usePendingChanges, useRequirementsChanged } from "./usePendingChanges";
 
 type Mode = "changes" | "requirements";
 
+const PENDING = 0;
 const SUPERSEDED = "Superseded";
-
 const FIELD_LABELS: Record<string, string> = { text: "wording", kind: "kind", feature: "feature", priority: "priority" };
 const DECISIONS: Record<string, string> = {
   keep_source: "kept the first",
@@ -19,6 +21,10 @@ const DECISIONS: Record<string, string> = {
 
 function kindLabel(kind: string): string {
   return KIND_LABELS[kind as keyof typeof KIND_LABELS] ?? kind;
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
 function Row({ row, mark }: { row: VersionRow; mark?: string }) {
@@ -44,38 +50,170 @@ function LinkChange({ link, decision }: { link: VersionLinkChange; decision?: bo
   );
 }
 
+function RowSection({ name, rows, mark, note }: { name: string; rows: VersionRow[]; mark: string; note?: string }) {
+  if (!rows.length) return null;
+  return (
+    <section aria-label={name}>
+      <h4>
+        {name} <b>{rows.length}</b>
+      </h4>
+      {note && <p className="rhist-note">{note}</p>}
+      <ul className="rhist-rows">
+        {rows.map((row, index) => (
+          <Row key={`${row.filename}-${row.code}-${index}`} row={row} mark={mark} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function LinkSection({ name, links, decision }: { name: string; links: VersionLinkChange[]; decision?: boolean }) {
+  if (!links.length) return null;
+  return (
+    <section aria-label={name}>
+      <h4>
+        {name} <b>{links.length}</b>
+      </h4>
+      <ul className="rhist-links">
+        {links.map((link, index) => (
+          <LinkChange key={index} link={link} decision={decision} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function DiffSections({ diff, first }: { diff: VersionDiff; first: boolean }) {
+  const hasChanges = Object.values(diff).some((entries) => entries.length > 0);
+  if (!hasChanges) return <p className="study-summary">Nothing changed in this version.</p>;
+  return (
+    <div className="rhist-sections">
+      {first && diff.added.length > 0 && <p className="study-summary">First version: {plural(diff.added.length, "requirement")} captured.</p>}
+      <RowSection name="Added" rows={diff.added} mark="new" />
+      <RowSection name="Removed" rows={diff.removed} mark="removed" />
+      {diff.changed.length > 0 && (
+        <section aria-label="Changed">
+          <h4>
+            Changed <b>{diff.changed.length}</b>
+          </h4>
+          <ul className="rhist-changes">
+            {diff.changed.map((change, index) => (
+              <li key={`${change.filename}-${change.code}-${index}`}>
+                <div className="rhist-change-head">
+                  {change.code && <code className="req-code">{change.code}</code>}
+                  <strong>{change.title}</strong>
+                  <small>
+                    {change.filename} · {change.fields.map((field) => FIELD_LABELS[field] ?? field).join(", ")}
+                  </small>
+                </div>
+                {change.fields.includes("text") && (
+                  <p className="rhist-diff">
+                    {wordDiff(change.before.text, change.after.text).map((token, position) =>
+                      token.kind === "same" ? (
+                        <React.Fragment key={position}>{token.text}</React.Fragment>
+                      ) : token.kind === "added" ? (
+                        <ins key={position}>{token.text}</ins>
+                      ) : (
+                        <del key={position}>{token.text}</del>
+                      )
+                    )}
+                  </p>
+                )}
+                {change.fields
+                  .filter((field) => field !== "text")
+                  .map((field) => (
+                    <p className="rhist-field" key={field}>
+                      <span>{FIELD_LABELS[field] ?? field}</span>
+                      <del>{field === "kind" ? kindLabel(change.before[field]) : change.before[field] || "—"}</del>
+                      <ins>{field === "kind" ? kindLabel(change.after[field]) : change.after[field] || "—"}</ins>
+                    </p>
+                  ))}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <LinkSection name="New relations" links={diff.links_added} />
+      <LinkSection name="Decisions" links={diff.decided} decision />
+      <RowSection name="Superseded" rows={diff.superseded} mark="superseded" note="Set aside by a decision. Reopen the decision under Conflicts to bring one back." />
+      <RowSection name="Reinstated" rows={diff.reinstated} mark="reinstated" />
+      <LinkSection name="Reopened" links={diff.reopened} />
+      <LinkSection name="Relations removed" links={diff.links_removed} />
+    </div>
+  );
+}
+
+function RowGroups({ rows, diff }: { rows: SnapshotRequirement[]; diff?: VersionDiff }) {
+  const changedCodes = new Set((diff?.changed ?? []).map((change) => `${change.filename}|${change.code || change.title}`));
+  const addedCodes = new Set((diff?.added ?? []).map((row) => `${row.filename}|${row.code || row.title}`));
+  const groups = [
+    ...rows
+      .reduce((map, row) => {
+        const key = row.status === "superseded" ? SUPERSEDED : row.source === "note" ? "Your notes" : row.filename;
+        map.set(key, [...(map.get(key) ?? []), row]);
+        return map;
+      }, new Map<string, SnapshotRequirement[]>())
+      .entries(),
+  ].sort((a, b) => Number(a[0] === SUPERSEDED) - Number(b[0] === SUPERSEDED));
+  return (
+    <div className="rhist-sections">
+      {groups.map(([name, entries]) => (
+        <section key={name} aria-label={name}>
+          <h4>
+            {name} <b>{entries.length}</b>
+          </h4>
+          <ul className="rhist-rows">
+            {entries.map((row) => {
+              const key = `${row.source === "note" ? "" : row.filename}|${row.code || row.title}`;
+              const mark = row.status === "superseded" ? "superseded" : addedCodes.has(key) ? "new" : changedCodes.has(key) ? "changed" : undefined;
+              return <Row key={row.id} row={row} mark={mark} />;
+            })}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 export function RequirementHistoryPanel({ projectId, title }: { projectId: number; title: string }) {
   const [versions, setVersions] = React.useState<RequirementVersion[]>([]);
   const [selected, setSelected] = React.useState<number | null>(null);
   const [detail, setDetail] = React.useState<RequirementVersionDetail | null>(null);
   const [mode, setMode] = React.useState<Mode>("changes");
   const [loading, setLoading] = React.useState(true);
+  const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
+  const [notice, setNotice] = React.useState("");
+  const { pending, commit, discard } = usePendingChanges(projectId);
+  const { confirm, promptFor, dialog } = useAskDialog();
+
+  const loadVersions = React.useCallback(
+    async (quiet: boolean) => {
+      if (!quiet) setLoading(true);
+      try {
+        setVersions(await apiRequest<RequirementVersion[]>(`/api/projects/${projectId}/requirements/versions`));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Couldn't load the history.");
+      } finally {
+        if (!quiet) setLoading(false);
+      }
+    },
+    [projectId]
+  );
 
   React.useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    apiRequest<RequirementVersion[]>(`/api/projects/${projectId}/requirements/versions`)
-      .then((loaded) => {
-        if (cancelled) return;
-        setVersions(loaded);
-        setSelected((current) => current ?? loaded[0]?.id ?? null);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Couldn't load the history.");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId]);
+    loadVersions(false);
+  }, [loadVersions]);
+  useRequirementsChanged(React.useCallback(() => loadVersions(true), [loadVersions]));
+
+  const latest = versions[0];
+  const hasPending = Boolean(pending && pending.total > 0);
+  const effective = selected === PENDING && !hasPending ? latest?.id ?? null : selected ?? (hasPending ? PENDING : latest?.id ?? null);
 
   React.useEffect(() => {
-    if (selected === null) return;
+    if (effective === null || effective === PENDING) return;
     let cancelled = false;
-    apiRequest<RequirementVersionDetail>(`/api/projects/${projectId}/requirements/versions/${selected}`)
+    apiRequest<RequirementVersionDetail>(`/api/projects/${projectId}/requirements/versions/${effective}`)
       .then((loaded) => {
         if (!cancelled) setDetail(loaded);
       })
@@ -85,30 +223,75 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
     return () => {
       cancelled = true;
     };
-  }, [projectId, selected]);
+  }, [projectId, effective]);
 
-  const latest = versions[0];
-  const current = detail && detail.id === selected ? detail : null;
-  const diff = current?.diff;
-  const changedCodes = new Set((diff?.changed ?? []).map((change) => `${change.filename}|${change.code || change.title}`));
-  const addedCodes = new Set((diff?.added ?? []).map((row) => `${row.filename}|${row.code || row.title}`));
-  const groups = current
-    ? [...current.requirements.reduce((map, row) => {
-        const key = row.status === "superseded" ? SUPERSEDED : row.source === "note" ? "Your notes" : row.filename;
-        map.set(key, [...(map.get(key) ?? []), row]);
-        return map;
-      }, new Map<string, RequirementVersionDetail["requirements"]>()).entries()].sort((a, b) => Number(a[0] === SUPERSEDED) - Number(b[0] === SUPERSEDED))
-    : [];
-  const hasChanges = diff ? Object.values(diff).some((entries) => entries.length > 0) : false;
+  const showingPending = effective === PENDING && hasPending && pending ? pending : null;
+  const current = !showingPending && detail && detail.id === effective ? detail : null;
+  const nextNumber = (latest?.number ?? 0) + 1;
+
+  async function commitChanges() {
+    if (!pending || !pending.total || busy) return;
+    const label = await promptFor({
+      kicker: "COMMIT",
+      title: `Save ${plural(pending.total, "change")} as version ${nextNumber}?`,
+      message: `${describeChanges(pending)}. Everything since ${pending.base ? `version ${pending.base.number}` : "the start"} becomes one version.`,
+      confirmLabel: "Commit",
+      input: { label: "Label (optional)", defaultValue: "" },
+    });
+    if (label === null) return;
+    setBusy(true);
+    setError("");
+    try {
+      const version = await commit(label.trim());
+      setSelected(version.id);
+      setNotice(`Saved as version ${version.number}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't commit the changes.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undoChanges() {
+    if (!pending || !pending.total || busy) return;
+    const confirmed = await confirm({
+      kicker: "UNDO",
+      title: `Undo ${plural(pending.total, "uncommitted change")}?`,
+      message: `Decisions and notes go back to ${pending.base ? `version ${pending.base.number}` : "the start"}.${pending.has_file_changes ? " Requirements that came from files stay; remove the file to drop them." : ""}`,
+      confirmLabel: "Undo changes",
+      danger: true,
+    });
+    if (!confirmed) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await discard();
+      setNotice(next.total ? `Decisions and notes restored. ${plural(next.total, "file change")} still waiting to be committed.` : "Changes undone.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't undo the changes.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const summary = loading
+    ? "Loading…"
+    : versions.length || hasPending
+    ? [
+        plural(versions.length, "version"),
+        latest ? `${plural(latest.counts.requirements, "requirement")} now` : "",
+        hasPending && pending ? `${pending.total} uncommitted` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "No versions yet";
 
   return (
     <section className="project-panel map-panel rhist-panel">
       <div className="map-toolbar">
         <div className="map-summary">
           <strong>History</strong>
-          <span>
-            {loading ? "Loading…" : versions.length ? `${versions.length} version${versions.length === 1 ? "" : "s"} · ${latest.counts.requirements} requirement${latest.counts.requirements === 1 ? "" : "s"} now` : "No versions yet"}
-          </span>
+          <span>{summary}</span>
         </div>
         <div className="map-controls">
           <div className="study-tabs" role="tablist" aria-label="Version view">
@@ -126,22 +309,45 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
           {error}
         </div>
       )}
+      {notice && !error && (
+        <div className="study-notice map-error" role="status">
+          {notice}
+          <button type="button" onClick={() => setNotice("")} aria-label="Dismiss">
+            <CloseSvg />
+          </button>
+        </div>
+      )}
       <div className="rhist-stage">
-        {!loading && !versions.length ? (
+        {!loading && !versions.length && !hasPending ? (
           <div className="studio-empty map-empty">
             <span>
               <SparkSvg />
             </span>
             <strong>No history yet</strong>
-            <p>Every change to the requirement set — a file analysed or removed, a note, a decision — becomes a version here, with what it changed.</p>
+            <p>The first analysed file becomes version 1. After that, decisions, notes and new files wait as uncommitted changes until you commit them as the next version.</p>
           </div>
         ) : (
           <>
             <aside className="rhist-timeline" aria-label="Versions">
               <ol>
+                {hasPending && pending && (
+                  <li className={`pending ${effective === PENDING ? "selected" : ""}`}>
+                    <button type="button" aria-current={effective === PENDING ? "true" : undefined} onClick={() => setSelected(PENDING)}>
+                      <i className="rhist-dot pending" aria-hidden="true" />
+                      <span className="rhist-when">Not committed yet</span>
+                      <strong>Uncommitted changes</strong>
+                      <span className="rhist-chips">
+                        {pending.counts.decisions > 0 && <em className="decided">{plural(pending.counts.decisions, "decision")}</em>}
+                        {pending.counts.notes > 0 && <em className="notes">{plural(pending.counts.notes, "note")}</em>}
+                        {pending.counts.requirements > 0 && <em className="changed">{pending.counts.requirements} from files</em>}
+                        {pending.counts.relations > 0 && <em className="links">{plural(pending.counts.relations, "relation")}</em>}
+                      </span>
+                    </button>
+                  </li>
+                )}
                 {versions.map((version, index) => (
-                  <li key={version.id} className={`${version.id === selected ? "selected" : ""} ${index === 0 ? "latest" : ""}`}>
-                    <button type="button" aria-current={version.id === selected ? "true" : undefined} onClick={() => setSelected(version.id)}>
+                  <li key={version.id} className={`${version.id === effective ? "selected" : ""} ${index === 0 ? "latest" : ""}`}>
+                    <button type="button" aria-current={version.id === effective ? "true" : undefined} onClick={() => setSelected(version.id)}>
                       <i className={`rhist-dot ${version.trigger}`} aria-hidden="true" />
                       <span className="rhist-when">
                         {formatWhen(version.created_at)}
@@ -152,8 +358,8 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
                         {version.counts.added > 0 && <em className="added">+{version.counts.added}</em>}
                         {version.counts.removed > 0 && <em className="removed">−{version.counts.removed}</em>}
                         {version.counts.changed > 0 && <em className="changed">~{version.counts.changed}</em>}
-                        {version.counts.links_added > 0 && <em className="links">{version.counts.links_added} relation{version.counts.links_added === 1 ? "" : "s"}</em>}
-                        {version.counts.decided > 0 && <em className="decided">{version.counts.decided} decision{version.counts.decided === 1 ? "" : "s"}</em>}
+                        {version.counts.links_added > 0 && <em className="links">{plural(version.counts.links_added, "relation")}</em>}
+                        {version.counts.decided > 0 && <em className="decided">{plural(version.counts.decided, "decision")}</em>}
                         <em className="total">{version.counts.requirements} in total</em>
                       </span>
                     </button>
@@ -161,8 +367,29 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
                 ))}
               </ol>
             </aside>
-            <div className="rhist-detail" aria-label={current ? `Version ${current.number}` : "Version"}>
-              {!current ? (
+            <div className="rhist-detail" aria-label={showingPending ? "Uncommitted changes" : current ? `Version ${current.number}` : "Version"}>
+              {showingPending ? (
+                <>
+                  <header className="rhist-head">
+                    <h3>
+                      Uncommitted changes
+                      <span className="rhist-pending-tag">not saved</span>
+                    </h3>
+                    <p>
+                      {describeChanges(showingPending)} · since {showingPending.base ? `version ${showingPending.base.number} (${showingPending.base.label})` : "the start"} · {title}
+                    </p>
+                  </header>
+                  <div className="rhist-actions">
+                    <button type="button" className="primary" onClick={commitChanges} disabled={busy}>
+                      Commit as version {nextNumber}…
+                    </button>
+                    <button type="button" onClick={undoChanges} disabled={busy}>
+                      Undo changes
+                    </button>
+                  </div>
+                  {mode === "changes" ? <DiffSections diff={showingPending.diff} first={!showingPending.base} /> : <RowGroups rows={showingPending.requirements} diff={showingPending.diff} />}
+                </>
+              ) : !current ? (
                 <p className="study-summary">Loading version…</p>
               ) : (
                 <>
@@ -172,183 +399,18 @@ export function RequirementHistoryPanel({ projectId, title }: { projectId: numbe
                       {latest && current.id === latest.id && <span className="rhist-current">current</span>}
                     </h3>
                     <p>
-                      {current.label} · {formatWhen(current.created_at)} · {current.counts.requirements} requirement{current.counts.requirements === 1 ? "" : "s"}
+                      {current.label} · {formatWhen(current.created_at)} · {plural(current.counts.requirements, "requirement")}
                       {current.counts.superseded > 0 ? ` · ${current.counts.superseded} superseded` : ""} · {title}
                     </p>
                   </header>
-                  {mode === "changes" ? (
-                    !hasChanges ? (
-                      <p className="study-summary">Nothing changed in this version.</p>
-                    ) : (
-                      <div className="rhist-sections">
-                        {current.number === 1 && diff && diff.added.length > 0 && (
-                          <p className="study-summary">First version: {diff.added.length} requirement{diff.added.length === 1 ? "" : "s"} captured.</p>
-                        )}
-                        {diff && diff.added.length > 0 && (
-                          <section aria-label="Added">
-                            <h4>
-                              Added <b>{diff.added.length}</b>
-                            </h4>
-                            <ul className="rhist-rows">
-                              {diff.added.map((row, index) => (
-                                <Row key={`${row.filename}-${row.code}-${index}`} row={row} mark="new" />
-                              ))}
-                            </ul>
-                          </section>
-                        )}
-                        {diff && diff.removed.length > 0 && (
-                          <section aria-label="Removed">
-                            <h4>
-                              Removed <b>{diff.removed.length}</b>
-                            </h4>
-                            <ul className="rhist-rows">
-                              {diff.removed.map((row, index) => (
-                                <Row key={`${row.filename}-${row.code}-${index}`} row={row} mark="removed" />
-                              ))}
-                            </ul>
-                          </section>
-                        )}
-                        {diff && diff.changed.length > 0 && (
-                          <section aria-label="Changed">
-                            <h4>
-                              Changed <b>{diff.changed.length}</b>
-                            </h4>
-                            <ul className="rhist-changes">
-                              {diff.changed.map((change, index) => (
-                                <li key={`${change.filename}-${change.code}-${index}`}>
-                                  <div className="rhist-change-head">
-                                    {change.code && <code className="req-code">{change.code}</code>}
-                                    <strong>{change.title}</strong>
-                                    <small>
-                                      {change.filename} · {change.fields.map((field) => FIELD_LABELS[field] ?? field).join(", ")}
-                                    </small>
-                                  </div>
-                                  {change.fields.includes("text") && (
-                                    <p className="rhist-diff">
-                                      {wordDiff(change.before.text, change.after.text).map((token, position) =>
-                                        token.kind === "same" ? (
-                                          <React.Fragment key={position}>{token.text}</React.Fragment>
-                                        ) : token.kind === "added" ? (
-                                          <ins key={position}>{token.text}</ins>
-                                        ) : (
-                                          <del key={position}>{token.text}</del>
-                                        )
-                                      )}
-                                    </p>
-                                  )}
-                                  {change.fields
-                                    .filter((field) => field !== "text")
-                                    .map((field) => (
-                                      <p className="rhist-field" key={field}>
-                                        <span>{FIELD_LABELS[field] ?? field}</span>
-                                        <del>{field === "kind" ? kindLabel(change.before[field]) : change.before[field] || "—"}</del>
-                                        <ins>{field === "kind" ? kindLabel(change.after[field]) : change.after[field] || "—"}</ins>
-                                      </p>
-                                    ))}
-                                </li>
-                              ))}
-                            </ul>
-                          </section>
-                        )}
-                        {diff && diff.links_added.length > 0 && (
-                          <section aria-label="New relations">
-                            <h4>
-                              New relations <b>{diff.links_added.length}</b>
-                            </h4>
-                            <ul className="rhist-links">
-                              {diff.links_added.map((link, index) => (
-                                <LinkChange key={index} link={link} />
-                              ))}
-                            </ul>
-                          </section>
-                        )}
-                        {diff && diff.decided.length > 0 && (
-                          <section aria-label="Decisions">
-                            <h4>
-                              Decisions <b>{diff.decided.length}</b>
-                            </h4>
-                            <ul className="rhist-links">
-                              {diff.decided.map((link, index) => (
-                                <LinkChange key={index} link={link} decision />
-                              ))}
-                            </ul>
-                          </section>
-                        )}
-                        {diff && diff.superseded.length > 0 && (
-                          <section aria-label="Superseded">
-                            <h4>
-                              Superseded <b>{diff.superseded.length}</b>
-                            </h4>
-                            <p className="rhist-note">Set aside by a decision. Reopen the decision under Conflicts to bring one back.</p>
-                            <ul className="rhist-rows">
-                              {diff.superseded.map((row, index) => (
-                                <Row key={`${row.filename}-${row.code}-${index}`} row={row} mark="superseded" />
-                              ))}
-                            </ul>
-                          </section>
-                        )}
-                        {diff && diff.reinstated.length > 0 && (
-                          <section aria-label="Reinstated">
-                            <h4>
-                              Reinstated <b>{diff.reinstated.length}</b>
-                            </h4>
-                            <ul className="rhist-rows">
-                              {diff.reinstated.map((row, index) => (
-                                <Row key={`${row.filename}-${row.code}-${index}`} row={row} mark="reinstated" />
-                              ))}
-                            </ul>
-                          </section>
-                        )}
-                        {diff && diff.reopened.length > 0 && (
-                          <section aria-label="Reopened">
-                            <h4>
-                              Reopened <b>{diff.reopened.length}</b>
-                            </h4>
-                            <ul className="rhist-links">
-                              {diff.reopened.map((link, index) => (
-                                <LinkChange key={index} link={link} />
-                              ))}
-                            </ul>
-                          </section>
-                        )}
-                        {diff && diff.links_removed.length > 0 && (
-                          <section aria-label="Relations removed">
-                            <h4>
-                              Relations removed <b>{diff.links_removed.length}</b>
-                            </h4>
-                            <ul className="rhist-links">
-                              {diff.links_removed.map((link, index) => (
-                                <LinkChange key={index} link={link} />
-                              ))}
-                            </ul>
-                          </section>
-                        )}
-                      </div>
-                    )
-                  ) : (
-                    <div className="rhist-sections">
-                      {groups.map(([name, rows]) => (
-                        <section key={name} aria-label={name}>
-                          <h4>
-                            {name} <b>{rows.length}</b>
-                          </h4>
-                          <ul className="rhist-rows">
-                            {rows.map((row) => {
-                              const key = `${row.source === "note" ? "" : row.filename}|${row.code || row.title}`;
-                              const mark = row.status === "superseded" ? "superseded" : addedCodes.has(key) ? "new" : changedCodes.has(key) ? "changed" : undefined;
-                              return <Row key={row.id} row={row} mark={mark} />;
-                            })}
-                          </ul>
-                        </section>
-                      ))}
-                    </div>
-                  )}
+                  {mode === "changes" ? <DiffSections diff={current.diff} first={current.number === 1} /> : <RowGroups rows={current.requirements} diff={current.diff} />}
                 </>
               )}
             </div>
           </>
         )}
       </div>
+      {dialog}
     </section>
   );
 }

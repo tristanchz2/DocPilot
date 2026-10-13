@@ -520,6 +520,24 @@ export type SnapshotRequirement = {
   feature: string;
 };
 
+export type ChangeCounts = {
+  decisions: number;
+  notes: number;
+  requirements: number;
+  relations: number;
+};
+
+export type PendingChanges = {
+  base: { id: number; number: number; label: string; created_at: string } | null;
+  diff: VersionDiff;
+  counts: ChangeCounts;
+  total: number;
+  pending_link_ids: number[];
+  pending_note_ids: number[];
+  has_file_changes: boolean;
+  requirements: SnapshotRequirement[];
+};
+
 export type RequirementVersionDetail = RequirementVersion & {
   diff: VersionDiff;
   requirements: SnapshotRequirement[];

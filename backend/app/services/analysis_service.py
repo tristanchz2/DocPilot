@@ -87,7 +87,7 @@ def organise_when_idle(project_id: int, user_id: int) -> None:
         logger.warning("Couldn't organise the concept map for project %s: %s", project_id, exc)
 
 
-def run_link_analysis(project_id: int, user_id: int, force: bool = False, record: bool = True) -> None:
+def run_link_analysis(project_id: int, user_id: int, force: bool = False) -> None:
     LINKING.add(project_id)
     try:
         analyse_links(project_id, user_id, get_user_settings(user_id), force=force)
@@ -97,24 +97,20 @@ def run_link_analysis(project_id: int, user_id: int, force: bool = False, record
         LINK_ERRORS[project_id] = str(exc)
     finally:
         LINKING.discard(project_id)
-    if record:
-        from .requirement_history_service import record_version
-
-        record_version(project_id, user_id, "relations")
 
 
 def link_when_idle(project_id: int, user_id: int) -> None:
     if project_id in LINKING or count_processing_documents(project_id) or not count_unanalysed_requirements(project_id):
         return
-    run_link_analysis(project_id, user_id, record=False)
+    run_link_analysis(project_id, user_id)
 
 
 def after_analysis(project_id: int, user_id: int, label: str = "") -> None:
     organise_when_idle(project_id, user_id)
     link_when_idle(project_id, user_id)
-    from .requirement_history_service import record_version
+    from .requirement_history_service import record_initial_version
 
-    record_version(project_id, user_id, "files", label)
+    record_initial_version(project_id, user_id, label)
 
 
 def reanalyse_documents(project_id: int, user_id: int, document_ids: list[int]) -> None:

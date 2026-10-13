@@ -1651,6 +1651,15 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .req-item.superseded .req-row{color:#8a93a5}
 .req-item.superseded .req-title{color:#8a93a5;text-decoration:line-through;text-decoration-color:#cbd5e1}
 .req-superseded{flex:none;padding:1px 7px;border-radius:999px;background:#f1f3f8;font-size:.62rem;font-weight:700;color:#64748b;white-space:nowrap}
+.req-uncommitted{flex:none;padding:1px 7px;border-radius:999px;background:#fef3c7;color:#854d0e;font-size:.58rem;font-weight:800;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+.req-pending{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;border:1px dashed #e9c46a;border-radius:8px;background:#fffbeb;color:#854d0e;font-size:.72rem;line-height:1.45}
+.req-pending strong{font-weight:800}
+.req-pending-actions{margin-left:auto;display:flex;gap:6px}
+.req-pending-actions button{height:26px;padding:0 10px;border:1px solid #e9c46a;border-radius:7px;background:#fff;color:#854d0e;font:inherit;font-size:.7rem;font-weight:700;cursor:pointer}
+.req-pending-actions button:hover{background:#fef3c7}
+.req-pending-actions button.primary{border-color:#0f766e;background:#0f766e;color:#fff}
+.req-pending-actions button.primary:hover{background:#115e59}
+.req-pending-actions button:disabled{opacity:.6;cursor:default}
 .chart-card{width:min(100%,600px);margin:0;padding:14px 16px 12px;border:1px solid #e3e6ee;border-radius:14px;background:#fff;box-shadow:0 6px 18px #1d2b4a0f;animation:lp-msg-in .32s cubic-bezier(.22,.8,.3,1)}
 .chart-card figcaption{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 14px;margin-bottom:8px}
 .chart-card figcaption strong{color:#0f172a;font-size:.84rem;font-weight:700;text-wrap:balance}
@@ -1771,6 +1780,20 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .rhist-dot.note,.rhist-dot.note_removed{background:#12a594}
 .rhist-dot.decision{background:#0f766e}
 .rhist-dot.relations{background:#e5811d}
+.rhist-dot.initial{background:#5b5bd6}
+.rhist-dot.commit{background:#0f766e}
+.rhist-dot.pending{background:#fff;border-color:#d97706;box-shadow:0 0 0 2px #fde68a}
+.rhist-timeline li.pending button{border-style:dashed;border-color:#e9c46a;background:#fffdf5}
+.rhist-timeline li.pending.selected button{border-color:#d97706;box-shadow:0 0 0 3px #f59e0b2e}
+.rhist-timeline li.pending .rhist-when{color:#b45309}
+.rhist-pending-tag{padding:2px 8px;border-radius:999px;background:#fef3c7;color:#92400e;font-size:.62rem;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
+.rhist-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 18px}
+.rhist-actions button{height:32px;padding:0 14px;border:1px solid #e3e6ee;border-radius:8px;background:#fff;color:#1e293b;font:inherit;font-size:.74rem;font-weight:700;cursor:pointer}
+.rhist-actions button:hover{border-color:#cbd5e1;background:#f8fafc}
+.rhist-actions button.primary{border-color:#0f766e;background:#0f766e;color:#fff}
+.rhist-actions button.primary:hover{background:#115e59}
+.rhist-actions button:disabled{opacity:.6;cursor:default}
+.rhist-chips em.notes{background:#e4f4f1;color:#0f766e}
 .rhist-timeline li.selected .rhist-dot{box-shadow:0 0 0 2px #2aa39a}
 .rhist-when{display:flex;align-items:center;gap:8px;color:#8a93a5;font-size:.66rem;font-weight:600;font-variant-numeric:tabular-nums}
 .rhist-when b{padding:1px 7px;border-radius:999px;background:#e4f4f1;color:#0f766e;font-size:.6rem;font-weight:800;letter-spacing:.04em;text-transform:uppercase}

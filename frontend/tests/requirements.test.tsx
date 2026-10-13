@@ -46,6 +46,8 @@ const requirements = [
 ];
 
 const noLinks = { links: [] as RequirementLink[], pending: 0, running: false, error: "" };
+const emptyDiff = { added: [], removed: [], changed: [], links_added: [], links_removed: [], decided: [], reopened: [], superseded: [], reinstated: [] };
+const noChanges = { base: { id: 11, number: 2, label: "Sprint 1", created_at: "2026-10-14T08:00:00Z" }, diff: emptyDiff, counts: { decisions: 0, notes: 0, requirements: 0, relations: 0 }, total: 0, pending_link_ids: [], pending_note_ids: [], has_file_changes: false, requirements: [] };
 
 function renderPanel(
   extra: NonNullable<Parameters<typeof mockApi>[0]["extra"]> = [],
@@ -58,6 +60,7 @@ function renderPanel(
       { method: "GET", path: "/api/projects/1/requirements", body },
       { method: "GET", path: "/api/projects/1/requirements/links", body: links },
       { method: "GET", path: "/api/projects/1/requirements/quality", body: { checked: 4, flagged: 0, score: 100, by_rule: {}, items: [] } },
+      { method: "GET", path: "/api/projects/1/requirements/changes", body: noChanges },
     ],
   });
   render(<RequirementPanel projectId={1} />);
@@ -176,6 +179,45 @@ describe("requirement panel", () => {
     state = open;
     await userEvent.click(within(decidedSection).getByRole("button", { name: "Reopen" }));
     expect(await screen.findByRole("region", { name: "Contradictions" })).toBeInTheDocument();
+  });
+
+  it("commits uncommitted changes as one version after confirming, or undoes them", async () => {
+    const decided = { id: 9, source_id: 2, target_id: 4, relation: "contradiction" as const, explanation: "Two seconds versus five.", resolution: "keep_source" as const, resolution_note: "", resolved_at: "2026-10-15T08:00:00Z", created_at: "2026-10-13T08:00:00Z" };
+    const note = requirement(5, 1, "", "Receipts are emailed", "business_rule", { document_id: null, source: "note", filename: "" });
+    let changes = { ...noChanges, counts: { decisions: 1, notes: 1, requirements: 0, relations: 0 }, total: 2, pending_link_ids: [9], pending_note_ids: [5], has_file_changes: false };
+    const api = renderPanel(
+      [
+        { method: "GET", path: "/api/projects/1/requirements/changes", body: () => changes },
+        { method: "POST", path: "/api/projects/1/requirements/changes/commit", body: { id: 12, number: 3, trigger: "commit", label: "Sprint 2", created_at: "2026-10-15T09:00:00Z", counts: { requirements: 4, superseded: 1, added: 1, removed: 0, changed: 0, links_added: 0, decided: 1 } }, status: 201 },
+        { method: "POST", path: "/api/projects/1/requirements/changes/discard", body: () => changes },
+      ],
+      { requirements: [...requirements, note], documents },
+      { links: [decided], pending: 0, running: false, error: "" }
+    );
+
+    const bar = await screen.findByRole("status", { name: "" });
+    expect(bar).toHaveTextContent("2 uncommitted changes · 1 decision · 1 note");
+    expect(within(screen.getByRole("region", { name: "Your notes" })).getByText("uncommitted")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: /Conflicts/ }));
+    expect(within(screen.getByRole("region", { name: "Decided" })).getByText("uncommitted")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    const undo = await screen.findByRole("alertdialog");
+    expect(undo).toHaveTextContent("Undo 2 uncommitted changes?");
+    expect(undo).toHaveTextContent("Decisions and notes go back to version 2.");
+    await userEvent.click(within(undo).getByRole("button", { name: "Cancel" }));
+    expect(api.calls.some((call) => call.path.endsWith("/changes/discard"))).toBe(false);
+
+    await userEvent.click(screen.getByRole("button", { name: "Commit…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Save 2 changes as version 3?");
+    await userEvent.type(within(dialog).getByLabelText("Label (optional)"), "Sprint 2");
+    changes = { ...noChanges, base: { id: 12, number: 3, label: "Sprint 2", created_at: "2026-10-15T09:00:00Z" } };
+    await userEvent.click(within(dialog).getByRole("button", { name: "Commit" }));
+
+    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/requirements/changes/commit", body: { label: "Sprint 2" } });
+    expect(await screen.findByText("Saved as version 3.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/uncommitted change/)).not.toBeInTheDocument());
   });
 
   it("sets a superseded requirement aside under its own group", async () => {

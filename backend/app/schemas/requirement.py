@@ -261,3 +261,32 @@ class RequirementChunkResponse(BaseModel):
     chunk_index: int
     content: str
     token_count: int
+
+
+class ChangeCounts(BaseModel):
+    decisions: int = 0
+    notes: int = 0
+    requirements: int = 0
+    relations: int = 0
+
+
+class VersionBase(BaseModel):
+    id: int
+    number: int
+    label: str
+    created_at: datetime
+
+
+class PendingChanges(BaseModel):
+    base: Optional[VersionBase] = None
+    diff: VersionDiff
+    counts: ChangeCounts
+    total: int
+    pending_link_ids: list[int] = Field(default_factory=list)
+    pending_note_ids: list[int] = Field(default_factory=list)
+    has_file_changes: bool = False
+    requirements: list[SnapshotRequirement] = Field(default_factory=list)
+
+
+class CommitRequest(BaseModel):
+    label: str = Field("", max_length=120)
