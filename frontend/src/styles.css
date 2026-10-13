@@ -1600,3 +1600,55 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .map-swatch.edge.refinement{border-color:#2563eb}
 .rmap-drawer-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .map-drawer-head h3 .req-code{margin-right:4px;vertical-align:middle}
+.req-check{height:32px;width:100%;display:inline-flex;align-items:center;justify-content:center;padding:0 12px;border:1px solid #e3e6ee;border-radius:8px;background:#fff;color:#424959;font:inherit;font-size:.72rem;font-weight:600;cursor:pointer;text-decoration:none;transition:border-color .2s ease,background .2s ease,color .2s ease}
+.req-check:hover{border-color:#cbd5e1;background:#f8fafc;color:#0f172a}
+.req-body .studio-empty .req-check{width:auto;margin-top:14px}
+.study-error .req-check{width:auto;height:26px;padding:0 10px;border-color:#fecaca;color:#b91c1c}
+.study-error .req-check:hover{background:#fff5f5;color:#991b1b}
+.req-features{margin:0;padding:0;display:flex;flex-direction:column;gap:6px;list-style:none}
+.req-feature{border:1px solid #e3e6ee;border-radius:10px;background:#fff;transition:border-color .2s ease,box-shadow .26s ease}
+.req-feature:hover{border-color:#cbd5e1}
+.req-feature.open{border-color:#b9dcd7;box-shadow:0 6px 16px #0f766e14}
+.req-feature-head{display:flex;align-items:center;gap:8px;width:100%;padding:9px 11px;border:0;border-radius:10px;background:transparent;color:#1e293b;font:inherit;text-align:left;cursor:pointer}
+.req-feature-head:focus-visible{outline:2px solid #2aa39a;outline-offset:-2px}
+.req-feature-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.76rem;font-weight:600}
+.req-feature-total{flex:none;color:#8a93a5;font-size:.7rem;font-weight:600;font-variant-numeric:tabular-nums}
+.req-feature-counts{display:inline-flex;flex:none;gap:3px}
+.req-feature-counts i{min-width:20px;height:18px;display:inline-grid;place-items:center;padding:0 5px;border-radius:5px;font-size:.6rem;font-style:normal;font-weight:800;font-variant-numeric:tabular-nums}
+.req-feature-counts i.functional{background:#eceefb;color:#4f49b3}
+.req-feature-counts i.non_functional{background:#e4f4f1;color:#0f766e}
+.req-feature-counts i.business_rule{background:#fef3c7;color:#854d0e}
+.req-feature-counts i.constraint{background:#f1f5f9;color:#334155}
+.req-feature-counts i.other{background:#f1f3f8;color:#626a7b}
+.req-feature-counts i.gap{background:transparent;color:#b4bac8;box-shadow:inset 0 0 0 1px #e3e6ee}
+.req-feature-body{display:flex;flex-direction:column;gap:10px;padding:0 11px 11px;animation:lp-msg-in .28s cubic-bezier(.22,.8,.3,1)}
+.req-gap{margin:0;padding:8px 10px;border-radius:8px;background:#fffbeb;color:#854d0e;font-size:.7rem;line-height:1.5}
+.req-feature-kind{display:flex;flex-direction:column;gap:6px}
+.req-feature-kind>.req-kind{align-self:flex-start}
+.req-feature-kind ul{margin:0;padding:0;display:flex;flex-direction:column;gap:4px;list-style:none}
+.req-feature-kind li button{display:flex;align-items:center;gap:7px;width:100%;padding:5px 8px;border:0;border-radius:7px;background:#f8f9fd;color:#1e293b;font:inherit;font-size:.72rem;font-weight:600;text-align:left;cursor:pointer;transition:background .2s ease}
+.req-feature-kind li button:hover{background:#eef1f8}
+.req-ask{align-self:flex-start;height:28px;padding:0 12px;border:0;border-radius:8px;background:#0f172a;color:#fff;font:inherit;font-size:.7rem;font-weight:600;cursor:pointer;transition:background .2s ease,transform .26s cubic-bezier(.22,.8,.3,1)}
+.req-ask:hover{background:#1e293b;transform:translateY(-1px)}
+.chat-reqs{margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px;list-style:none}
+.chat-req{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px 0 5px;border:1px solid #e3e6ee;border-radius:999px;background:#fff;color:#303749;font:inherit;font-size:.7rem;font-weight:600;cursor:pointer;transition:border-color .2s ease,background .2s ease,transform .2s cubic-bezier(.22,.8,.3,1)}
+.chat-req code{padding:1px 6px;border-radius:999px;background:#f1f3f8;color:#4b5567;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.62rem;font-weight:700}
+.chat-req.functional code{background:#eceefb;color:#4f49b3}
+.chat-req.non_functional code{background:#e4f4f1;color:#0f766e}
+.chat-req.business_rule code{background:#fef3c7;color:#854d0e}
+.chat-req.constraint code{background:#f1f5f9;color:#334155}
+.chat-req:hover{border-color:#cbd5e1;background:#f8fafc;transform:translateY(-1px)}
+.rmatrix-stage{position:absolute;inset:0;overflow:auto;padding:18px 22px 28px;scrollbar-width:thin;scrollbar-color:#cbd2e1 transparent}
+.rmatrix{border-collapse:separate;border-spacing:0;min-width:640px;font-size:.74rem;color:#303749}
+.rmatrix th,.rmatrix td{padding:8px 12px;border-bottom:1px solid #e9ebf2;text-align:center;font-variant-numeric:tabular-nums}
+.rmatrix thead th{position:sticky;top:0;z-index:1;background:#fff;color:#626a7b;font-size:.68rem;font-weight:700;letter-spacing:.02em;border-bottom:1px solid #d9dde8}
+.rmatrix tbody th,.rmatrix tfoot th{display:flex;align-items:center;gap:8px;min-width:200px;text-align:left;font-weight:600}
+.rmatrix tbody th small{color:#8a93a5;font-weight:600}
+.rmatrix tbody th em{padding:1px 6px;border-radius:999px;background:#fffbeb;color:#854d0e;font-size:.6rem;font-style:normal;font-weight:800}
+.rmatrix td button{min-width:34px;height:28px;padding:0 10px;border:1px solid #e3e6ee;border-radius:8px;background:#fff;color:#1e293b;font:inherit;font-size:.74rem;font-weight:700;cursor:pointer;transition:border-color .2s ease,background .2s ease,transform .2s cubic-bezier(.22,.8,.3,1)}
+.rmatrix td button:hover{border-color:#0f172a;transform:translateY(-1px)}
+.rmatrix td.zero span{color:#b4bac8}
+.rmatrix td.gap span{display:inline-grid;place-items:center;min-width:34px;height:28px;border:1px dashed #d9a441;border-radius:8px;color:#854d0e}
+.rmatrix td.conflict button{border-color:#fecaca;background:#fff5f5;color:#b91c1c}
+.rmatrix tfoot td,.rmatrix tfoot th{border-top:1px solid #d9dde8;border-bottom:0;color:#626a7b;font-weight:700}
+.rmatrix-note{margin:12px 0 0;max-width:68ch;color:#626a7b;font-size:.7rem;line-height:1.5}

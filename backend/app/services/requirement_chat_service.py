@@ -1,0 +1,129 @@
+import re
+
+from ..database import list_project_requirement_rows, requirements_near_vector
+from .document_chat_service import execute_project_chat
+from .embedding_service import generate_query_embedding
+from .llm_service import chat_complete
+from .requirement_link_service import words
+from .summary_service import check_llm_configured
+
+MAX_CANDIDATES = 12
+EMBEDDING_CANDIDATES = 8
+MAX_HISTORY = 4
+MAX_TURN_CHARS = 500
+CALL_TIMEOUT_SECONDS = 120
+
+SYSTEM_PROMPT = """You are a requirements analyst answering a developer's question from the requirements extracted from their specification documents.
+
+Rules:
+- Use only the requirements listed. Never add requirements, values or behaviour that aren't there.
+- Give the complete picture for what was asked: the functional requirements first, then the non-functional requirements, business rules and constraints that apply. Skip the kinds that have nothing relevant.
+- Cite every requirement you use by its code in square brackets, like [FR-3]; use [#id] for a requirement without a code.
+- If the listed requirements don't cover part of the question, say exactly what is missing instead of guessing. If none of them are relevant, say that the specifications don't cover it.
+- Plain text in the language of the question: short paragraphs or dash bullets, no markdown headings or tables, at most 250 words."""
+
+
+class RequirementChatError(RuntimeError):
+    pass
+
+
+def candidate_requirements(question: str, rows: list[dict], embedded_ids: list[int]) -> list[dict]:
+    asked = words(question)
+    lowered = question.casefold()
+    scored: dict[int, float] = {}
+    for row in rows:
+        score = 0.0
+        if row["feature"] and row["feature"].casefold() in lowered:
+            score += 1.0
+        own = words(row["text"]) | words(row["title"])
+        shared = asked & own
+        if shared:
+            score += len(shared) / len(asked | own) + 0.1 * len(shared)
+        if score > 0:
+            scored[row["id"]] = score
+    for rank, requirement_id in enumerate(embedded_ids):
+        scored[requirement_id] = scored.get(requirement_id, 0.0) + 0.5 * (EMBEDDING_CANDIDATES - rank) / EMBEDDING_CANDIDATES
+    by_id = {row["id"]: row for row in rows}
+    ordered = sorted(scored.items(), key=lambda item: (-item[1], item[0]))
+    return [by_id[requirement_id] for requirement_id, _ in ordered[:MAX_CANDIDATES] if requirement_id in by_id]
+
+
+def build_prompt(question: str, history, candidates: list[dict]) -> str:
+    lines = []
+    turns = list(history or [])[-MAX_HISTORY:]
+    if turns:
+        lines.append("Earlier conversation:")
+        for turn in turns:
+            lines.append(f"{turn.role}: {' '.join(turn.content.split())[:MAX_TURN_CHARS]}")
+        lines.append("")
+    lines.append(f"Question: {question.strip()}")
+    lines.append("")
+    lines.append("Requirements:")
+    for row in candidates:
+        code = f' code="{row["code"]}"' if row["code"] else ""
+        feature = f' feature="{row["feature"]}"' if row["feature"] else ""
+        lines.append(f'<requirement id="{row["id"]}"{code} kind="{row["kind"]}"{feature} file="{row["filename"]}">')
+        lines.append(row["text"])
+        lines.append("</requirement>")
+    return "\n".join(lines)
+
+
+def cited_requirements(answer: str, candidates: list[dict]) -> list[dict]:
+    by_code = {row["code"].casefold(): row for row in candidates if row["code"]}
+    by_id = {row["id"]: row for row in candidates}
+    found: list[dict] = []
+    for token in re.findall(r"\[([^\]]+)\]", answer):
+        token = token.strip()
+        if token.startswith("#") and token[1:].isdigit():
+            row = by_id.get(int(token[1:]))
+        else:
+            row = by_code.get(token.casefold())
+        if row is not None and row not in found:
+            found.append(row)
+    return found
+
+
+def answer_question(
+    project_id: int,
+    user_id: int,
+    question: str,
+    history,
+    user_settings: dict | None,
+    complete=None,
+    fallback=None,
+) -> dict:
+    complete = complete or chat_complete
+    fallback = fallback or execute_project_chat
+    rows = list_project_requirement_rows(project_id)
+    embedded_ids: list[int] = []
+    if any(row["embedded"] for row in rows):
+        vector = generate_query_embedding(question, user_settings)
+        if vector:
+            embedded_ids = requirements_near_vector(project_id, vector, EMBEDDING_CANDIDATES)
+    candidates = candidate_requirements(question, rows, embedded_ids)
+    if not candidates:
+        general = fallback(project_id=project_id, user_id=user_id, query=question, history=history)
+        return {
+            "answer": general.answer,
+            "answer_path": general.answer_path or "rag",
+            "sources": general.sources,
+            "requirements": [],
+            "model": general.model,
+            "provider": general.provider,
+        }
+
+    is_ok, problem = check_llm_configured(user_settings)
+    if not is_ok:
+        raise RequirementChatError(problem)
+    answer = complete(SYSTEM_PROMPT, build_prompt(question, history, candidates), user_settings, timeout=CALL_TIMEOUT_SECONDS).strip()
+    if not answer:
+        raise RequirementChatError("The chat model returned an empty answer. Try again.")
+    settings = user_settings or {}
+    return {
+        "answer": answer,
+        "answer_path": "requirements",
+        "sources": [],
+        "requirements": cited_requirements(answer, candidates),
+        "model": settings.get("chat_model", ""),
+        "provider": settings.get("chat_provider", ""),
+    }

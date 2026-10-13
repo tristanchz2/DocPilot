@@ -1,4 +1,4 @@
-import type { Requirement, RequirementLink, RequirementRelation } from "../../types";
+import type { Requirement, RequirementKind, RequirementLink, RequirementRelation } from "../../types";
 
 export const NODE_W = 210;
 export const NODE_H = 30;
@@ -151,4 +151,48 @@ export function edgePath(edge: RequirementEdge): string {
   const cx = (x1 + x2) / 2 - (dy / distance) * bulge;
   const cy = (y1 + y2) / 2 + (dx / distance) * bulge;
   return `M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`;
+}
+
+export const KIND_LABELS: Record<RequirementKind, string> = {
+  functional: "Functional",
+  non_functional: "Non-functional",
+  business_rule: "Business rule",
+  constraint: "Constraint",
+  other: "Other",
+};
+
+export const KIND_ORDER: RequirementKind[] = ["functional", "non_functional", "business_rule", "constraint", "other"];
+
+export type FeatureSummary = {
+  label: string;
+  total: number;
+  counts: Record<RequirementKind, number>;
+  conflicts: number;
+  requirements: Requirement[];
+};
+
+export function summariseFeatures(requirements: Requirement[], links: RequirementLink[]): FeatureSummary[] {
+  const conflicted = new Set(links.filter((link) => link.relation === "contradiction").flatMap((link) => [link.source_id, link.target_id]));
+  const groups = new Map<string, Requirement[]>();
+  for (const requirement of requirements) {
+    const label = clusterLabel(requirement);
+    groups.set(label, [...(groups.get(label) ?? []), requirement]);
+  }
+  return [...groups.entries()]
+    .map(([label, members]) => ({
+      label,
+      total: members.length,
+      counts: Object.fromEntries(KIND_ORDER.map((kind) => [kind, members.filter((member) => member.kind === kind).length])) as Record<RequirementKind, number>,
+      conflicts: members.filter((member) => conflicted.has(member.id)).length,
+      requirements: members,
+    }))
+    .sort((a, b) => (a.label === UNASSIGNED ? 1 : 0) - (b.label === UNASSIGNED ? 1 : 0) || b.total - a.total || a.label.localeCompare(b.label));
+}
+
+export function featureGaps(feature: FeatureSummary): string[] {
+  if (feature.label === UNASSIGNED) return [];
+  const gaps: string[] = [];
+  if (feature.counts.functional > 0 && feature.counts.non_functional === 0) gaps.push("No non-functional requirement covers this feature.");
+  if (feature.counts.non_functional > 0 && feature.counts.functional === 0) gaps.push("No functional requirement describes what this feature does.");
+  return gaps;
 }

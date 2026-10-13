@@ -242,6 +242,29 @@ def link_model(monkeypatch):
     return model
 
 
+class FakeAskModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        refs = [f"[{code}]" if code else f"[#{rid}]" for rid, code in re.findall(r'<requirement id="(\d+)"(?: code="([^"]*)")?', user)]
+        return "Relevant requirements: " + ", ".join(refs) + "."
+
+
+@pytest.fixture(autouse=True)
+def ask_model(monkeypatch):
+    model = FakeAskModel()
+    monkeypatch.setattr("app.services.requirement_chat_service.chat_complete", model)
+    return model
+
+
 class FakeStudyModel:
     def __init__(self) -> None:
         self.calls: list[str] = []

@@ -1727,3 +1727,22 @@ def list_requirement_links(project_id: int, user_id: int) -> list[dict]:
                ORDER BY CASE l.relation WHEN 'contradiction' THEN 0 WHEN 'duplicate' THEN 1 ELSE 2 END, l.id ASC""",
             (project_id, user_id),
         ).fetchall()
+
+
+def requirements_near_vector(project_id: int, vector: list[float], limit: int) -> list[int]:
+    literal = _vector_literal(vector)
+    if literal is None:
+        return []
+    with connect() as connection:
+        try:
+            rows = connection.execute(
+                """SELECT id FROM requirements
+                   WHERE project_id = %s AND embedding IS NOT NULL
+                   ORDER BY embedding <=> %s ASC
+                   LIMIT %s""",
+                (project_id, literal, limit),
+            ).fetchall()
+        except Exception:
+            connection.rollback()
+            return []
+    return [row["id"] for row in rows]

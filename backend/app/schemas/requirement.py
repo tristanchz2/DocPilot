@@ -3,6 +3,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from .chat import ChatMessageItem, ChatSourceItem
 from .study import BIGINT_MAX
 
 RequirementKind = Literal["functional", "non_functional", "business_rule", "constraint", "other"]
@@ -68,6 +69,29 @@ class RequirementLinksResponse(BaseModel):
 
 class LinkAnalyseRequest(BaseModel):
     force: bool = False
+
+
+class RequirementAskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    history: list[ChatMessageItem] = Field(default_factory=list, max_length=20)
+
+
+class RequirementRefResponse(BaseModel):
+    id: int
+    code: str
+    title: str
+    kind: RequirementKind
+    feature: str
+    filename: str
+
+
+class RequirementAnswerResponse(BaseModel):
+    answer: str
+    answer_path: str
+    sources: list[ChatSourceItem] = Field(default_factory=list)
+    requirements: list[RequirementRefResponse] = Field(default_factory=list)
+    model: str
+    provider: str
 
 
 class RequirementChunkResponse(BaseModel):

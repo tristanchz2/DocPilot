@@ -159,13 +159,23 @@ export type ChatSource = {
   score: number | null;
 };
 
-export type ChatAnswerPath = "rag" | "fulltext_direct" | "fulltext_hierarchical";
+export type ChatAnswerPath = "rag" | "fulltext_direct" | "fulltext_hierarchical" | "requirements";
+
+export type RequirementRef = {
+  id: number;
+  code: string;
+  title: string;
+  kind: "functional" | "non_functional" | "business_rule" | "constraint" | "other";
+  feature: string;
+  filename: string;
+};
 
 export type ChatMessage = {
   id: number;
   role: "user" | "assistant";
   text: string;
   sources?: ChatSource[];
+  requirements?: RequirementRef[];
   answer_path?: ChatAnswerPath | null;
   isError?: boolean;
 };

@@ -12,20 +12,12 @@ import type {
 import { apiRequest } from "../../api/client";
 import { PanelHeader } from "../common/PanelHeader";
 import { ChevronSvg, DocumentSvg, GearSvg } from "../common/Icons";
-import { RELATION_LABELS, RELATION_ORDER, RELATION_VERBS } from "./requirementLayout";
+import { KIND_LABELS, KIND_ORDER, RELATION_LABELS, RELATION_ORDER, RELATION_VERBS, UNASSIGNED, featureGaps, summariseFeatures } from "./requirementLayout";
 
-const KIND_LABELS: Record<RequirementKind, string> = {
-  functional: "Functional",
-  non_functional: "Non-functional",
-  business_rule: "Business rule",
-  constraint: "Constraint",
-  other: "Other",
-};
-const KIND_ORDER: RequirementKind[] = ["functional", "non_functional", "business_rule", "constraint", "other"];
 const EMPTY: RequirementList = { requirements: [], documents: [] };
 const EMPTY_LINKS: RequirementLinks = { links: [], pending: 0, running: false, error: "" };
 
-type Tab = "list" | "conflicts";
+type Tab = "list" | "features" | "conflicts";
 
 function matches(requirement: Requirement, query: string) {
   const needle = query.trim().toLowerCase();
@@ -56,10 +48,14 @@ function emptyState(documents: RequirementDocument[], pending: number) {
 export function RequirementPanel({
   projectId,
   refreshKey = 0,
+  focus = null,
+  onAsk,
   onOpenSettings,
 }: {
   projectId: number;
   refreshKey?: number;
+  focus?: { id: number; nonce: number } | null;
+  onAsk?: (question: string) => void;
   onOpenSettings?: () => void;
 }) {
   const [data, setData] = React.useState<RequirementList>(EMPTY);
@@ -70,6 +66,7 @@ export function RequirementPanel({
   const [kind, setKind] = React.useState<RequirementKind | "all">("all");
   const [query, setQuery] = React.useState("");
   const [openId, setOpenId] = React.useState<number | null>(null);
+  const [openFeature, setOpenFeature] = React.useState<string | null>(null);
   const [collapsed, setCollapsed] = React.useState<number[]>([]);
   const [shown, setShown] = React.useState<number[]>([]);
   const [passages, setPassages] = React.useState<Record<number, ConceptChunk[] | "loading">>({});
@@ -77,6 +74,7 @@ export function RequirementPanel({
   const [scrollTo, setScrollTo] = React.useState<number | null>(null);
   const rows = React.useRef(new Map<number, HTMLLIElement>());
   const loadedOnce = React.useRef(false);
+  const focused = React.useRef(0);
 
   const load = React.useCallback(
     async (quiet: boolean) => {
@@ -115,6 +113,26 @@ export function RequirementPanel({
     rows.current.get(scrollTo)?.scrollIntoView?.({ block: "center", behavior: "smooth" });
     setScrollTo(null);
   }, [scrollTo, tab]);
+
+  const jumpTo = React.useCallback(
+    (id: number) => {
+      const target = data.requirements.find((requirement) => requirement.id === id);
+      if (!target) return;
+      setTab("list");
+      setKind("all");
+      setQuery("");
+      setCollapsed((current) => current.filter((documentId) => documentId !== target.document_id));
+      setOpenId(id);
+      setScrollTo(id);
+    },
+    [data.requirements]
+  );
+
+  React.useEffect(() => {
+    if (!focus || focus.nonce === focused.current || !data.requirements.length) return;
+    focused.current = focus.nonce;
+    jumpTo(focus.id);
+  }, [focus, data.requirements, jumpTo]);
 
   async function analyse() {
     setAnalysing(true);
@@ -168,17 +186,6 @@ export function RequirementPanel({
     }
   }
 
-  function jumpTo(id: number) {
-    const target = data.requirements.find((requirement) => requirement.id === id);
-    if (!target) return;
-    setTab("list");
-    setKind("all");
-    setQuery("");
-    setCollapsed((current) => current.filter((documentId) => documentId !== target.document_id));
-    setOpenId(id);
-    setScrollTo(id);
-  }
-
   const byId = React.useMemo(() => new Map(data.requirements.map((requirement) => [requirement.id, requirement])), [data.requirements]);
   const linksOf = React.useMemo(() => {
     const index = new Map<number, RequirementLink[]>();
@@ -188,6 +195,7 @@ export function RequirementPanel({
     }
     return index;
   }, [links.links]);
+  const features = React.useMemo(() => summariseFeatures(data.requirements, links.links), [data.requirements, links.links]);
 
   const total = data.requirements.length;
   const counts = Object.fromEntries(
@@ -215,23 +223,25 @@ export function RequirementPanel({
     return RELATION_ORDER.find((relation) => own.some((link) => link.relation === relation)) ?? null;
   }
 
+  const emptyBlock = (
+    <div className="studio-empty">
+      <span>
+        <DocumentSvg />
+      </span>
+      <strong>{emptyTitle}</strong>
+      <p>{emptyHint}</p>
+      {pending.length > 0 && (
+        <button type="button" className="study-generate" onClick={analyse} disabled={analysing}>
+          {analyseLabel}
+        </button>
+      )}
+    </div>
+  );
+
   const listView = loading ? (
     <p className="study-summary">Loading requirements…</p>
   ) : total === 0 ? (
-    processing.length === 0 && (
-      <div className="studio-empty">
-        <span>
-          <DocumentSvg />
-        </span>
-        <strong>{emptyTitle}</strong>
-        <p>{emptyHint}</p>
-        {pending.length > 0 && (
-          <button type="button" className="study-generate" onClick={analyse} disabled={analysing}>
-            {analyseLabel}
-          </button>
-        )}
-      </div>
-    )
+    processing.length === 0 && emptyBlock
   ) : (
     <>
       <div className="req-filters" role="tablist" aria-label="Requirement kinds">
@@ -290,7 +300,7 @@ export function RequirementPanel({
                         {requirement.code && <code className="req-code">{requirement.code}</code>}
                         <span className="req-title">{requirement.title}</span>
                         {flag && (
-                          <span className={`req-flag ${flag}`} title={`${plural(own.length, "relation")}`}>
+                          <span className={`req-flag ${flag}`} title={plural(own.length, "relation")}>
                             {own.length}
                           </span>
                         )}
@@ -347,6 +357,70 @@ export function RequirementPanel({
           </section>
         );
       })}
+    </>
+  );
+
+  const featuresView = loading ? (
+    <p className="study-summary">Loading requirements…</p>
+  ) : total === 0 ? (
+    processing.length === 0 && emptyBlock
+  ) : (
+    <>
+      <p className="study-summary">
+        {plural(features.length, "feature")} named in the files. Open one for its complete set of requirements and what it still lacks.
+      </p>
+      <ul className="req-features" aria-label="Features">
+        {features.map((feature) => {
+          const open = openFeature === feature.label;
+          const gaps = [...featureGaps(feature), ...(feature.conflicts ? [`${feature.conflicts} of its requirements contradict another.`] : [])];
+          return (
+            <li key={feature.label} className={`req-feature ${open ? "open" : ""} ${feature.conflicts ? "conflicted" : ""}`}>
+              <button type="button" className="req-feature-head" aria-expanded={open} onClick={() => setOpenFeature(open ? null : feature.label)}>
+                <span className="req-feature-name">{feature.label}</span>
+                <span className="req-feature-total">{feature.total}</span>
+                <span className="req-feature-counts" aria-label={`${KIND_ORDER.map((entry) => `${feature.counts[entry]} ${KIND_LABELS[entry].toLowerCase()}`).join(", ")}`}>
+                  {KIND_ORDER.filter((entry) => entry !== "other" || feature.counts.other > 0).map((entry) => (
+                    <i key={entry} className={`${entry} ${feature.counts[entry] ? "" : "gap"}`} title={KIND_LABELS[entry]}>
+                      {feature.counts[entry]}
+                    </i>
+                  ))}
+                </span>
+                {feature.conflicts > 0 && (
+                  <span className="req-flag contradiction" title={plural(feature.conflicts, "contradiction")}>
+                    {feature.conflicts}
+                  </span>
+                )}
+              </button>
+              {open && (
+                <div className="req-feature-body">
+                  {gaps.length > 0 && <p className="req-gap">{gaps.join(" ")}</p>}
+                  {KIND_ORDER.filter((entry) => feature.counts[entry] > 0).map((entry) => (
+                    <div className="req-feature-kind" key={entry}>
+                      <span className={`req-kind ${entry}`}>{KIND_LABELS[entry]}</span>
+                      <ul>
+                        {feature.requirements
+                          .filter((requirement) => requirement.kind === entry)
+                          .map((requirement) => (
+                            <li key={requirement.id}>
+                              <button type="button" onClick={() => jumpTo(requirement.id)}>
+                                {requirement.code && <code className="req-code">{requirement.code}</code>} {requirement.title}
+                              </button>
+                            </li>
+                          ))}
+                      </ul>
+                    </div>
+                  ))}
+                  {onAsk && feature.label !== UNASSIGNED && (
+                    <button type="button" className="req-ask" onClick={() => onAsk(`What are the complete requirements for ${feature.label}?`)}>
+                      Ask about {feature.label}
+                    </button>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </>
   );
 
@@ -437,6 +511,9 @@ export function RequirementPanel({
             <button type="button" role="tab" aria-selected={tab === "list"} onClick={() => setTab("list")}>
               List
             </button>
+            <button type="button" role="tab" aria-selected={tab === "features"} onClick={() => setTab("features")}>
+              Features
+            </button>
             <button type="button" role="tab" aria-selected={tab === "conflicts"} onClick={() => setTab("conflicts")}>
               Conflicts
               {contradictions > 0 && <span className="req-tab-badge">{contradictions}</span>}
@@ -460,7 +537,7 @@ export function RequirementPanel({
             )}
           </div>
         )}
-        {tab === "list" && processing.length > 0 && (
+        {tab !== "conflicts" && processing.length > 0 && (
           <div className="req-progress" role="status">
             <span className="req-progress-dot" aria-hidden="true" />
             Extracting requirements from {processing.length === 1 ? processing[0].filename : plural(processing.length, "file")}…
@@ -473,7 +550,7 @@ export function RequirementPanel({
               {doc.error_message ?? "Processing failed."} Retry it from the files view.
             </div>
           ))}
-        {tab === "list" ? listView : conflictsView}
+        {tab === "list" ? listView : tab === "features" ? featuresView : conflictsView}
       </div>
     </section>
   );

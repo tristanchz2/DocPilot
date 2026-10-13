@@ -3,17 +3,11 @@ import type { ConceptChunk, Requirement, RequirementKind, RequirementLink, Requi
 import { apiRequest } from "../../api/client";
 import { CloseSvg, GearSvg, MinusSvg, PlusSvg, SparkSvg } from "../common/Icons";
 import { usePanZoom } from "../map/usePanZoom";
-import { RELATION_VERBS, RequirementNode, buildRequirementMap, edgePath } from "./requirementLayout";
+import { KIND_LABELS, KIND_ORDER, RELATION_VERBS, RequirementNode, buildRequirementMap, edgePath, featureGaps, summariseFeatures } from "./requirementLayout";
 
-const KIND_LABELS: Record<RequirementKind, string> = {
-  functional: "Functional",
-  non_functional: "Non-functional",
-  business_rule: "Business rule",
-  constraint: "Constraint",
-  other: "Other",
-};
-const KIND_ORDER: RequirementKind[] = ["functional", "non_functional", "business_rule", "constraint", "other"];
 const EMPTY_LINKS: RequirementLinks = { links: [], pending: 0, running: false, error: "" };
+
+type Mode = "map" | "matrix";
 
 function describe(link: RequirementLink, from: number, byId: Map<number, Requirement>) {
   const otherId = link.source_id === from ? link.target_id : link.source_id;
@@ -35,9 +29,11 @@ export function RequirementMapPanel({
   const [links, setLinks] = React.useState<RequirementLinks>(EMPTY_LINKS);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
+  const [mode, setMode] = React.useState<Mode>("map");
   const [onlyLinked, setOnlyLinked] = React.useState(false);
   const [selected, setSelected] = React.useState<number | null>(null);
   const [hovered, setHovered] = React.useState<number | null>(null);
+  const [cell, setCell] = React.useState<{ feature: string; kind: RequirementKind | "conflicts" } | null>(null);
   const [passages, setPassages] = React.useState<ConceptChunk[] | "loading" | null>(null);
   const canvas = React.useRef<HTMLDivElement>(null);
   const { transform, setTransform, zoomBy, fitTo, dragging, handlers } = usePanZoom(canvas);
@@ -73,6 +69,7 @@ export function RequirementMapPanel({
   }, [links.running, load]);
 
   const layout = React.useMemo(() => buildRequirementMap({ requirements, links: links.links, onlyLinked }), [requirements, links.links, onlyLinked]);
+  const features = React.useMemo(() => summariseFeatures(requirements, links.links), [requirements, links.links]);
   const byId = React.useMemo(() => new Map(requirements.map((requirement) => [requirement.id, requirement])), [requirements]);
   const linksOf = React.useMemo(() => {
     const index = new Map<number, RequirementLink[]>();
@@ -85,10 +82,10 @@ export function RequirementMapPanel({
 
   const fit = React.useCallback(() => fitTo(layout.width, layout.height), [fitTo, layout.width, layout.height]);
   React.useEffect(() => {
-    if (loading || fitted.current || !layout.nodes.length) return;
+    if (loading || fitted.current || !layout.nodes.length || mode !== "map") return;
     fitted.current = true;
     fit();
-  }, [loading, layout.nodes.length, fit]);
+  }, [loading, layout.nodes.length, fit, mode]);
 
   React.useEffect(() => {
     setPassages(null);
@@ -142,24 +139,131 @@ export function RequirementMapPanel({
     ? "Loading…"
     : !requirements.length
     ? "No requirements yet"
-    : `${requirements.length} requirement${requirements.length === 1 ? "" : "s"} in ${layout.clusters.length} feature${layout.clusters.length === 1 ? "" : "s"} · ${contradictions} contradiction${contradictions === 1 ? "" : "s"} · ${duplicates} duplicate${duplicates === 1 ? "" : "s"}${layout.hidden ? ` · ${layout.hidden} hidden` : ""}`;
+    : `${requirements.length} requirement${requirements.length === 1 ? "" : "s"} in ${features.length} feature${features.length === 1 ? "" : "s"} · ${contradictions} contradiction${contradictions === 1 ? "" : "s"} · ${duplicates} duplicate${duplicates === 1 ? "" : "s"}${mode === "map" && layout.hidden ? ` · ${layout.hidden} hidden` : ""}`;
+  const pickedFeature = cell ? features.find((feature) => feature.label === cell.feature) : null;
+  const pickedRequirements = pickedFeature
+    ? cell!.kind === "conflicts"
+      ? pickedFeature.requirements.filter((requirement) => (linksOf.get(requirement.id) ?? []).some((link) => link.relation === "contradiction"))
+      : pickedFeature.requirements.filter((requirement) => requirement.kind === cell!.kind)
+    : [];
+  const totals = KIND_ORDER.map((kind) => features.reduce((sum, feature) => sum + feature.counts[kind], 0));
+
+  const drawer = current ? (
+    <aside className="map-drawer" aria-label={`${current.code ? `${current.code} ` : ""}${current.title}`}>
+      <div className="map-drawer-head">
+        <div>
+          <h3>
+            {current.code && <code className="req-code">{current.code}</code>} {current.title}
+          </h3>
+          <div className="rmap-drawer-tags">
+            <span className={`req-kind ${current.kind}`}>{KIND_LABELS[current.kind]}</span>
+            {current.feature && <span className="req-meta-pill">{current.feature}</span>}
+            {current.priority && <span className="req-meta-pill">{current.priority} priority</span>}
+            <span className="req-meta-pill">{current.filename}</span>
+          </div>
+        </div>
+        <button type="button" className="map-drawer-close" onClick={() => setSelected(null)} aria-label="Close">
+          <CloseSvg />
+        </button>
+      </div>
+      <div className="map-drawer-body">
+        <p className="map-drawer-description">{current.text}</p>
+        {(linksOf.get(current.id) ?? []).length > 0 && (
+          <ul className="req-relations" aria-label="Relations">
+            {(linksOf.get(current.id) ?? []).map((link) => {
+              const { otherId, other, verb } = describe(link, current.id, byId);
+              return (
+                <li key={link.id} className={link.relation}>
+                  <button type="button" onClick={() => setSelected(otherId)}>
+                    <span className={`req-relation ${link.relation}`}>{verb}</span>{" "}
+                    {other ? `${other.code ? `${other.code} ` : ""}${other.title}` : "a removed requirement"}
+                  </button>
+                  {link.explanation && <span>{link.explanation}</span>}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div className="study-sources">
+          {passages === null ? (
+            <button type="button" onClick={() => showPassages(current)}>
+              Show passage
+            </button>
+          ) : passages === "loading" ? (
+            <p className="study-summary">Loading passage…</p>
+          ) : (
+            passages.map((chunk) => (
+              <p className="study-passage" key={chunk.id}>
+                <small>
+                  {chunk.filename} · chunk #{chunk.chunk_index}
+                </small>
+                {chunk.content}
+              </p>
+            ))
+          )}
+        </div>
+      </div>
+    </aside>
+  ) : cell && pickedFeature ? (
+    <aside className="map-drawer" aria-label={`${pickedFeature.label} · ${cell.kind === "conflicts" ? "Conflicts" : KIND_LABELS[cell.kind]}`}>
+      <div className="map-drawer-head">
+        <div>
+          <h3>{pickedFeature.label}</h3>
+          <div className="rmap-drawer-tags">
+            {cell.kind === "conflicts" ? (
+              <span className="req-relation contradiction">contradictions</span>
+            ) : (
+              <span className={`req-kind ${cell.kind}`}>{KIND_LABELS[cell.kind]}</span>
+            )}
+            <span className="req-meta-pill">{pickedRequirements.length} of {pickedFeature.total}</span>
+          </div>
+        </div>
+        <button type="button" className="map-drawer-close" onClick={() => setCell(null)} aria-label="Close">
+          <CloseSvg />
+        </button>
+      </div>
+      <div className="map-drawer-body">
+        <ul className="req-list">
+          {pickedRequirements.map((requirement) => (
+            <li key={requirement.id} className="req-item">
+              <button type="button" className="req-row" onClick={() => setSelected(requirement.id)}>
+                {requirement.code && <code className="req-code">{requirement.code}</code>}
+                <span className="req-title">{requirement.title}</span>
+                <span className={`req-kind ${requirement.kind}`}>{KIND_LABELS[requirement.kind]}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </aside>
+  ) : null;
 
   return (
     <section className="project-panel map-panel rmap-panel">
       <div className="map-toolbar">
         <div className="map-summary">
-          <strong>Requirement map</strong>
+          <strong>{mode === "map" ? "Requirement map" : "Coverage matrix"}</strong>
           <span>{summary}</span>
         </div>
         <div className="map-controls">
-          <div className="study-tabs" role="tablist" aria-label="Shown requirements">
-            <button type="button" role="tab" aria-selected={!onlyLinked} onClick={() => setOnlyLinked(false)}>
-              All
+          <div className="study-tabs" role="tablist" aria-label="View">
+            <button type="button" role="tab" aria-selected={mode === "map"} onClick={() => setMode("map")}>
+              Map
             </button>
-            <button type="button" role="tab" aria-selected={onlyLinked} onClick={() => setOnlyLinked(true)}>
-              Linked
+            <button type="button" role="tab" aria-selected={mode === "matrix"} onClick={() => setMode("matrix")}>
+              Matrix
             </button>
           </div>
+          {mode === "map" && (
+            <div className="study-tabs" role="tablist" aria-label="Shown requirements">
+              <button type="button" role="tab" aria-selected={!onlyLinked} onClick={() => setOnlyLinked(false)}>
+                All
+              </button>
+              <button type="button" role="tab" aria-selected={onlyLinked} onClick={() => setOnlyLinked(true)}>
+                Linked
+              </button>
+            </div>
+          )}
           <button
             type="button"
             className={`map-organise ${links.running ? "is-busy" : ""}`}
@@ -170,17 +274,19 @@ export function RequirementMapPanel({
           >
             {links.running ? "Checking…" : links.pending ? `Check ${links.pending} new` : "Check again"}
           </button>
-          <span className="map-zoom" role="group" aria-label="Zoom">
-            <button type="button" onClick={() => zoomBy(1 / 1.25)} aria-label="Zoom out">
-              <MinusSvg />
-            </button>
-            <button type="button" onClick={() => zoomBy(1.25)} aria-label="Zoom in">
-              <PlusSvg />
-            </button>
-            <button type="button" onClick={fit}>
-              Fit
-            </button>
-          </span>
+          {mode === "map" && (
+            <span className="map-zoom" role="group" aria-label="Zoom">
+              <button type="button" onClick={() => zoomBy(1 / 1.25)} aria-label="Zoom out">
+                <MinusSvg />
+              </button>
+              <button type="button" onClick={() => zoomBy(1.25)} aria-label="Zoom in">
+                <PlusSvg />
+              </button>
+              <button type="button" onClick={fit}>
+                Fit
+              </button>
+            </span>
+          )}
         </div>
       </div>
       {(error || links.error) && (
@@ -199,72 +305,160 @@ export function RequirementMapPanel({
         </p>
       )}
       <div className="map-stage">
-        <div ref={canvas} className={`map-canvas ${dragging ? "dragging" : ""}`} {...handlers}>
-          {!loading && !layout.nodes.length ? (
-            <div className="studio-empty map-empty">
-              <span>
-                <SparkSvg />
-              </span>
-              <strong>{requirements.length ? "No linked requirements" : "Nothing to map yet"}</strong>
-              <p>
-                {requirements.length
-                  ? "None of the requirements duplicate, refine or contradict another. Show all to see them by feature."
-                  : "Upload a URS or SRS and wait for it to finish processing. Its requirements appear here grouped by feature."}
-              </p>
-            </div>
-          ) : (
-            <svg className="map-svg" role="img" aria-label={`Requirement map of ${title}`}>
-              <g transform={`translate(${transform.x} ${transform.y}) scale(${transform.k})`}>
-                {layout.clusters.map((cluster) => (
-                  <g key={cluster.id}>
-                    <rect className="rmap-cluster" x={cluster.x} y={cluster.y} width={cluster.width} height={cluster.height} rx={14} />
-                    <foreignObject x={cluster.x} y={cluster.y} width={cluster.width} height={32}>
-                      <div className="rmap-cluster-head" title={cluster.label}>
-                        <span>{cluster.label}</span>
-                        <b>{cluster.count}</b>
-                      </div>
-                    </foreignObject>
-                  </g>
-                ))}
-                {layout.edges.map((edge) => {
-                  const lit = active !== null && (edge.link.source_id === active || edge.link.target_id === active);
-                  return (
-                    <path
-                      key={edge.id}
-                      className={`rmap-edge ${edge.link.relation} ${lit ? "lit" : dimming ? "dim" : ""}`}
-                      d={edgePath(edge)}
-                    />
-                  );
-                })}
-                {layout.nodes.map((node) => {
-                  const dim = dimming && node.id !== active && !connected.has(node.id);
-                  const own = linksOf.get(node.id) ?? [];
-                  const worst = own.find((link) => link.relation === "contradiction") ?? own[0];
-                  return (
-                    <foreignObject key={node.id} className="map-node" x={node.x} y={node.y} width={node.width} height={node.height}>
-                      <button
-                        type="button"
-                        className={`map-pill requirement ${node.requirement.kind} ${selected === node.id ? "selected" : ""} ${dim ? "dim" : ""}`}
-                        aria-label={`${node.requirement.code ? `${node.requirement.code} ` : ""}${node.requirement.title}`}
-                        title={node.requirement.text}
-                        onClick={() => select(node)}
-                        onPointerEnter={() => setHovered(node.id)}
-                        onPointerLeave={() => setHovered(null)}
-                        onFocus={() => setHovered(node.id)}
-                        onBlur={() => setHovered(null)}
-                      >
-                        {node.requirement.code && <b>{node.requirement.code}</b>}
-                        <span>{node.requirement.title}</span>
-                        {worst && <i className={`rmap-dot ${worst.relation}`} aria-hidden="true" />}
-                      </button>
-                    </foreignObject>
-                  );
-                })}
-              </g>
-            </svg>
-          )}
-        </div>
-        {!loading && layout.nodes.length > 0 && (
+        {mode === "matrix" ? (
+          <div className="rmatrix-stage">
+            {!loading && !requirements.length ? (
+              <div className="studio-empty map-empty">
+                <span>
+                  <SparkSvg />
+                </span>
+                <strong>Nothing to compare yet</strong>
+                <p>Upload a URS or SRS and wait for it to finish processing. Its features appear here with the kinds of requirements each one has.</p>
+              </div>
+            ) : (
+              <>
+                <table className="rmatrix" aria-label="Requirement coverage by feature">
+                  <thead>
+                    <tr>
+                      <th scope="col">Feature</th>
+                      {KIND_ORDER.map((kind) => (
+                        <th scope="col" key={kind}>
+                          {KIND_LABELS[kind]}
+                        </th>
+                      ))}
+                      <th scope="col">Conflicts</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {features.map((feature) => {
+                      const gaps = featureGaps(feature);
+                      return (
+                        <tr key={feature.label}>
+                          <th scope="row">
+                            <span className="rmatrix-feature">{feature.label}</span>
+                            <small>{feature.total}</small>
+                            {gaps.length > 0 && <em title={gaps.join(" ")}>gap</em>}
+                          </th>
+                          {KIND_ORDER.map((kind) => {
+                            const count = feature.counts[kind];
+                            const gap = count === 0 && (kind === "non_functional" || kind === "functional") && feature.counts.functional + feature.counts.non_functional > 0;
+                            return (
+                              <td key={kind} className={count ? "" : gap ? "gap" : "zero"}>
+                                {count ? (
+                                  <button
+                                    type="button"
+                                    aria-label={`${feature.label}: ${count} ${KIND_LABELS[kind].toLowerCase()}`}
+                                    onClick={() => {
+                                      setSelected(null);
+                                      setCell({ feature: feature.label, kind });
+                                    }}
+                                  >
+                                    {count}
+                                  </button>
+                                ) : (
+                                  <span aria-label={`${feature.label}: no ${KIND_LABELS[kind].toLowerCase()}`}>–</span>
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td className={feature.conflicts ? "conflict" : "zero"}>
+                            {feature.conflicts ? (
+                              <button
+                                type="button"
+                                aria-label={`${feature.label}: ${feature.conflicts} contradiction${feature.conflicts === 1 ? "" : "s"}`}
+                                onClick={() => {
+                                  setSelected(null);
+                                  setCell({ feature: feature.label, kind: "conflicts" });
+                                }}
+                              >
+                                {feature.conflicts}
+                              </button>
+                            ) : (
+                              <span>–</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <th scope="row">All features</th>
+                      {totals.map((count, index) => (
+                        <td key={KIND_ORDER[index]}>{count}</td>
+                      ))}
+                      <td>{contradictions}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+                <p className="rmatrix-note">
+                  Dashed cells mark a feature that has functional requirements without a non-functional one, or the other way round. Click a count to list those requirements.
+                </p>
+              </>
+            )}
+          </div>
+        ) : (
+          <div ref={canvas} className={`map-canvas ${dragging ? "dragging" : ""}`} {...handlers}>
+            {!loading && !layout.nodes.length ? (
+              <div className="studio-empty map-empty">
+                <span>
+                  <SparkSvg />
+                </span>
+                <strong>{requirements.length ? "No linked requirements" : "Nothing to map yet"}</strong>
+                <p>
+                  {requirements.length
+                    ? "None of the requirements duplicate, refine or contradict another. Show all to see them by feature."
+                    : "Upload a URS or SRS and wait for it to finish processing. Its requirements appear here grouped by feature."}
+                </p>
+              </div>
+            ) : (
+              <svg className="map-svg" role="img" aria-label={`Requirement map of ${title}`}>
+                <g transform={`translate(${transform.x} ${transform.y}) scale(${transform.k})`}>
+                  {layout.clusters.map((cluster) => (
+                    <g key={cluster.id}>
+                      <rect className="rmap-cluster" x={cluster.x} y={cluster.y} width={cluster.width} height={cluster.height} rx={14} />
+                      <foreignObject x={cluster.x} y={cluster.y} width={cluster.width} height={32}>
+                        <div className="rmap-cluster-head" title={cluster.label}>
+                          <span>{cluster.label}</span>
+                          <b>{cluster.count}</b>
+                        </div>
+                      </foreignObject>
+                    </g>
+                  ))}
+                  {layout.edges.map((edge) => {
+                    const lit = active !== null && (edge.link.source_id === active || edge.link.target_id === active);
+                    return <path key={edge.id} className={`rmap-edge ${edge.link.relation} ${lit ? "lit" : dimming ? "dim" : ""}`} d={edgePath(edge)} />;
+                  })}
+                  {layout.nodes.map((node) => {
+                    const dim = dimming && node.id !== active && !connected.has(node.id);
+                    const own = linksOf.get(node.id) ?? [];
+                    const worst = own.find((link) => link.relation === "contradiction") ?? own[0];
+                    return (
+                      <foreignObject key={node.id} className="map-node" x={node.x} y={node.y} width={node.width} height={node.height}>
+                        <button
+                          type="button"
+                          className={`map-pill requirement ${node.requirement.kind} ${selected === node.id ? "selected" : ""} ${dim ? "dim" : ""}`}
+                          aria-label={`${node.requirement.code ? `${node.requirement.code} ` : ""}${node.requirement.title}`}
+                          title={node.requirement.text}
+                          onClick={() => select(node)}
+                          onPointerEnter={() => setHovered(node.id)}
+                          onPointerLeave={() => setHovered(null)}
+                          onFocus={() => setHovered(node.id)}
+                          onBlur={() => setHovered(null)}
+                        >
+                          {node.requirement.code && <b>{node.requirement.code}</b>}
+                          <span>{node.requirement.title}</span>
+                          {worst && <i className={`rmap-dot ${worst.relation}`} aria-hidden="true" />}
+                        </button>
+                      </foreignObject>
+                    );
+                  })}
+                </g>
+              </svg>
+            )}
+          </div>
+        )}
+        {mode === "map" && !loading && layout.nodes.length > 0 && (
           <div className="map-legend" aria-label="Legend">
             {KIND_ORDER.map((kind) => (
               <span key={kind} className="map-legend-item">
@@ -286,63 +480,7 @@ export function RequirementMapPanel({
             </span>
           </div>
         )}
-        {current && (
-          <aside className="map-drawer" aria-label={`${current.code ? `${current.code} ` : ""}${current.title}`}>
-            <div className="map-drawer-head">
-              <div>
-                <h3>
-                  {current.code && <code className="req-code">{current.code}</code>} {current.title}
-                </h3>
-                <div className="rmap-drawer-tags">
-                  <span className={`req-kind ${current.kind}`}>{KIND_LABELS[current.kind]}</span>
-                  {current.feature && <span className="req-meta-pill">{current.feature}</span>}
-                  {current.priority && <span className="req-meta-pill">{current.priority} priority</span>}
-                  <span className="req-meta-pill">{current.filename}</span>
-                </div>
-              </div>
-              <button type="button" className="map-drawer-close" onClick={() => setSelected(null)} aria-label="Close">
-                <CloseSvg />
-              </button>
-            </div>
-            <div className="map-drawer-body">
-              <p className="map-drawer-description">{current.text}</p>
-              {(linksOf.get(current.id) ?? []).length > 0 && (
-                <ul className="req-relations" aria-label="Relations">
-                  {(linksOf.get(current.id) ?? []).map((link) => {
-                    const { otherId, other, verb } = describe(link, current.id, byId);
-                    return (
-                      <li key={link.id} className={link.relation}>
-                        <button type="button" onClick={() => setSelected(otherId)}>
-                          <span className={`req-relation ${link.relation}`}>{verb}</span>{" "}
-                          {other ? `${other.code ? `${other.code} ` : ""}${other.title}` : "a removed requirement"}
-                        </button>
-                        {link.explanation && <span>{link.explanation}</span>}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              <div className="study-sources">
-                {passages === null ? (
-                  <button type="button" onClick={() => showPassages(current)}>
-                    Show passage
-                  </button>
-                ) : passages === "loading" ? (
-                  <p className="study-summary">Loading passage…</p>
-                ) : (
-                  passages.map((chunk) => (
-                    <p className="study-passage" key={chunk.id}>
-                      <small>
-                        {chunk.filename} · chunk #{chunk.chunk_index}
-                      </small>
-                      {chunk.content}
-                    </p>
-                  ))
-                )}
-              </div>
-            </div>
-          </aside>
-        )}
+        {drawer}
       </div>
     </section>
   );

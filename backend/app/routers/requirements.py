@@ -7,6 +7,7 @@ from ..database import (
     find_project_by_id,
     find_requirement,
     get_requirement_chunks,
+    get_user_settings,
     list_project_requirements,
     list_requirement_documents,
     list_requirement_links,
@@ -18,6 +19,9 @@ from ..dependencies import current_user
 from ..schemas.requirement import (
     AnalyseRequest,
     LinkAnalyseRequest,
+    RequirementAnswerResponse,
+    RequirementAskRequest,
+    RequirementRefResponse,
     RequirementChunkResponse,
     RequirementDocumentStatus,
     RequirementLinkResponse,
@@ -26,6 +30,7 @@ from ..schemas.requirement import (
     RequirementResponse,
 )
 from ..services.analysis_service import LINK_ERRORS, LINKING, analysis_kind, reanalyse_documents, run_link_analysis
+from ..services.requirement_chat_service import answer_question
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +109,29 @@ def analyse_links(
             LINK_ERRORS.pop(project_id, None)
             background_tasks.add_task(run_link_analysis, project_id, user["id"])
     return _links(project_id, user["id"])
+
+
+@router.post("/ask", response_model=RequirementAnswerResponse)
+def ask(project_id: int, payload: RequirementAskRequest, user: dict = Depends(current_user)) -> RequirementAnswerResponse:
+    project = _verify_project_access(project_id, user["id"])
+    if analysis_kind(project["expert"]) != "requirements":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Requirement projects answer from requirements.")
+    try:
+        result = answer_question(project_id, user["id"], payload.question, payload.history, get_user_settings(user["id"]))
+    except RuntimeError as exc:
+        logger.warning("Requirement question failed for project %s: %s", project_id, exc)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return RequirementAnswerResponse(
+        answer=result["answer"],
+        answer_path=result["answer_path"],
+        sources=result["sources"],
+        requirements=[
+            RequirementRefResponse(id=row["id"], code=row["code"], title=row["title"], kind=row["kind"], feature=row["feature"], filename=row["filename"])
+            for row in result["requirements"]
+        ],
+        model=result["model"],
+        provider=result["provider"],
+    )
 
 
 @router.get("/{requirement_id}/chunks", response_model=list[RequirementChunkResponse])

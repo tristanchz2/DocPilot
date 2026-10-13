@@ -10,6 +10,7 @@ import type {
   ChatAnswerPath,
   ChatSource,
   DocumentUploadResponse,
+  RequirementRef,
 } from "../../types";
 import { API_URL, apiRequest, apiError } from "../../api/client";
 import { PanelHeader } from "../../components/common/PanelHeader";
@@ -82,6 +83,7 @@ export function ProjectPage({
   const [activeView, setActiveView] = React.useState<ProjectView>(initialView);
   const [expert, setExpert] = React.useState<Expert>(project.expert);
   const [expertError, setExpertError] = React.useState("");
+  const [focusRequirement, setFocusRequirement] = React.useState<{ id: number; nonce: number } | null>(null);
   const [sources, setSources] = React.useState<ProjectSource[]>([]);
   const [sourcesLoading, setSourcesLoading] = React.useState(false);
   const [sourceError, setSourceError] = React.useState("");
@@ -384,22 +386,31 @@ export function ProjectPage({
         content: m.text,
       }));
 
-      const res = await apiRequest<{
+      type Reply = {
         answer: string;
         sources: ChatSource[];
+        requirements?: RequirementRef[];
         answer_path?: ChatAnswerPath | null;
         model: string;
         provider: string;
-      }>(`/api/projects/${project.id}/chat`, {
-        method: "POST",
-        signal: controller.signal,
-        body: JSON.stringify({
-          query: prompt,
-          history: historyPayload,
-          top_k: 4,
-          mode: "hybrid",
-        }),
-      });
+      };
+      const res =
+        expert === "requirement"
+          ? await apiRequest<Reply>(`/api/projects/${project.id}/requirements/ask`, {
+              method: "POST",
+              signal: controller.signal,
+              body: JSON.stringify({ question: prompt, history: historyPayload }),
+            })
+          : await apiRequest<Reply>(`/api/projects/${project.id}/chat`, {
+              method: "POST",
+              signal: controller.signal,
+              body: JSON.stringify({
+                query: prompt,
+                history: historyPayload,
+                top_k: 4,
+                mode: "hybrid",
+              }),
+            });
 
       if (controller.signal.aborted) return;
       const assistantMsg: ChatMessage = {
@@ -407,6 +418,7 @@ export function ProjectPage({
         role: "assistant",
         text: res.answer,
         sources: res.sources,
+        requirements: res.requirements,
         answer_path: res.answer_path,
       };
 
@@ -608,6 +620,22 @@ export function ProjectPage({
                           {!item.isError && (
                             <SourcesAccordion sources={item.sources ?? []} answerPath={item.answer_path} />
                           )}
+                          {!item.isError && item.requirements && item.requirements.length > 0 && (
+                            <ul className="chat-reqs" aria-label="Requirements used">
+                              {item.requirements.map((ref) => (
+                                <li key={ref.id}>
+                                  <button
+                                    type="button"
+                                    className={`chat-req ${ref.kind}`}
+                                    title={`${ref.feature ? `${ref.feature} · ` : ""}${ref.filename}`}
+                                    onClick={() => setFocusRequirement({ id: ref.id, nonce: Date.now() })}
+                                  >
+                                    <code>{ref.code || `#${ref.id}`}</code> {ref.title}
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                         </div>
                       </article>
                     ))}
@@ -706,6 +734,11 @@ export function ProjectPage({
                   <RequirementPanel
                     projectId={project.id}
                     refreshKey={sources.filter((source) => source.status === "ready").length}
+                    focus={focusRequirement}
+                    onAsk={(question) => {
+                      setMessage(question);
+                      textareaRef.current?.focus();
+                    }}
                     onOpenSettings={() => setShowSettings(true)}
                   />
                 ) : (
