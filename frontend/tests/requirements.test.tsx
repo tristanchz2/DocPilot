@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RequirementPanel } from "../src/components/requirements/RequirementPanel";
@@ -215,6 +215,19 @@ describe("requirement panel", () => {
     const group = screen.getByRole("region", { name: "Your notes" });
     expect(within(group).getByText("Receipts are emailed")).toBeInTheDocument();
     expect(within(group).getByText("note")).toBeInTheDocument();
+  });
+
+  it("downloads an export", async () => {
+    const api = renderPanel([{ method: "GET", path: "/api/projects/1/requirements/export?format=csv", body: "id,code" }]);
+    vi.stubGlobal("URL", { ...URL, createObjectURL: vi.fn(() => "blob:requirements"), revokeObjectURL: vi.fn() });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    await screen.findByRole("region", { name: "payments-srs.md" });
+
+    await userEvent.click(within(screen.getByLabelText("Export")).getByRole("button", { name: "CSV" }));
+
+    await waitFor(() => expect(click).toHaveBeenCalled());
+    expect(api.calls).toContainEqual({ method: "GET", path: "/api/projects/1/requirements/export?format=csv", body: undefined });
+    click.mockRestore();
   });
 
   it("explains a failed file", async () => {

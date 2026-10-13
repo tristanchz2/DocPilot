@@ -1,4 +1,10 @@
+import csv
+import io
+import json
 import logging
+import re
+from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 
@@ -59,6 +65,49 @@ def get_requirements(project_id: int, user: dict = Depends(current_user)) -> Req
         requirements=[RequirementResponse(**row) for row in list_project_requirements(project_id, user["id"])],
         documents=_documents(project_id, user["id"]),
     )
+
+
+def _attachment(stem: str, extension: str, body: str, media_type: str) -> Response:
+    return Response(
+        content=body,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{stem}.{extension}"'},
+    )
+
+
+@router.get("/export")
+def export_requirements(
+    project_id: int,
+    format: Literal["json", "csv", "links-csv"] = "json",
+    user: dict = Depends(current_user),
+) -> Response:
+    project = _verify_project_access(project_id, user["id"])
+    rows = list_project_requirements(project_id, user["id"])
+    links = list_requirement_links(project_id, user["id"])
+    stem = re.sub(r"[^a-z0-9]+", "-", project["title"].lower()).strip("-") or "project"
+    if format == "json":
+        payload = {
+            "project": {"id": project["id"], "title": project["title"]},
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "requirements": [
+                {key: row[key] for key in ("id", "document_id", "source", "filename", "code", "title", "text", "kind", "priority", "feature", "position", "chunk_ids")}
+                for row in rows
+            ],
+            "links": [{key: link[key] for key in ("id", "source_id", "target_id", "relation", "explanation")} for link in links],
+        }
+        return _attachment(f"{stem}-requirements", "json", json.dumps(payload, ensure_ascii=False, indent=2, default=str), "application/json")
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    if format == "csv":
+        writer.writerow(["id", "code", "title", "kind", "priority", "feature", "source", "filename", "text", "chunk_ids"])
+        for row in rows:
+            writer.writerow([row["id"], row["code"], row["title"], row["kind"], row["priority"], row["feature"], row["source"], row["filename"], row["text"], " ".join(str(chunk) for chunk in row["chunk_ids"])])
+        return _attachment(f"{stem}-requirements", "csv", buffer.getvalue(), "text/csv; charset=utf-8")
+    codes = {row["id"]: row["code"] or row["title"] for row in rows}
+    writer.writerow(["id", "source_id", "source_code", "target_id", "target_code", "relation", "explanation"])
+    for link in links:
+        writer.writerow([link["id"], link["source_id"], codes.get(link["source_id"], ""), link["target_id"], codes.get(link["target_id"], ""), link["relation"], link["explanation"]])
+    return _attachment(f"{stem}-relations", "csv", buffer.getvalue(), "text/csv; charset=utf-8")
 
 
 @router.post("/analyse", response_model=list[RequirementDocumentStatus], status_code=status.HTTP_202_ACCEPTED)

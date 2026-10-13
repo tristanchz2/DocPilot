@@ -10,7 +10,7 @@ import type {
   RequirementNoteResult,
   RequirementRelation,
 } from "../../types";
-import { apiRequest } from "../../api/client";
+import { apiRequest, downloadFile } from "../../api/client";
 import { PanelHeader } from "../common/PanelHeader";
 import { ChevronSvg, CloseSvg, DocumentSvg, GearSvg, PlusSvg } from "../common/Icons";
 import { useAskDialog } from "../../hooks/useAskDialog";
@@ -160,6 +160,15 @@ export function RequirementPanel({
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't remove the note.");
       return false;
+    }
+  }
+
+  async function exportAs(format: "json" | "csv" | "links-csv") {
+    setError("");
+    try {
+      await downloadFile(`/api/projects/${projectId}/requirements/export?format=${format}`, format === "links-csv" ? "relations.csv" : `requirements.${format}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't export the requirements.");
     }
   }
 
@@ -504,6 +513,18 @@ export function RequirementPanel({
           </section>
         );
       })}
+      <div className="req-export" aria-label="Export">
+        <span>Export</span>
+        <button type="button" onClick={() => exportAs("json")}>
+          JSON
+        </button>
+        <button type="button" onClick={() => exportAs("csv")}>
+          CSV
+        </button>
+        <button type="button" onClick={() => exportAs("links-csv")}>
+          Relations CSV
+        </button>
+      </div>
     </>
   );
 

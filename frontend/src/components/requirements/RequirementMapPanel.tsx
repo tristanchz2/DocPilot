@@ -1,6 +1,6 @@
 import React from "react";
 import type { ConceptChunk, Requirement, RequirementKind, RequirementLink, RequirementLinks, RequirementList } from "../../types";
-import { apiRequest } from "../../api/client";
+import { apiRequest, downloadFile } from "../../api/client";
 import { CloseSvg, GearSvg, MinusSvg, PlusSvg, SparkSvg } from "../common/Icons";
 import { usePanZoom } from "../map/usePanZoom";
 import { KIND_LABELS, KIND_ORDER, RELATION_VERBS, RequirementNode, buildRequirementMap, edgePath, featureGaps, summariseFeatures } from "./requirementLayout";
@@ -273,6 +273,17 @@ export function RequirementMapPanel({
             title="Compare each requirement with the ones most like it"
           >
             {links.running ? "Checking…" : links.pending ? `Check ${links.pending} new` : "Check again"}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadFile(`/api/projects/${projectId}/requirements/export?format=json`, "requirements.json").catch((err) =>
+                setError(err instanceof Error ? err.message : "Couldn't export the requirements.")
+              )
+            }
+            disabled={!requirements.length}
+          >
+            Export JSON
           </button>
           {mode === "map" && (
             <span className="map-zoom" role="group" aria-label="Zoom">

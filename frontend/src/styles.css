@@ -1693,3 +1693,6 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .chart-data th{position:sticky;top:0;background:#f8f9fd;color:#4b5567;font-weight:700}
 .chart-data tr:last-child td{border-bottom:0}
 .chat-message-body .chart-card{max-width:100%}
+.req-export{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:4px;padding-top:10px;border-top:1px solid #eceff5;color:#8a93a5;font-size:.68rem;font-weight:600}
+.req-export button{padding:0;border:0;background:transparent;color:#4d62b5;font:inherit;font-size:.68rem;font-weight:600;cursor:pointer;text-decoration:underline;text-decoration-color:#4d62b566;text-underline-offset:2px}
+.req-export button:hover{text-decoration-color:currentColor}
