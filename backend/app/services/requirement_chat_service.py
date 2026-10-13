@@ -1,6 +1,6 @@
 import re
 
-from ..database import list_project_requirement_rows, requirements_near_vector
+from ..database import list_project_requirement_rows, list_requirement_links, requirements_near_vector
 from .document_chat_service import execute_project_chat
 from .embedding_service import generate_query_embedding
 from .llm_service import chat_complete
@@ -20,6 +20,7 @@ Rules:
 - Give the complete picture for what was asked: the functional requirements first, then the non-functional requirements, business rules and constraints that apply. Skip the kinds that have nothing relevant.
 - Cite every requirement you use by its code in square brackets, like [FR-3]; use [#id] for a requirement without a code.
 - If the listed requirements don't cover part of the question, say exactly what is missing instead of guessing. If none of them are relevant, say that the specifications don't cover it.
+- Follow the decisions listed: a superseded requirement is only mentioned as superseded, and the kept one is what applies.
 - Plain text in the language of the question: short paragraphs or dash bullets, no markdown headings or tables, at most 250 words."""
 
 
@@ -48,7 +49,27 @@ def candidate_requirements(question: str, rows: list[dict], embedded_ids: list[i
     return [by_id[requirement_id] for requirement_id, _ in ordered[:MAX_CANDIDATES] if requirement_id in by_id]
 
 
-def build_prompt(question: str, history, candidates: list[dict]) -> str:
+DECISION_TEXT = {
+    "keep_source": "keep {source}; {target} is superseded",
+    "keep_target": "keep {target}; {source} is superseded",
+    "both": "both apply, in different situations",
+    "dismissed": "decided not to be a real conflict",
+}
+
+
+def decision_lines(candidates: list[dict], links: list[dict]) -> list[str]:
+    codes = {row["id"]: row["code"] or f"#{row['id']}" for row in candidates}
+    lines = []
+    for link in links:
+        if not link.get("resolution") or link["source_id"] not in codes or link["target_id"] not in codes:
+            continue
+        text = DECISION_TEXT.get(link["resolution"], link["resolution"]).format(source=codes[link["source_id"]], target=codes[link["target_id"]])
+        note = f" ({link['resolution_note']})" if link.get("resolution_note") else ""
+        lines.append(f"- {codes[link['source_id']]} vs {codes[link['target_id']]} ({link['relation']}): {text}{note}")
+    return lines
+
+
+def build_prompt(question: str, history, candidates: list[dict], decisions: list[str] | None = None) -> str:
     lines = []
     turns = list(history or [])[-MAX_HISTORY:]
     if turns:
@@ -65,6 +86,10 @@ def build_prompt(question: str, history, candidates: list[dict]) -> str:
         lines.append(f'<requirement id="{row["id"]}"{code} kind="{row["kind"]}"{feature} file="{row["filename"]}">')
         lines.append(row["text"])
         lines.append("</requirement>")
+    if decisions:
+        lines.append("")
+        lines.append("Decisions:")
+        lines.extend(decisions)
     return "\n".join(lines)
 
 
@@ -115,7 +140,8 @@ def answer_question(
     is_ok, problem = check_llm_configured(user_settings)
     if not is_ok:
         raise RequirementChatError(problem)
-    answer = complete(SYSTEM_PROMPT, build_prompt(question, history, candidates), user_settings, timeout=CALL_TIMEOUT_SECONDS).strip()
+    decisions = decision_lines(candidates, list_requirement_links(project_id, user_id))
+    answer = complete(SYSTEM_PROMPT, build_prompt(question, history, candidates, decisions), user_settings, timeout=CALL_TIMEOUT_SECONDS).strip()
     if not answer:
         raise RequirementChatError("The chat model returned an empty answer. Try again.")
     settings = user_settings or {}

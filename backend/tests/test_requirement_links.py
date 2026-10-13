@@ -102,6 +102,40 @@ def test_relations_can_be_rechecked_and_follow_deleted_files(signed_in, link_mod
     assert links(signed_in, project_id)["links"] == []
 
 
+def test_a_contradiction_can_be_decided_and_the_decision_survives_a_recheck(signed_in, link_model, ask_model, other_user):
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "payments.md", SRS_A)
+    upload(signed_in, project_id, "addendum.md", SRS_B)
+    named = requirements(signed_in, project_id)
+    contradiction = next(link for link in links(signed_in, project_id)["links"] if link["relation"] == "contradiction")
+    assert contradiction["resolution"] == "" and contradiction["resolved_at"] is None
+
+    decided = signed_in.patch(f"/api/projects/{project_id}/requirements/links/{contradiction['id']}", json={"resolution": "keep_target", "note": "Five seconds was agreed with finance."})
+
+    assert decided.status_code == 200, decided.text
+    assert decided.json()["resolution"] == "keep_target" and decided.json()["resolution_note"] == "Five seconds was agreed with finance." and decided.json()["resolved_at"]
+    assert signed_in.patch(f"/api/projects/{project_id}/requirements/links/{contradiction['id']}", json={"resolution": "maybe"}).status_code == 422
+
+    assert analyse(signed_in, project_id, force=True).status_code == 202
+    rechecked = links(signed_in, project_id)["links"]
+    kept = next(link for link in rechecked if link["relation"] == "contradiction")
+    assert kept["resolution"] == "keep_target" and kept["resolution_note"] == "Five seconds was agreed with finance."
+    assert next(link for link in rechecked if link["relation"] == "duplicate")["resolution"] == ""
+
+    signed_in.post(f"/api/projects/{project_id}/requirements/ask", json={"question": "How fast must a payment be confirmed?"})
+    source = named[("payments.md", "NFR1")]["code"] if kept["source_id"] == named[("payments.md", "NFR1")]["id"] else named[("addendum.md", "NFR1")]["code"]
+    assert "Decisions:" in ask_model.calls[-1]
+    assert f"({source} is superseded)" not in ask_model.calls[-1]
+    assert "is superseded (Five seconds was agreed with finance.)" in ask_model.calls[-1]
+
+    reopened = signed_in.patch(f"/api/projects/{project_id}/requirements/links/{kept['id']}", json={"resolution": ""})
+    assert reopened.json()["resolution"] == "" and reopened.json()["resolution_note"] == "" and reopened.json()["resolved_at"] is None
+
+    other_user()
+
+    assert signed_in.patch(f"/api/projects/{project_id}/requirements/links/{kept['id']}", json={"resolution": "both"}).status_code == 404
+
+
 def test_model_problems_are_reported_and_retried(signed_in, link_model):
     project_id = create_project(signed_in)
     link_model.error = "model offline"

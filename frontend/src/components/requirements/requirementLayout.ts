@@ -260,7 +260,7 @@ export type FeatureSummary = {
 };
 
 export function summariseFeatures(requirements: Requirement[], links: RequirementLink[]): FeatureSummary[] {
-  const conflicted = new Set(links.filter((link) => link.relation === "contradiction").flatMap((link) => [link.source_id, link.target_id]));
+  const conflicted = new Set(links.filter((link) => link.relation === "contradiction" && !link.resolution).flatMap((link) => [link.source_id, link.target_id]));
   return groupByFeature(requirements).map(([label, members]) => ({
     label,
     total: members.length,

@@ -242,6 +242,9 @@ CREATE TABLE IF NOT EXISTS requirement_links (
     target_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
     relation VARCHAR(20) NOT NULL CHECK (relation IN ('duplicate', 'refinement', 'contradiction')),
     explanation TEXT NOT NULL DEFAULT '',
+    resolution VARCHAR(20) NOT NULL DEFAULT '',
+    resolution_note TEXT NOT NULL DEFAULT '',
+    resolved_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (source_id, target_id)
 );

@@ -52,9 +52,10 @@ function renderPanel(
 ) {
   const api = mockApi({
     extra: [
+      ...extra,
       { method: "GET", path: "/api/projects/1/requirements", body },
       { method: "GET", path: "/api/projects/1/requirements/links", body: links },
-      ...extra,
+      { method: "GET", path: "/api/projects/1/requirements/quality", body: { checked: 4, flagged: 0, score: 100, by_rule: {}, items: [] } },
     ],
   });
   render(<RequirementPanel projectId={1} />);
@@ -138,11 +139,83 @@ describe("requirement panel", () => {
     expect(within(contradictions).getByText("contradicts")).toBeInTheDocument();
     expect(within(contradictions).getByText("Two seconds versus five.")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Duplicates" })).toHaveTextContent("FR1 Card payment");
-    await userEvent.click(within(contradictions).getByRole("button", { name: /Refund approval/ }));
+    await userEvent.click(within(contradictions).getByRole("button", { name: /^Refund approval/ }));
 
     expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("Refund approval statement.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /is refined by|contradicts NFR1 Checkout latency/ })).toBeInTheDocument();
+  });
+
+  it("records a decision on a contradiction and can reopen it", async () => {
+    const open = { id: 9, source_id: 2, target_id: 4, relation: "contradiction" as const, explanation: "Two seconds versus five.", resolution: "" as const, resolution_note: "", resolved_at: null, created_at: "2026-10-13T08:00:00Z" };
+    const decided = { ...open, resolution: "keep_source" as const, resolved_at: "2026-10-14T08:00:00Z" };
+    let state = open;
+    const api = renderPanel(
+      [{ method: "PATCH", path: "/api/projects/1/requirements/links/9", body: () => state }],
+      undefined,
+      { links: [open], pending: 0, running: false, error: "" }
+    );
+
+    await userEvent.click(await screen.findByRole("tab", { name: /Conflicts/ }));
+    state = decided;
+    await userEvent.click(screen.getByRole("button", { name: "Keep NFR1" }));
+
+    expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/requirements/links/9", body: { resolution: "keep_source", note: "" } });
+    const decidedSection = await screen.findByRole("region", { name: "Decided" });
+    expect(within(decidedSection).getByText(/Kept NFR1 · the note superseded|Kept NFR1/)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Contradictions" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Conflicts/ })).not.toHaveTextContent("1");
+
+    state = { ...decided, resolution_note: "Finance agreed." };
+    await userEvent.type(screen.getByLabelText("Decision note"), "Finance agreed.{Enter}");
+    expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/requirements/links/9", body: { resolution: "keep_source", note: "Finance agreed." } });
+    expect(await within(decidedSection).findByText(/Finance agreed\./)).toBeInTheDocument();
+
+    state = open;
+    await userEvent.click(within(decidedSection).getByRole("button", { name: "Reopen" }));
+    expect(await screen.findByRole("region", { name: "Contradictions" })).toBeInTheDocument();
+  });
+
+  it("lists wording issues and jumps to the requirement", async () => {
+    renderPanel([
+      {
+        method: "GET",
+        path: "/api/projects/1/requirements/quality",
+        body: {
+          checked: 4,
+          flagged: 1,
+          score: 75,
+          by_rule: { vague: 1 },
+          items: [{ requirement_id: 2, code: "NFR1", title: "Checkout latency", kind: "non_functional", feature: "", issues: [{ rule: "vague", severity: "high", detail: "Uses words that can't be tested: fast", words: ["fast"] }] }],
+        },
+      },
+    ]);
+
+    const tab = await screen.findByRole("tab", { name: /Quality/ });
+    expect(tab).toHaveTextContent("1");
+    await userEvent.click(tab);
+
+    expect(screen.getByRole("status")).toHaveTextContent("75");
+    const section = screen.getByRole("region", { name: "Vague wording" });
+    expect(within(section).getByText("Uses words that can't be tested: fast")).toBeInTheDocument();
+    await userEvent.click(within(section).getByRole("button", { name: /NFR1 Checkout latency/ }));
+
+    expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
+    expect(within(screen.getByRole("list", { name: "Wording issues" })).getByText(/Vague wording/)).toBeInTheDocument();
+  });
+
+  it("prepares stakeholder questions for a feature", async () => {
+    const api = renderPanel([
+      { method: "POST", path: "/api/projects/1/requirements/questions", body: { feature: "Payments", questions: [{ question: "Which cards are accepted?", about: "FR1", why: "Scopes the payment provider." }] } },
+    ]);
+
+    await userEvent.click(await screen.findByRole("tab", { name: "Features" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Payments/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Questions to ask" }));
+
+    expect(await screen.findByText("Which cards are accepted?")).toBeInTheDocument();
+    expect(screen.getByText("Scopes the payment provider.")).toBeInTheDocument();
+    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/requirements/questions", body: { feature: "Payments" } });
   });
 
   it("offers to compare requirements that haven't been checked", async () => {

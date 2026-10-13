@@ -292,6 +292,36 @@ def chart_model(monkeypatch):
     return model
 
 
+def questions_from_prompt(prompt: str) -> str:
+    match = re.search(r"^- (\S+) \[[^\]]+\]: .*\n  issue: Uses words that can't be tested: ([^,\n]+)", prompt, re.M)
+    if match:
+        code, word = match.group(1), match.group(2).strip()
+        return json.dumps({"questions": [{"question": f"What does {word} mean for {code}?", "about": code, "why": "Sets a measurable target."}]})
+    return json.dumps({"questions": [{"question": "What is missing?", "about": "", "why": ""}]})
+
+
+class FakeQuestionModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        return questions_from_prompt(user)
+
+
+@pytest.fixture(autouse=True)
+def question_model(monkeypatch):
+    model = FakeQuestionModel()
+    monkeypatch.setattr("app.services.requirement_quality_service.chat_complete", model)
+    return model
+
+
 class FakeStudyModel:
     def __init__(self) -> None:
         self.calls: list[str] = []

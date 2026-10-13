@@ -17,8 +17,10 @@ from ..database import (
     get_user_settings,
     list_project_requirements,
     list_requirement_documents,
+    list_project_requirement_rows,
     list_requirement_links,
     reset_requirement_analysis,
+    resolve_requirement_link,
     select_documents_for_analysis,
     update_project_document_status,
 )
@@ -26,6 +28,10 @@ from ..dependencies import current_user
 from ..schemas.requirement import (
     AnalyseRequest,
     LinkAnalyseRequest,
+    LinkResolveRequest,
+    QualityReport,
+    QuestionsRequest,
+    QuestionsResponse,
     RequirementAnswerResponse,
     RequirementAskRequest,
     RequirementNoteRequest,
@@ -41,6 +47,7 @@ from ..schemas.requirement import (
 from ..services.analysis_service import LINK_ERRORS, LINKING, analysis_kind, reanalyse_documents, run_link_analysis
 from ..services.requirement_chat_service import answer_question
 from ..services.requirement_note_service import add_note
+from ..services.requirement_quality_service import quality_report, stakeholder_questions
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +192,35 @@ def ask(project_id: int, payload: RequirementAskRequest, user: dict = Depends(cu
         model=result["model"],
         provider=result["provider"],
     )
+
+
+@router.patch("/links/{link_id}", response_model=RequirementLinkResponse)
+def resolve_link(project_id: int, link_id: int, payload: LinkResolveRequest, user: dict = Depends(current_user)) -> RequirementLinkResponse:
+    _verify_project_access(project_id, user["id"])
+    row = resolve_requirement_link(link_id, project_id, user["id"], payload.resolution, payload.note.strip())
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Relation not found")
+    return RequirementLinkResponse(**row)
+
+
+@router.get("/quality", response_model=QualityReport)
+def get_quality(project_id: int, user: dict = Depends(current_user)) -> QualityReport:
+    _verify_project_access(project_id, user["id"])
+    return QualityReport(**quality_report(list_project_requirement_rows(project_id)))
+
+
+@router.post("/questions", response_model=QuestionsResponse)
+def get_questions(project_id: int, payload: QuestionsRequest | None = None, user: dict = Depends(current_user)) -> QuestionsResponse:
+    project = _verify_project_access(project_id, user["id"])
+    if analysis_kind(project["expert"]) != "requirements":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Requirement projects prepare stakeholder questions.")
+    feature = payload.feature if payload else ""
+    try:
+        questions = stakeholder_questions(project_id, user["id"], feature, get_user_settings(user["id"]))
+    except RuntimeError as exc:
+        logger.warning("Stakeholder questions failed for project %s: %s", project_id, exc)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return QuestionsResponse(feature=feature.strip(), questions=questions)
 
 
 @router.post("/notes", response_model=RequirementNoteResponse, status_code=status.HTTP_201_CREATED)

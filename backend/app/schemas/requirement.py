@@ -55,13 +55,63 @@ class AnalyseRequest(BaseModel):
 RequirementRelation = Literal["duplicate", "refinement", "contradiction"]
 
 
+Resolution = Literal["", "keep_source", "keep_target", "both", "dismissed"]
+
+
 class RequirementLinkResponse(BaseModel):
     id: int
     source_id: int
     target_id: int
     relation: RequirementRelation
     explanation: str
+    resolution: str = ""
+    resolution_note: str = ""
+    resolved_at: Optional[datetime] = None
     created_at: datetime
+
+
+class LinkResolveRequest(BaseModel):
+    resolution: Resolution
+    note: str = Field(default="", max_length=500)
+
+
+class QualityIssue(BaseModel):
+    rule: str
+    severity: Literal["high", "medium", "low"]
+    detail: str
+    words: list[str] = Field(default_factory=list)
+
+
+class QualityItem(BaseModel):
+    requirement_id: int
+    code: str
+    title: str
+    kind: RequirementKind
+    feature: str
+    issues: list[QualityIssue]
+
+
+class QualityReport(BaseModel):
+    checked: int
+    flagged: int
+    score: int
+    by_rule: dict[str, int]
+    items: list[QualityItem]
+
+
+class QuestionsRequest(BaseModel):
+    feature: str = Field(default="", max_length=80)
+
+
+class StakeholderQuestion(BaseModel):
+    question: str
+    about: str = ""
+    why: str = ""
+
+
+class QuestionsResponse(BaseModel):
+    feature: str
+    questions: list[StakeholderQuestion]
 
 
 class RequirementLinksResponse(BaseModel):

@@ -133,7 +133,7 @@ export function RequirementMapPanel({
   const connected = new Set(activeLinks.flatMap((link) => [link.source_id, link.target_id]));
   const dimming = active !== null && activeLinks.length > 0;
   const current = selected === null ? null : byId.get(selected) ?? null;
-  const contradictions = links.links.filter((link) => link.relation === "contradiction").length;
+  const contradictions = links.links.filter((link) => link.relation === "contradiction" && !link.resolution).length;
   const duplicates = links.links.filter((link) => link.relation === "duplicate").length;
   const needsSettings = /settings|api key|llm|ollama/i.test(error || links.error);
   const summary = loading
@@ -451,12 +451,12 @@ export function RequirementMapPanel({
                   ))}
                   {layout.edges.map((edge) => {
                     const lit = active !== null && (edge.link.source_id === active || edge.link.target_id === active);
-                    return <path key={edge.id} className={`rmap-edge ${edge.link.relation} ${edge.route} ${lit ? "lit" : dimming ? "dim" : ""}`} d={edge.path} />;
+                    return <path key={edge.id} className={`rmap-edge ${edge.link.relation} ${edge.route} ${edge.link.resolution ? "resolved" : ""} ${lit ? "lit" : dimming ? "dim" : ""}`} d={edge.path} />;
                   })}
                   {layout.nodes.map((node) => {
                     const dim = dimming && node.id !== active && !connected.has(node.id);
                     const own = linksOf.get(node.id) ?? [];
-                    const worst = own.find((link) => link.relation === "contradiction") ?? own[0];
+                    const worst = own.find((link) => link.relation === "contradiction" && !link.resolution) ?? own.find((link) => !link.resolution);
                     return (
                       <foreignObject key={node.id} className="map-node" x={node.x} y={node.y} width={node.width} height={node.height}>
                         <button

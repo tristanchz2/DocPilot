@@ -352,13 +352,48 @@ export type RequirementList = {
 
 export type RequirementRelation = "duplicate" | "refinement" | "contradiction";
 
+export type Resolution = "" | "keep_source" | "keep_target" | "both" | "dismissed";
+
 export type RequirementLink = {
   id: number;
   source_id: number;
   target_id: number;
   relation: RequirementRelation;
   explanation: string;
+  resolution?: Resolution;
+  resolution_note?: string;
+  resolved_at?: string | null;
   created_at: string;
+};
+
+export type QualityIssue = {
+  rule: string;
+  severity: "high" | "medium" | "low";
+  detail: string;
+  words: string[];
+};
+
+export type QualityItem = {
+  requirement_id: number;
+  code: string;
+  title: string;
+  kind: RequirementKind;
+  feature: string;
+  issues: QualityIssue[];
+};
+
+export type QualityReport = {
+  checked: number;
+  flagged: number;
+  score: number;
+  by_rule: Record<string, number>;
+  items: QualityItem[];
+};
+
+export type StakeholderQuestion = {
+  question: string;
+  about: string;
+  why: string;
 };
 
 export type RequirementLinks = {
