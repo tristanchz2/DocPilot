@@ -56,6 +56,9 @@ def extract_tables(markdown: str) -> list[dict]:
         match = HEADING.match(line)
         if match:
             heading = match.group(1).strip()
+            caption = CAPTION.match(heading)
+            if caption and caption.group(1).strip():
+                heading = caption.group(1).strip()
         if "|" in line and index + 1 < len(lines) and SEPARATOR.match(lines[index + 1]) and "|" in lines[index + 1]:
             header = split_row(line)
             rows = []

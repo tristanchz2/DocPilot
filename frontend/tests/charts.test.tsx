@@ -61,6 +61,16 @@ describe("charts in the chat", () => {
     expect(screen.queryByRole("img", { name: /Revenue/ })).not.toBeInTheDocument();
   });
 
+  it("understands chart requests in Chinese", async () => {
+    const api = renderProject([{ method: "POST", path: "/api/projects/3/charts", body: chart }]);
+    await screen.findByRole("button", { name: "Chart Revenue by region" });
+
+    await userEvent.type(screen.getByPlaceholderText("Ask your expert team..."), "帮我画一个各地区收入的柱状图{Enter}");
+
+    await waitFor(() => expect(screen.getByRole("img", { name: "Revenue by region" })).toBeInTheDocument());
+    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/3/charts", body: { question: "帮我画一个各地区收入的柱状图" } });
+  });
+
   it("leaves ordinary questions alone", async () => {
     const api = renderProject([{ method: "POST", path: "/api/projects/3/chat", body: { answer: "Summary.", sources: [], model: "m", provider: "p", answer_path: "rag" } }]);
     await screen.findByRole("button", { name: "Chart Revenue by region" });

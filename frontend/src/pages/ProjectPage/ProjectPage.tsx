@@ -32,7 +32,7 @@ import { SourcesAccordion } from "./SourcesAccordion";
 const MAX_UPLOAD_MB = 50;
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 
-const CHART_PATTERN = /\b(chart|plot|graph|visuali[sz]e|visuali[sz]ation|diagram)\b|图表|画图|作图|可视化/i;
+const CHART_PATTERN = /\b(chart|plot|graph|visuali[sz]e|visuali[sz]ation|diagram)\b|图表|柱状图|折线图|画.{0,3}图|作图|做.{0,2}图|可视化/i;
 
 const STAGE_LABELS: Record<string, string> = {
   preprocessing: "Preprocessing...",

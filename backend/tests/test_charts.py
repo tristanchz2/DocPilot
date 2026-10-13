@@ -120,6 +120,7 @@ def test_markdown_tables_are_extracted_with_their_titles():
     assert tables[0]["rows"][0] == ["North", "1,200", "1,450"]
     assert list(numeric_columns(tables[0])) == ["2023", "2024"]
     assert extract_tables("| a |\n|---|\n| 1 |\nno table here") == []
+    assert extract_tables("### Table 3: Fees by year\n\n| Year | Fee |\n|---|---|\n| 2024 | 10 |")[0]["title"] == "Fees by year"
 
 
 def test_specs_are_validated_against_the_table():
