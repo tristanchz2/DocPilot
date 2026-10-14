@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel
 
 
@@ -16,8 +16,13 @@ class DocumentResponse(BaseModel):
     processing_stage: Optional[str] = "completed"
     error_message: Optional[str] = None
     summary: Optional[str] = None
+    role: str = "update"
     created_at: datetime
     updated_at: datetime
+
+
+class DocumentRoleRequest(BaseModel):
+    role: Literal["base", "update"]
 
 
 class DocumentChunkResponse(BaseModel):

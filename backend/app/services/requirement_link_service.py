@@ -88,9 +88,13 @@ def feature_neighbours(requirement: dict, others: list[dict], limit: int) -> lis
 
 def candidate_pairs(project_id: int, pending: list[dict], rows: list[dict]) -> dict[tuple[int, int], tuple[int, int]]:
     pairs: dict[tuple[int, int], tuple[int, int]] = {}
-    allowed = {row["id"] for row in rows}
+    has_base = any(row.get("role") == "base" for row in rows)
     for requirement in pending:
+        own_document = requirement.get("document_id") if has_base and requirement.get("role") != "base" else None
+        allowed = {row["id"] for row in rows if own_document is None or row.get("document_id") != own_document}
         neighbours: list[int] = []
+        if own_document is not None and requirement["code"]:
+            neighbours.extend(row["id"] for row in rows if row["id"] in allowed and row["code"] and row["code"].casefold() == requirement["code"].casefold())
         if requirement["embedded"]:
             neighbours.extend(embedding_neighbours(project_id, requirement["id"], NEIGHBOURS))
         neighbours.extend(lexical_neighbours(requirement, rows, LEXICAL_NEIGHBOURS))

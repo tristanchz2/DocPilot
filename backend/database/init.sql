@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS project_documents (
     processing_stage VARCHAR(50) NOT NULL DEFAULT 'completed',
     error_message TEXT,
     summary TEXT,
+    role VARCHAR(20) NOT NULL DEFAULT 'update' CHECK (role IN ('base', 'update')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

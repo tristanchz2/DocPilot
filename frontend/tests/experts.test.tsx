@@ -49,7 +49,7 @@ describe("experts", () => {
     );
 
     const panel = await screen.findByRole("region", { name: "Requirements" });
-    expect(within(panel).getByText("No specification yet")).toBeInTheDocument();
+    expect(within(panel).getByText("Start with the base requirement set")).toBeInTheDocument();
     expect(screen.queryByRole("tablist", { name: "Study modes" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Do any requirements contradict each other?" })).toBeInTheDocument();
     expect(screen.getByText(/Requirement Mode/, { selector: ".expert-chip" })).toBeInTheDocument();

@@ -163,6 +163,7 @@ def initialize_database() -> None:
                 processing_stage VARCHAR(50) NOT NULL DEFAULT 'completed',
                 error_message TEXT,
                 summary TEXT,
+                role VARCHAR(20) NOT NULL DEFAULT 'update' CHECK (role IN ('base', 'update')),
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
@@ -171,6 +172,7 @@ def initialize_database() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS project_documents_project_idx ON project_documents (project_id, created_at DESC)"
         )
+        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS role VARCHAR(20) NOT NULL DEFAULT 'update'")
         try:
             connection.execute(
                 """
@@ -738,16 +740,17 @@ def create_project_document(
     processing_stage: str = "completed",
     error_message: str | None = None,
     summary: str | None = None,
+    role: str = "update",
 ) -> dict:
     with connect() as connection:
         return connection.execute(
             """INSERT INTO project_documents (
                    project_id, user_id, filename, file_size, content_type,
-                   storage_key, total_chunks, status, processing_stage, error_message, summary
-               ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   storage_key, total_chunks, status, processing_stage, error_message, summary, role
+               ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                RETURNING id, project_id, user_id, filename, file_size, content_type,
                          storage_key, total_chunks, status, processing_stage, error_message,
-                         summary, created_at, updated_at""",
+                         summary, role, created_at, updated_at""",
             (
                 project_id,
                 user_id,
@@ -760,6 +763,7 @@ def create_project_document(
                 processing_stage,
                 error_message,
                 summary,
+                role,
             ),
         ).fetchone()
 
@@ -769,7 +773,7 @@ def list_project_documents(project_id: int, user_id: int) -> list[dict]:
         return connection.execute(
             """SELECT d.id, d.project_id, d.user_id, d.filename, d.file_size,
                       d.content_type, d.storage_key, d.total_chunks, d.status,
-                      d.processing_stage, d.error_message, d.summary, d.created_at, d.updated_at
+                      d.processing_stage, d.error_message, d.summary, d.role, d.created_at, d.updated_at
                FROM project_documents d
                JOIN projects p ON p.id = d.project_id
                WHERE d.project_id = %s AND p.user_id = %s
@@ -783,12 +787,37 @@ def get_project_document(document_id: int, user_id: int) -> dict | None:
         return connection.execute(
             """SELECT d.id, d.project_id, d.user_id, d.filename, d.file_size,
                       d.content_type, d.storage_key, d.total_chunks, d.status,
-                      d.processing_stage, d.error_message, d.summary, d.created_at, d.updated_at
+                      d.processing_stage, d.error_message, d.summary, d.role, d.created_at, d.updated_at
                FROM project_documents d
                JOIN projects p ON p.id = d.project_id
                WHERE d.id = %s AND p.user_id = %s""",
             (document_id, user_id),
         ).fetchone()
+
+
+def set_document_role(document_id: int, project_id: int, user_id: int, role: str) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """UPDATE project_documents d
+               SET role = %s, updated_at = CURRENT_TIMESTAMP
+               FROM projects p
+               WHERE d.id = %s AND d.project_id = %s AND p.id = d.project_id AND p.user_id = %s
+               RETURNING d.id, d.project_id, d.user_id, d.filename, d.file_size,
+                         d.content_type, d.storage_key, d.total_chunks, d.status,
+                         d.processing_stage, d.error_message, d.summary, d.role, d.created_at, d.updated_at""",
+            (role, document_id, project_id, user_id),
+        ).fetchone()
+
+
+def base_documents(project_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT id, filename, status
+               FROM project_documents
+               WHERE project_id = %s AND role = 'base'
+               ORDER BY created_at ASC, id ASC""",
+            (project_id,),
+        ).fetchall()
 
 
 def update_project_document_status(
@@ -1684,7 +1713,7 @@ def delete_requirement_note(requirement_id: int, project_id: int, user_id: int) 
 def list_requirement_documents(project_id: int, user_id: int) -> list[dict]:
     with connect() as connection:
         return connection.execute(
-            """SELECT d.id AS document_id, d.filename, d.status, d.processing_stage, d.error_message,
+            """SELECT d.id AS document_id, d.filename, d.status, d.processing_stage, d.error_message, d.role,
                       (SELECT COUNT(*) FROM requirements r WHERE r.document_id = d.id) AS count
                FROM project_documents d
                JOIN projects p ON p.id = d.project_id
@@ -1742,7 +1771,7 @@ def list_project_requirement_rows(project_id: int) -> list[dict]:
     with connect() as connection:
         return connection.execute(
             f"""SELECT r.id, r.code, r.title, r.text, r.kind, r.feature, r.document_id, r.source, r.status, r.superseded_by,
-                      COALESCE(d.filename, 'Note') AS filename, r.analysed_at,
+                      COALESCE(d.filename, 'Note') AS filename, COALESCE(d.role, 'update') AS role, r.analysed_at,
                       (r.embedding IS NOT NULL) AS embedded
                FROM requirements r
                LEFT JOIN project_documents d ON d.id = r.document_id

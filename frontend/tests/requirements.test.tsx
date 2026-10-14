@@ -8,9 +8,10 @@ import { mockApi } from "./helpers";
 afterEach(() => vi.unstubAllGlobals());
 
 const documents: RequirementDocument[] = [
-  { document_id: 1, filename: "payments-srs.md", status: "ready", processing_stage: "completed", error_message: null, count: 3 },
-  { document_id: 2, filename: "refunds-urs.md", status: "ready", processing_stage: "completed", error_message: null, count: 1 },
+  { document_id: 1, filename: "payments-srs.md", status: "ready", processing_stage: "completed", error_message: null, role: "base", count: 3 },
+  { document_id: 2, filename: "refunds-urs.md", status: "ready", processing_stage: "completed", error_message: null, role: "update", count: 1 },
 ];
+const noReview = { base: [documents[0]], documents: [] };
 
 function requirement(id: number, document_id: number, code: string, title: string, kind: RequirementKind, extra: Partial<Requirement> = {}): Requirement {
   return {
@@ -61,6 +62,7 @@ function renderPanel(
       { method: "GET", path: "/api/projects/1/requirements/links", body: links },
       { method: "GET", path: "/api/projects/1/requirements/quality", body: { checked: 4, flagged: 0, score: 100, by_rule: {}, items: [] } },
       { method: "GET", path: "/api/projects/1/requirements/changes", body: noChanges },
+      { method: "GET", path: "/api/projects/1/requirements/review", body: noReview },
     ],
   });
   render(<RequirementPanel projectId={1} />);
@@ -179,6 +181,55 @@ describe("requirement panel", () => {
     state = open;
     await userEvent.click(within(decidedSection).getByRole("button", { name: "Reopen" }));
     expect(await screen.findByRole("region", { name: "Contradictions" })).toBeInTheDocument();
+  });
+
+  it("reviews an update against the base and records the decision", async () => {
+    const extra = requirement(6, 2, "BR2", "Refund limit", "business_rule");
+    const link = { id: 9, source_id: 4, target_id: 2, relation: "contradiction" as const, explanation: "Two seconds versus five.", resolution: "" as const, resolution_note: "", resolved_at: null, created_at: "2026-10-13T08:00:00Z" };
+    const other = { id: 2, code: "NFR1", title: "Checkout latency", kind: "non_functional", feature: "", filename: "payments-srs.md" };
+    let reviewBody = {
+      base: [documents[0]],
+      documents: [
+        {
+          document_id: 2,
+          filename: "refunds-urs.md",
+          status: "ready",
+          total: 2,
+          reviewed: 1,
+          items: [
+            { requirement: requirements[3], outcome: "contradiction", reviewed: false, links: [{ link, other }] },
+            { requirement: extra, outcome: "new", reviewed: true, links: [] },
+          ],
+        },
+      ],
+    };
+    const api = renderPanel(
+      [
+        { method: "GET", path: "/api/projects/1/requirements/review", body: () => reviewBody },
+        { method: "PATCH", path: "/api/projects/1/requirements/links/9", body: { ...link, resolution: "keep_target", resolved_at: "2026-10-14T08:00:00Z" } },
+      ],
+      { requirements: [...requirements, extra], documents },
+      { links: [link], pending: 0, running: false, error: "" }
+    );
+
+    expect(await screen.findByTestId("req-base")).toHaveTextContent("Base payments-srs.md · 3 requirements · 1 update under review");
+    const tab = screen.getByRole("tab", { name: /Review/ });
+    expect(tab).toHaveTextContent("1");
+    await userEvent.click(tab);
+
+    const doc = screen.getByRole("region", { name: "refunds-urs.md" });
+    expect(within(doc).getByText("1 of 2 reviewed")).toBeInTheDocument();
+    const contradicts = within(doc).getByRole("region", { name: "Contradicts the base · refunds-urs.md" });
+    expect(within(contradicts).getByText("Refund approval statement.")).toBeInTheDocument();
+    expect(within(contradicts).getByRole("button", { name: /contradicts.*NFR1 Checkout latency/ })).toBeInTheDocument();
+    expect(within(within(doc).getByRole("region", { name: "New · refunds-urs.md" })).getByText("accepted")).toBeInTheDocument();
+
+    reviewBody = { ...reviewBody, documents: [{ ...reviewBody.documents[0], reviewed: 2, items: [{ ...reviewBody.documents[0].items[0], reviewed: true, links: [{ link: { ...link, resolution: "keep_target" }, other }] }, reviewBody.documents[0].items[1]] }] };
+    await userEvent.click(within(contradicts).getByRole("button", { name: "Keep NFR1" }));
+
+    expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/requirements/links/9", body: { resolution: "keep_target", note: "" } });
+    expect(await within(doc).findByText("2 of 2 reviewed")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Review/ })).not.toHaveTextContent("1");
   });
 
   it("commits uncommitted changes as one version after confirming, or undoes them", async () => {

@@ -37,6 +37,7 @@ class RequirementDocumentStatus(BaseModel):
     status: str
     processing_stage: str
     error_message: Optional[str] = None
+    role: str = "update"
     count: int
 
 
@@ -291,3 +292,29 @@ class PendingChanges(BaseModel):
 
 class CommitRequest(BaseModel):
     label: str = Field("", max_length=120)
+
+
+class ReviewLink(BaseModel):
+    link: RequirementLinkResponse
+    other: RequirementRefResponse
+
+
+class ReviewItem(BaseModel):
+    requirement: RequirementResponse
+    outcome: Literal["new", "duplicate", "refinement", "contradiction"]
+    reviewed: bool
+    links: list[ReviewLink] = Field(default_factory=list)
+
+
+class DocumentReview(BaseModel):
+    document_id: int
+    filename: str
+    status: str
+    total: int
+    reviewed: int
+    items: list[ReviewItem] = Field(default_factory=list)
+
+
+class ReviewResponse(BaseModel):
+    base: list[RequirementDocumentStatus] = Field(default_factory=list)
+    documents: list[DocumentReview] = Field(default_factory=list)

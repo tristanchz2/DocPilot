@@ -88,10 +88,13 @@ export type Collection = {
   updated_at: string;
 };
 
+export type DocumentRole = "base" | "update";
+
 export type ProjectSource = {
   id: number;
   name: string;
   meta: string;
+  role?: DocumentRole;
   content?: string;
   file?: File;
   total_chunks?: number;
@@ -114,6 +117,7 @@ export type DocumentResponse = {
   processing_stage?: string;
   error_message?: string | null;
   summary?: string | null;
+  role?: DocumentRole;
   created_at: string;
   updated_at: string;
 };
@@ -345,7 +349,36 @@ export type RequirementDocument = {
   status: string;
   processing_stage: string;
   error_message: string | null;
+  role: DocumentRole;
   count: number;
+};
+
+export type ReviewOutcome = "new" | "duplicate" | "refinement" | "contradiction";
+
+export type ReviewLink = {
+  link: RequirementLink;
+  other: RequirementRef;
+};
+
+export type ReviewItem = {
+  requirement: Requirement;
+  outcome: ReviewOutcome;
+  reviewed: boolean;
+  links: ReviewLink[];
+};
+
+export type DocumentReview = {
+  document_id: number;
+  filename: string;
+  status: string;
+  total: number;
+  reviewed: number;
+  items: ReviewItem[];
+};
+
+export type ReviewResponse = {
+  base: RequirementDocument[];
+  documents: DocumentReview[];
 };
 
 export type RequirementList = {

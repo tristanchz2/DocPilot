@@ -3,7 +3,7 @@ import urllib.request
 import uuid
 from typing import List
 from urllib.parse import quote
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile, status
 
 from ..core.upload_limit import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB
 from ..database import (
@@ -17,12 +17,14 @@ from ..database import (
     list_project_documents,
     restart_failed_document,
     save_document_chunks,
+    set_document_role,
     update_project_document_status,
 )
 from ..dependencies import current_user
 from ..schemas.document import (
     DocumentChunkResponse,
     DocumentResponse,
+    DocumentRoleRequest,
     DocumentUploadResponse,
 )
 from ..services.chunking_service import chunk_markdown_with_chonkie
@@ -293,10 +295,15 @@ def upload_document(
     project_id: int,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    role: str = Form("update"),
     chunk_size: int = 512,
     user: dict = Depends(current_user),
 ) -> DocumentUploadResponse:
-    _verify_project_access(project_id, user["id"])
+    project = _verify_project_access(project_id, user["id"])
+    if role not in ("base", "update"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="role must be base or update")
+    if analysis_kind(project["expert"]) != "requirements":
+        role = "update"
 
     filename = file.filename or "uploaded_file"
     file_size = file.size or 0
@@ -327,6 +334,7 @@ def upload_document(
         total_chunks=0,
         status="processing",
         processing_stage="preprocessing",
+        role=role,
     )
 
     # 3. Schedule background processing for preprocessing, chunking, summary & embeddings
@@ -347,6 +355,22 @@ def upload_document(
         total_characters=file_size,
     )
 
+
+
+@router.patch("/{document_id}", response_model=DocumentResponse)
+def change_document_role(
+    project_id: int,
+    document_id: int,
+    payload: DocumentRoleRequest,
+    user: dict = Depends(current_user),
+) -> DocumentResponse:
+    project = _verify_project_access(project_id, user["id"])
+    if analysis_kind(project["expert"]) != "requirements":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Requirement projects keep a base requirement set.")
+    row = set_document_role(document_id, project_id, user["id"], payload.role)
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    return DocumentResponse(**row)
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)

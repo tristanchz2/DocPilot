@@ -142,6 +142,57 @@ describe("retrying a failed file", () => {
   });
 });
 
+describe("base and update zones", () => {
+  it("asks for the base first, uploads into it, and can move a file between zones", async () => {
+    let documents: DocumentResponse[] = [];
+    const base = makeDocument({ id: 8, filename: "urs.md", role: "base" });
+    const api = mockApi({
+      extra: [
+        { method: "GET", path: "/api/projects/1/documents", body: () => documents },
+        {
+          method: "POST",
+          path: "/api/projects/1/documents",
+          status: 201,
+          body: () => {
+            documents = [base];
+            return { success: true, document: { ...base, status: "processing", processing_stage: "preprocessing" }, total_chunks: 0, total_characters: base.file_size };
+          },
+        },
+        { method: "PATCH", path: "/api/projects/1/documents/8", body: () => ({ ...base, role: "update" }) },
+        { method: "GET", path: "/api/projects/1/documents/8", body: () => documents[0] ?? base },
+      ],
+    });
+    const { container } = render(
+      <ProjectPage
+        user={makeUser()}
+        project={makeProject({ id: 1, title: "Payments", expert: "requirement" })}
+        initialView="files"
+        onBack={() => undefined}
+        onProjectUpdated={() => undefined}
+      />,
+    );
+
+    const baseZone = await screen.findByRole("region", { name: "Base requirement set" });
+    expect(within(baseZone).getByText(/Upload the user requirement document/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add update" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Add file" })).not.toBeInTheDocument();
+
+    await userEvent.click(within(baseZone).getByRole("button", { name: "Add base file" }));
+    await userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, fileOfSize("urs.md", 2048));
+
+    const upload = api.calls.find((call) => call.method === "POST" && call.path === "/api/projects/1/documents");
+    expect((upload?.body as FormData).get("role")).toBe("base");
+    expect(await within(baseZone).findByText("urs.md")).toBeInTheDocument();
+    expect(within(baseZone).getByText("Base")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add update" })).toBeEnabled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Move urs.md to updates" }));
+    expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/documents/8", body: { role: "update" } });
+    expect(await within(screen.getByRole("region", { name: "Updates" })).findByText("urs.md")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add update" })).toBeDisabled();
+  });
+});
+
 describe("processing stages", () => {
   it.each([
     { stage: "concepts", label: "Extracting concepts..." },

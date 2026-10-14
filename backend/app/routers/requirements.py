@@ -36,6 +36,10 @@ from ..schemas.requirement import (
     QuestionsResponse,
     RequirementVersionDetail,
     RequirementVersionSummary,
+    ReviewResponse,
+    DocumentReview,
+    ReviewItem,
+    ReviewLink,
     PendingChanges,
     CommitRequest,
     RequirementAnswerResponse,
@@ -79,6 +83,43 @@ def get_requirements(project_id: int, user: dict = Depends(current_user)) -> Req
         requirements=[RequirementResponse(**row) for row in list_project_requirements(project_id, user["id"])],
         documents=_documents(project_id, user["id"]),
     )
+
+
+OUTCOME_RANK = {"contradiction": 0, "duplicate": 1, "refinement": 2}
+
+
+def _ref(row: dict) -> RequirementRefResponse:
+    return RequirementRefResponse(id=row["id"], code=row["code"], title=row["title"], kind=row["kind"], feature=row["feature"], filename=row["filename"])
+
+
+@router.get("/review", response_model=ReviewResponse)
+def get_review(project_id: int, user: dict = Depends(current_user)) -> ReviewResponse:
+    _verify_project_access(project_id, user["id"])
+    documents = _documents(project_id, user["id"])
+    rows = list_project_requirements(project_id, user["id"])
+    by_id = {row["id"]: row for row in rows}
+    links = list_requirement_links(project_id, user["id"])
+    reviews = []
+    for doc in documents:
+        if doc.role != "update":
+            continue
+        items = []
+        for row in rows:
+            if row["document_id"] != doc.document_id:
+                continue
+            own = []
+            for link in links:
+                other_id = link["target_id"] if link["source_id"] == row["id"] else link["source_id"] if link["target_id"] == row["id"] else None
+                other = by_id.get(other_id) if other_id is not None else None
+                if other is None or other["document_id"] == doc.document_id:
+                    continue
+                own.append(ReviewLink(link=RequirementLinkResponse(**link), other=_ref(other)))
+            own.sort(key=lambda entry: OUTCOME_RANK[entry.link.relation])
+            outcome = own[0].link.relation if own else "new"
+            items.append(ReviewItem(requirement=RequirementResponse(**row), outcome=outcome, reviewed=all(entry.link.resolution for entry in own), links=own))
+        items.sort(key=lambda item: (OUTCOME_RANK.get(item.outcome, 3), item.requirement.position, item.requirement.id))
+        reviews.append(DocumentReview(document_id=doc.document_id, filename=doc.filename, status=doc.status, total=len(items), reviewed=sum(1 for item in items if item.reviewed), items=items))
+    return ReviewResponse(base=[doc for doc in documents if doc.role == "base"], documents=reviews)
 
 
 def _attachment(stem: str, extension: str, body: str, media_type: str) -> Response:

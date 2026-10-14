@@ -1,6 +1,7 @@
 import logging
 
 from ..database import (
+    base_documents,
     count_processing_documents,
     count_unanalysed_requirements,
     count_unsorted_concepts,
@@ -110,6 +111,11 @@ def after_analysis(project_id: int, user_id: int, label: str = "") -> None:
     link_when_idle(project_id, user_id)
     from .requirement_history_service import record_initial_version
 
+    bases = base_documents(project_id)
+    if bases:
+        if any(doc["status"] == "processing" for doc in bases) or not any(doc["status"] == "ready" for doc in bases):
+            return
+        label = "Base: " + ", ".join(doc["filename"] for doc in bases if doc["status"] == "ready")
     record_initial_version(project_id, user_id, label)
 
 
