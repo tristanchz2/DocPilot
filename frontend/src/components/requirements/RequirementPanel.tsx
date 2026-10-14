@@ -9,6 +9,7 @@ import type {
   RequirementLinks,
   RequirementList,
   RequirementNoteResult,
+  RequirementRef,
   RequirementRelation,
   Resolution,
   ReviewOutcome,
@@ -110,6 +111,9 @@ export function RequirementPanel({
   const [links, setLinks] = React.useState<RequirementLinks>(EMPTY_LINKS);
   const [quality, setQuality] = React.useState<QualityReport | null>(null);
   const [review, setReview] = React.useState<ReviewResponse | null>(null);
+  const [hoverId, setHoverId] = React.useState<number | null>(null);
+  const [related, setRelated] = React.useState<number | null>(null);
+  const [similar, setSimilar] = React.useState<Record<number, RequirementRef[] | "loading">>({});
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
   const [tab, setTab] = React.useState<Tab>("list");
@@ -184,6 +188,7 @@ export function RequirementPanel({
       setTab("list");
       setKind("all");
       setQuery("");
+      setRelated(null);
       const groupId = target.status === "superseded" ? SUPERSEDED_ID : target.document_id ?? NOTES_ID;
       setCollapsed((current) => current.filter((entry) => entry !== groupId));
       setOpenId(id);
@@ -191,6 +196,22 @@ export function RequirementPanel({
     },
     [data.requirements]
   );
+
+  React.useEffect(() => {
+    if (related === null) return;
+    let cancelled = false;
+    setSimilar((current) => (current[related] ? current : { ...current, [related]: "loading" }));
+    apiRequest<RequirementRef[]>(`/api/projects/${projectId}/requirements/${related}/similar`)
+      .then((found) => {
+        if (!cancelled) setSimilar((current) => ({ ...current, [related]: found }));
+      })
+      .catch(() => {
+        if (!cancelled) setSimilar((current) => ({ ...current, [related]: [] }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [related, projectId]);
 
   React.useEffect(() => {
     if (!focus || focus.nonce === focused.current || !data.requirements.length) return;
@@ -425,6 +446,10 @@ export function RequirementPanel({
   }
 
   const byId = React.useMemo(() => new Map(data.requirements.map((requirement) => [requirement.id, requirement])), [data.requirements]);
+  React.useEffect(() => {
+    setSimilar({});
+  }, [links.links]);
+
   const linksOf = React.useMemo(() => {
     const index = new Map<number, RequirementLink[]>();
     for (const link of links.links) {
@@ -475,13 +500,31 @@ export function RequirementPanel({
     return RELATION_ORDER.find((relation) => own.some((link) => link.relation === relation)) ?? null;
   }
 
+  function chipLabel(requirement: Requirement, other: Requirement) {
+    if (!other.code) return short(other);
+    const shared = other.code.toLowerCase() === requirement.code.toLowerCase() || data.requirements.filter((entry) => entry.code.toLowerCase() === other.code.toLowerCase()).length > 1;
+    return shared ? `${other.code} ${other.title}` : other.code;
+  }
+
+  function chipsOf(requirement: Requirement): { link: RequirementLink; other: Requirement }[] {
+    return (linksOf.get(requirement.id) ?? [])
+      .map((link) => ({ link, other: byId.get(link.source_id === requirement.id ? link.target_id : link.source_id) }))
+      .filter((entry): entry is { link: RequirementLink; other: Requirement } => Boolean(entry.other))
+      .sort((a, b) => Number(Boolean(a.link.resolution)) - Number(Boolean(b.link.resolution)) || RELATION_ORDER.indexOf(a.link.relation) - RELATION_ORDER.indexOf(b.link.relation));
+  }
+
   const noteForm = (link: RequirementLink) =>
     noteFor?.id === link.id ? (
       <form
         className="req-note-form"
         onSubmit={(event) => {
           event.preventDefault();
-          resolve(link, link.resolution ?? "", noteFor.text.trim());
+          const text = noteFor.text.trim();
+          if (text === (link.resolution_note ?? "")) {
+            setNoteFor(null);
+            return;
+          }
+          resolve(link, link.resolution ?? "", text);
         }}
       >
         <input
@@ -493,6 +536,9 @@ export function RequirementPanel({
           autoFocus
         />
         <button type="submit">Save</button>
+        <button type="button" className="secondary" onClick={() => setNoteFor(null)}>
+          Skip
+        </button>
       </form>
     ) : null;
 
@@ -511,14 +557,216 @@ export function RequirementPanel({
     </div>
   );
 
+  function renderRow(requirement: Requirement) {
+    const open = openId === requirement.id;
+    const loaded = passages[requirement.id];
+    const showing = shown.includes(requirement.id);
+    const own = linksOf.get(requirement.id) ?? [];
+    const issues = issuesOf.get(requirement.id) ?? [];
+    const chips = chipsOf(requirement);
+    return (
+      <li
+        key={requirement.id}
+        className={`req-item ${open ? "open" : ""} ${requirement.status === "superseded" ? "superseded" : ""} ${hoverId === requirement.id ? "hinted" : ""}`}
+        ref={(element) => {
+          if (element) rows.current.set(requirement.id, element);
+          else rows.current.delete(requirement.id);
+        }}
+      >
+        <button type="button" className="req-row" aria-expanded={open} onClick={() => setOpenId(open ? null : requirement.id)}>
+          {requirement.code ? (
+            <code className="req-code">{requirement.code}</code>
+          ) : (
+            requirement.source === "note" && <code className="req-code note">note</code>
+          )}
+          <span className="req-title">{requirement.title}</span>
+          {requirement.status === "superseded" && (
+            <span className="req-superseded">superseded by {supersederLabel(requirement, byId.get(requirement.superseded_by ?? -1))}</span>
+          )}
+          {requirement.source === "note" && changes?.pending_note_ids.includes(requirement.id) && <span className="req-uncommitted">uncommitted</span>}
+          {issues.length > 0 && (
+            <span className={`req-flag quality ${issues.some((issue) => issue.severity === "high") ? "high" : "low"}`} title={plural(issues.length, "wording issue")}>
+              {issues.length}
+            </span>
+          )}
+          <span className={`req-kind ${requirement.kind}`}>{KIND_LABELS[requirement.kind]}</span>
+        </button>
+        {chips.length > 0 && (
+          <div className="req-chips" role="group" aria-label={`Relations of ${label(requirement)}`}>
+            {chips.slice(0, 3).map(({ link, other }) => (
+              <button
+                type="button"
+                key={link.id}
+                className={`req-chip ${link.relation} ${link.resolution ? "decided" : ""}`}
+                title={link.resolution ? decisionText(link, byId.get(link.source_id), byId.get(link.target_id)) : link.explanation}
+                onMouseEnter={() => setHoverId(other.id)}
+                onMouseLeave={() => setHoverId(null)}
+                onFocus={() => setHoverId(other.id)}
+                onBlur={() => setHoverId(null)}
+                onClick={() => (related !== null ? setRelated(other.id) : jumpTo(other.id))}
+              >
+                <span className="req-chip-verb">{relationOf(requirement, link)}</span> {chipLabel(requirement, other)}
+              </button>
+            ))}
+            {chips.length > 3 && (
+              <button type="button" className="req-chip more" onClick={() => setRelated(requirement.id)}>
+                +{chips.length - 3} more
+              </button>
+            )}
+          </div>
+        )}
+        {open && (
+          <div className="req-detail">
+            <p className="req-text">{requirement.text}</p>
+            {(requirement.feature || requirement.priority) && (
+              <div className="req-meta">
+                {requirement.feature && <span>{requirement.feature}</span>}
+                {requirement.priority && <span>{requirement.priority} priority</span>}
+              </div>
+            )}
+            {requirement.status !== "superseded" && related !== requirement.id && (
+              <div className="req-impact">
+                <span>{own.length ? `Changing this touches ${plural(own.length, "requirement")}.` : "No recorded relations yet."}</span>
+                <button type="button" onClick={() => setRelated(requirement.id)}>
+                  Show related
+                </button>
+              </div>
+            )}
+            {issues.length > 0 && (
+              <ul className="req-issues" aria-label="Wording issues">
+                {issues.map((issue) => (
+                  <li key={issue.rule} className={issue.severity}>
+                    <b>{RULE_LABELS[issue.rule] ?? issue.rule}</b> {issue.detail}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {own.length > 0 && (
+              <ul className="req-relations" aria-label="Relations">
+                {own.map((link) => {
+                  const otherId = link.source_id === requirement.id ? link.target_id : link.source_id;
+                  return (
+                    <li key={link.id} className={`${link.relation} ${link.resolution ? "decided" : ""}`}>
+                      <button type="button" onClick={() => jumpTo(otherId)}>
+                        <span className={`req-relation ${link.relation}`}>{relationOf(requirement, link)}</span>{" "}
+                        {label(byId.get(otherId))}
+                      </button>
+                      {link.resolution ? (
+                        <span>
+                          {decisionText(link, byId.get(link.source_id), byId.get(link.target_id))}
+                          {link.resolution_note ? ` · ${link.resolution_note}` : ""}
+                        </span>
+                      ) : (
+                        link.explanation && <span>{link.explanation}</span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <div className="study-sources">
+              {requirement.source === "note" ? (
+                <button type="button" onClick={() => removeNote(requirement, true)}>
+                  Remove note
+                </button>
+              ) : (
+                <button type="button" onClick={() => togglePassages(requirement)}>
+                  {showing ? "Hide passage" : "Show passage"}
+                </button>
+              )}
+              {showing && loaded === "loading" && <p className="study-summary">Loading passage…</p>}
+              {showing &&
+                Array.isArray(loaded) &&
+                loaded.map((chunk) => (
+                  <p className="study-passage" key={chunk.id}>
+                    <small>
+                      {chunk.filename} · chunk #{chunk.chunk_index}
+                    </small>
+                    {chunk.content}
+                  </p>
+                ))}
+            </div>
+          </div>
+        )}
+      </li>
+    );
+  }
+
   const baseDocs = review?.base ?? [];
   const baseCount = baseDocs.reduce((sum, doc) => sum + doc.count, 0);
   const unreviewed = review ? review.documents.reduce((sum, doc) => sum + doc.total - doc.reviewed, 0) : 0;
+
+  const centre = related !== null ? byId.get(related) : undefined;
+  const focusView = centre
+    ? (() => {
+        const ownLinks = linksOf.get(centre.id) ?? [];
+        const linkedIds = new Set(ownLinks.map((link) => (link.source_id === centre.id ? link.target_id : link.source_id)));
+        const groups = RELATION_ORDER.map((relation) => ({
+          relation,
+          items: ownLinks
+            .filter((link) => link.relation === relation)
+            .map((link) => byId.get(link.source_id === centre.id ? link.target_id : link.source_id))
+            .filter((entry): entry is Requirement => Boolean(entry)),
+        })).filter((group) => group.items.length > 0);
+        const sameFeature = centre.feature
+          ? active.filter((entry) => entry.id !== centre.id && !linkedIds.has(entry.id) && entry.feature === centre.feature)
+          : [];
+        const suggestions = similar[centre.id];
+        const shownIds = new Set([centre.id, ...linkedIds, ...sameFeature.map((entry) => entry.id)]);
+        const similarRows = Array.isArray(suggestions)
+          ? suggestions.map((ref) => byId.get(ref.id)).filter((entry): entry is Requirement => Boolean(entry) && !shownIds.has(entry!.id))
+          : [];
+        return (
+          <>
+            <nav className="req-crumb" aria-label="Breadcrumb">
+              <button type="button" onClick={() => setRelated(null)}>
+                All requirements
+              </button>
+              <span>Related to {label(centre)}</span>
+            </nav>
+            <ul className="req-list focus">{renderRow(centre)}</ul>
+            {groups.length === 0 && sameFeature.length === 0 && (
+              <p className="study-summary">No recorded relation touches this requirement. Suggestions below come from wording alone.</p>
+            )}
+            {groups.map((group) => (
+              <section className="req-section" key={group.relation} aria-label={RELATION_LABELS[group.relation]}>
+                <h3 className="req-section-title">
+                  {RELATION_LABELS[group.relation]} <b>{group.items.length}</b>
+                </h3>
+                <ul className="req-list">{group.items.map(renderRow)}</ul>
+              </section>
+            ))}
+            {sameFeature.length > 0 && (
+              <section className="req-section" aria-label="Same feature">
+                <h3 className="req-section-title">
+                  Same feature · {centre.feature} <b>{sameFeature.length}</b>
+                </h3>
+                <ul className="req-list">{sameFeature.map(renderRow)}</ul>
+              </section>
+            )}
+            <section className="req-section" aria-label="Similar wording">
+              <h3 className="req-section-title">
+                Similar wording <b>{similarRows.length}</b> <small>suggestions, not checked relations</small>
+              </h3>
+              {suggestions === "loading" || suggestions === undefined ? (
+                <p className="study-summary">Looking for requirements that read like this one…</p>
+              ) : similarRows.length ? (
+                <ul className="req-list">{similarRows.map(renderRow)}</ul>
+              ) : (
+                <p className="study-summary">No other requirement reads like this one.</p>
+              )}
+            </section>
+          </>
+        );
+      })()
+    : null;
 
   const listView = loading ? (
     <p className="study-summary">Loading requirements…</p>
   ) : total === 0 ? (
     processing.length === 0 && emptyBlock
+  ) : focusView ? (
+    focusView
   ) : (
     <>
       {baseDocs.length > 0 && (
@@ -619,113 +867,7 @@ export function RequirementPanel({
             </button>
             {!isCollapsed && (
               <ul className="req-list">
-                {items.map((requirement) => {
-                  const open = openId === requirement.id;
-                  const loaded = passages[requirement.id];
-                  const showing = shown.includes(requirement.id);
-                  const flag = worst(requirement);
-                  const own = linksOf.get(requirement.id) ?? [];
-                  const issues = issuesOf.get(requirement.id) ?? [];
-                  return (
-                    <li
-                      key={requirement.id}
-                      className={`req-item ${open ? "open" : ""} ${requirement.status === "superseded" ? "superseded" : ""}`}
-                      ref={(element) => {
-                        if (element) rows.current.set(requirement.id, element);
-                        else rows.current.delete(requirement.id);
-                      }}
-                    >
-                      <button type="button" className="req-row" aria-expanded={open} onClick={() => setOpenId(open ? null : requirement.id)}>
-                        {requirement.code ? (
-                          <code className="req-code">{requirement.code}</code>
-                        ) : (
-                          requirement.source === "note" && <code className="req-code note">note</code>
-                        )}
-                        <span className="req-title">{requirement.title}</span>
-                        {requirement.status === "superseded" && (
-                          <span className="req-superseded">superseded by {supersederLabel(requirement, byId.get(requirement.superseded_by ?? -1))}</span>
-                        )}
-                        {requirement.source === "note" && changes?.pending_note_ids.includes(requirement.id) && <span className="req-uncommitted">uncommitted</span>}
-                        {issues.length > 0 && (
-                          <span className={`req-flag quality ${issues.some((issue) => issue.severity === "high") ? "high" : "low"}`} title={plural(issues.length, "wording issue")}>
-                            {issues.length}
-                          </span>
-                        )}
-                        {flag && (
-                          <span className={`req-flag ${flag}`} title={plural(own.length, "relation")}>
-                            {own.length}
-                          </span>
-                        )}
-                        <span className={`req-kind ${requirement.kind}`}>{KIND_LABELS[requirement.kind]}</span>
-                      </button>
-                      {open && (
-                        <div className="req-detail">
-                          <p className="req-text">{requirement.text}</p>
-                          {(requirement.feature || requirement.priority) && (
-                            <div className="req-meta">
-                              {requirement.feature && <span>{requirement.feature}</span>}
-                              {requirement.priority && <span>{requirement.priority} priority</span>}
-                            </div>
-                          )}
-                          {issues.length > 0 && (
-                            <ul className="req-issues" aria-label="Wording issues">
-                              {issues.map((issue) => (
-                                <li key={issue.rule} className={issue.severity}>
-                                  <b>{RULE_LABELS[issue.rule] ?? issue.rule}</b> {issue.detail}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                          {own.length > 0 && (
-                            <ul className="req-relations" aria-label="Relations">
-                              {own.map((link) => {
-                                const otherId = link.source_id === requirement.id ? link.target_id : link.source_id;
-                                return (
-                                  <li key={link.id} className={`${link.relation} ${link.resolution ? "decided" : ""}`}>
-                                    <button type="button" onClick={() => jumpTo(otherId)}>
-                                      <span className={`req-relation ${link.relation}`}>{relationOf(requirement, link)}</span>{" "}
-                                      {label(byId.get(otherId))}
-                                    </button>
-                                    {link.resolution ? (
-                                      <span>
-                                        {decisionText(link, byId.get(link.source_id), byId.get(link.target_id))}
-                                        {link.resolution_note ? ` · ${link.resolution_note}` : ""}
-                                      </span>
-                                    ) : (
-                                      link.explanation && <span>{link.explanation}</span>
-                                    )}
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          )}
-                          <div className="study-sources">
-                            {requirement.source === "note" ? (
-                              <button type="button" onClick={() => removeNote(requirement, true)}>
-                                Remove note
-                              </button>
-                            ) : (
-                              <button type="button" onClick={() => togglePassages(requirement)}>
-                                {showing ? "Hide passage" : "Show passage"}
-                              </button>
-                            )}
-                            {showing && loaded === "loading" && <p className="study-summary">Loading passage…</p>}
-                            {showing &&
-                              Array.isArray(loaded) &&
-                              loaded.map((chunk) => (
-                                <p className="study-passage" key={chunk.id}>
-                                  <small>
-                                    {chunk.filename} · chunk #{chunk.chunk_index}
-                                  </small>
-                                  {chunk.content}
-                                </p>
-                              ))}
-                          </div>
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
+                {items.map(renderRow)}
               </ul>
             )}
           </section>
@@ -792,6 +934,17 @@ export function RequirementPanel({
                               <button type="button" onClick={() => jumpTo(requirement.id)}>
                                 {requirement.code && <code className="req-code">{requirement.code}</code>} {requirement.title}
                               </button>
+                              {chipsOf(requirement).length > 0 && (
+                                <span className="req-feature-chips">
+                                  {chipsOf(requirement)
+                                    .slice(0, 2)
+                                    .map(({ link, other }) => (
+                                      <span key={link.id} className={`req-chip static ${link.relation} ${link.resolution ? "decided" : ""}`} title={link.explanation}>
+                                        <span className="req-chip-verb">{relationOf(requirement, link)}</span> {chipLabel(requirement, other)}
+                                      </span>
+                                    ))}
+                                </span>
+                              )}
                             </li>
                           ))}
                       </ul>
@@ -1168,11 +1321,6 @@ export function RequirementPanel({
               {quality && quality.flagged > 0 && <span className="req-tab-badge soft">{quality.flagged}</span>}
             </button>
           </div>
-          {tab === "list" && total > 0 && pending.length > 0 && !busy && (
-            <button type="button" className="req-analyse" onClick={analyse} disabled={analysing}>
-              {analyseLabel}
-            </button>
-          )}
         </div>
       </PanelHeader>
       <div className="req-body">
@@ -1213,6 +1361,14 @@ export function RequirementPanel({
           <div className="req-progress" role="status">
             <span className="req-progress-dot" aria-hidden="true" />
             Extracting requirements from {processing.length === 1 ? processing[0].filename : plural(processing.length, "file")}…
+          </div>
+        )}
+        {tab === "list" && total > 0 && pending.length > 0 && !busy && (
+          <div className="req-notice" role="status">
+            {plural(pending.length, "file")} not analysed yet: {pending.map((doc) => doc.filename).join(", ")}
+            <button type="button" onClick={analyse} disabled={analysing}>
+              {analyseLabel}
+            </button>
           </div>
         )}
         {tab === "list" &&

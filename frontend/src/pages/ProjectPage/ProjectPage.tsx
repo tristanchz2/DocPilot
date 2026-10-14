@@ -507,7 +507,7 @@ export function ProjectPage({
   }
 
   function clampPanelWidth(proposed: number, widths = panelWidths) {
-    const minimum = 280;
+    const minimum = 420;
     const availableWidth = projectGrid.current?.clientWidth ?? 1200;
     // Left navigation is 56px, panel-resizer is 12px, grid padding is 24px, minimum chat panel is 360px
     const maximum = Math.max(minimum, availableWidth - 56 - 12 - 24 - 360);
@@ -897,7 +897,7 @@ export function ProjectPage({
                   role="separator"
                   aria-label="Resize study panel"
                   aria-orientation="vertical"
-                  aria-valuemin={280}
+                  aria-valuemin={420}
                   aria-valuenow={panelWidths.right}
                   tabIndex={0}
                   onPointerDown={(event) => startResize("right", event)}

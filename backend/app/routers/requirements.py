@@ -20,6 +20,7 @@ from ..database import (
     list_project_requirements,
     list_requirement_documents,
     list_project_requirement_rows,
+    embedding_neighbours,
     list_requirement_links,
     reset_requirement_analysis,
     resolve_requirement_link,
@@ -56,6 +57,7 @@ from ..schemas.requirement import (
 )
 from ..services.analysis_service import LINK_ERRORS, LINKING, analysis_kind, reanalyse_documents, run_link_analysis
 from ..services.requirement_chat_service import answer_question
+from ..services.requirement_link_service import words
 from ..services.requirement_note_service import add_note
 from ..services.requirement_history_service import commit_changes, discard_changes, pending_changes, version_counts
 from ..services.requirement_quality_service import quality_report, stakeholder_questions
@@ -348,6 +350,45 @@ def remove_note(project_id: int, requirement_id: int, user: dict = Depends(curre
     if not delete_requirement_note(requirement_id, project_id, user["id"]):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{requirement_id}/similar", response_model=list[RequirementRefResponse])
+def get_similar(project_id: int, requirement_id: int, user: dict = Depends(current_user)) -> list[RequirementRefResponse]:
+    _verify_project_access(project_id, user["id"])
+    if not find_requirement(requirement_id, project_id, user["id"]):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Requirement not found")
+    rows = [row for row in list_project_requirement_rows(project_id) if row["status"] == "active"]
+    by_id = {row["id"]: row for row in rows}
+    target = by_id.get(requirement_id)
+    if not target:
+        return []
+    linked = set()
+    for link in list_requirement_links(project_id, user["id"]):
+        if requirement_id in (link["source_id"], link["target_id"]):
+            linked.add(link["source_id"])
+            linked.add(link["target_id"])
+    candidates = []
+    if target["embedded"]:
+        candidates.extend(embedding_neighbours(project_id, requirement_id, 8))
+    own = words(target["text"]) | words(target["title"])
+    scored = []
+    for row in rows:
+        if row["id"] == requirement_id or not own:
+            continue
+        other = words(row["text"]) | words(row["title"])
+        shared = own & other
+        score = len(shared) / len(own | other) if other else 0.0
+        if len(shared) >= 2 and score >= 0.15:
+            scored.append((score, -row["id"], row["id"]))
+    candidates.extend(entry[2] for entry in sorted(scored, reverse=True)[:5])
+    chosen = []
+    for candidate in candidates:
+        if candidate == requirement_id or candidate in linked or candidate in chosen or candidate not in by_id:
+            continue
+        chosen.append(candidate)
+        if len(chosen) >= 6:
+            break
+    return [_ref(by_id[candidate]) for candidate in chosen]
 
 
 @router.get("/{requirement_id}/chunks", response_model=list[RequirementChunkResponse])

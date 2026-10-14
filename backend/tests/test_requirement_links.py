@@ -146,6 +146,28 @@ def test_a_contradiction_can_be_decided_and_the_decision_survives_a_recheck(sign
     assert signed_in.patch(f"/api/projects/{project_id}/requirements/links/{kept['id']}", json={"resolution": "both"}).status_code == 404
 
 
+def test_similar_wording_suggests_requirements_that_are_not_linked_yet(signed_in, link_model, other_user):
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "payments.md", SRS_A)
+    upload(signed_in, project_id, "addendum.md", SRS_B)
+    named = requirements(signed_in, project_id)
+    note = signed_in.post(f"/api/projects/{project_id}/requirements/notes", json={"text": "Refund requests are allowed only within 14 days of the purchase date.", "kind": "business_rule"}).json()["requirement"]
+    refund = named[("payments.md", "BR1")]["id"]
+    card = named[("payments.md", "FR1")]["id"]
+
+    similar = signed_in.get(f"/api/projects/{project_id}/requirements/{refund}/similar")
+    assert similar.status_code == 200, similar.text
+    assert [row["id"] for row in similar.json()] == [note["id"]]
+
+    for_card = signed_in.get(f"/api/projects/{project_id}/requirements/{card}/similar").json()
+    assert named[("addendum.md", "FR1")]["id"] not in [row["id"] for row in for_card]
+    assert signed_in.get(f"/api/projects/{project_id}/requirements/999999/similar").status_code == 404
+
+    other_user()
+
+    assert signed_in.get(f"/api/projects/{project_id}/requirements/{refund}/similar").status_code == 404
+
+
 def test_open_relations_of_a_superseded_requirement_are_set_aside_with_it(signed_in, link_model):
     project_id = create_project(signed_in)
     upload(signed_in, project_id, "payments.md", SRS_A)

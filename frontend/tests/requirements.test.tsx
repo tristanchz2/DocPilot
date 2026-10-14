@@ -139,7 +139,7 @@ describe("requirement panel", () => {
 
     const tab = await screen.findByRole("tab", { name: /Conflicts/ });
     expect(tab).toHaveTextContent("1");
-    expect(screen.getAllByTitle("1 relation")).toHaveLength(4);
+    expect(screen.getAllByRole("group", { name: /^Relations of/ })).toHaveLength(4);
     await userEvent.click(tab);
 
     const contradictions = screen.getByRole("region", { name: "Contradictions" });
@@ -151,6 +151,45 @@ describe("requirement panel", () => {
     expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("Refund approval statement.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /is refined by|contradicts NFR1 Checkout latency/ })).toBeInTheDocument();
+  });
+
+  it("shows relation chips on each row and explores a requirement's neighbourhood", async () => {
+    const links = {
+      links: [
+        { id: 9, source_id: 2, target_id: 4, relation: "contradiction" as const, explanation: "Two seconds versus five.", resolution: "", resolution_note: "", resolved_at: null, created_at: "2026-10-13T08:00:00Z" },
+        { id: 10, source_id: 1, target_id: 3, relation: "duplicate" as const, explanation: "", resolution: "both", resolution_note: "", resolved_at: "2026-10-14T08:00:00Z", created_at: "2026-10-13T08:00:00Z" },
+      ],
+      pending: 0,
+      running: false,
+      error: "",
+    };
+    const api = renderPanel(
+      [{ method: "GET", path: "/api/projects/1/requirements/2/similar", body: [{ id: 3, code: "BR1", title: "Refund window", kind: "business_rule", feature: "", filename: "payments-srs.md" }] }],
+      undefined,
+      links
+    );
+
+    const chips = await screen.findByRole("group", { name: "Relations of NFR1 Checkout latency" });
+    const chip = within(chips).getByRole("button", { name: /contradicts Refund approval/ });
+    expect(within(screen.getByRole("group", { name: "Relations of FR1 Card payment" })).getByRole("button", { name: /duplicates BR1/ })).toHaveClass("decided");
+    const refundRow = screen.getByRole("button", { name: /^Refund approval/ }).closest("li");
+    await userEvent.hover(chip);
+    expect(refundRow).toHaveClass("hinted");
+    await userEvent.unhover(chip);
+    expect(refundRow).not.toHaveClass("hinted");
+
+    await userEvent.click(screen.getByRole("button", { name: /^NFR1\s*Checkout latency/ }));
+    expect(screen.getByText("Changing this touches 1 requirement.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show related" }));
+
+    expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent("Related to NFR1 Checkout latency");
+    expect(within(screen.getByRole("region", { name: "Contradictions" })).getByRole("button", { name: /^Refund approval/ })).toBeInTheDocument();
+    expect(within(await screen.findByRole("region", { name: "Similar wording" })).getByText("Refund window")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "payments-srs.md" })).not.toBeInTheDocument();
+    expect(api.calls).toContainEqual({ method: "GET", path: "/api/projects/1/requirements/2/similar", body: undefined });
+
+    await userEvent.click(screen.getByRole("button", { name: "All requirements" }));
+    expect(await screen.findByRole("region", { name: "payments-srs.md" })).toBeInTheDocument();
   });
 
   it("records a decision on a contradiction and can reopen it", async () => {
@@ -173,6 +212,15 @@ describe("requirement panel", () => {
     expect(screen.queryByRole("region", { name: "Contradictions" })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Conflicts/ })).not.toHaveTextContent("1");
 
+    const patches = () => api.calls.filter((call) => call.method === "PATCH").length;
+    const before = patches();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(patches()).toBe(before);
+    expect(screen.queryByLabelText("Decision note")).not.toBeInTheDocument();
+    await userEvent.click(within(decidedSection).getByRole("button", { name: "Add note" }));
+    await userEvent.click(screen.getByRole("button", { name: "Skip" }));
+    expect(screen.queryByLabelText("Decision note")).not.toBeInTheDocument();
+    await userEvent.click(within(decidedSection).getByRole("button", { name: "Add note" }));
     state = { ...decided, resolution_note: "Finance agreed." };
     await userEvent.type(screen.getByLabelText("Decision note"), "Finance agreed.{Enter}");
     expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/requirements/links/9", body: { resolution: "keep_source", note: "Finance agreed." } });
