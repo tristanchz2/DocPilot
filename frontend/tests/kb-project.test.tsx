@@ -56,12 +56,11 @@ describe("ProjectPage LLM & File System Navigation", () => {
     await userEvent.click(fsBtn);
 
     expect(fsBtn).toHaveAttribute("aria-selected", "true");
-    // Verify top-left "Add file" button
-    expect(screen.getByRole("button", { name: "Add file" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add files" })).toBeInTheDocument();
     // Verify top-right filter input
     expect(screen.getByPlaceholderText("Filter...")).toBeInTheDocument();
     // Empty message
-    expect(await screen.findByText(/No files yet/i)).toBeInTheDocument();
+    expect(await screen.findByText(/No activated documents yet/i)).toBeInTheDocument();
   });
 
   it("allows uploading files and switching back to LLM", async () => {

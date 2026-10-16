@@ -71,7 +71,7 @@ def test_the_first_analysis_is_the_initial_version_and_later_changes_wait_for_a_
     first = upload(signed_in, project_id, "payments.md", SRS_A)
 
     listed = versions(signed_in, project_id)
-    assert [(entry["number"], entry["trigger"], entry["label"]) for entry in listed] == [(1, "initial", "payments.md analysed")]
+    assert [(entry["number"], entry["trigger"], entry["label"]) for entry in listed] == [(1, "initial", "Base: payments.md")]
     assert listed[0]["counts"] == {"requirements": 2, "superseded": 0, "added": 2, "removed": 0, "changed": 0, "links_added": 0, "decided": 0}
     assert changes(signed_in, project_id)["total"] == 0
 

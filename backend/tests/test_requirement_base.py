@@ -52,9 +52,9 @@ def review(client, project_id: int) -> dict:
     return response.json()
 
 
-def test_a_base_document_becomes_version_one_and_updates_are_reviewed_against_it(signed_in, link_model):
+def test_files_added_before_the_first_version_form_the_base_and_later_files_are_reviewed(signed_in, link_model):
     project_id = create_project(signed_in)
-    base = upload(signed_in, project_id, "urs.md", SRS_BASE, role="base")
+    base = upload(signed_in, project_id, "urs.md", SRS_BASE)
     assert base["role"] == "base"
     assert [doc["role"] for doc in signed_in.get(f"/api/projects/{project_id}/documents").json()] == ["base"]
     listed = versions(signed_in, project_id)
@@ -93,8 +93,9 @@ def test_a_base_document_becomes_version_one_and_updates_are_reviewed_against_it
 
 def test_document_roles_can_be_changed_and_only_matter_for_requirement_projects(signed_in, link_model, concept_model):
     project_id = create_project(signed_in)
-    doc = upload(signed_in, project_id, "urs.md", SRS_BASE)
+    doc = upload(signed_in, project_id, "urs.md", SRS_BASE, role="update")
     assert doc["role"] == "update"
+    assert [entry["label"] for entry in versions(signed_in, project_id)] == ["urs.md analysed"]
     changed = signed_in.patch(f"/api/projects/{project_id}/documents/{doc['id']}", json={"role": "base"})
     assert changed.status_code == 200 and changed.json()["role"] == "base"
     assert signed_in.patch(f"/api/projects/{project_id}/documents/{doc['id']}", json={"role": "sideways"}).status_code == 422
@@ -107,8 +108,13 @@ def test_document_roles_can_be_changed_and_only_matter_for_requirement_projects(
     assert signed_in.patch(f"/api/projects/{academic}/documents/{notes['id']}", json={"role": "base"}).status_code == 400
 
 
-def test_without_a_base_the_first_analysed_file_still_opens_the_history(signed_in, link_model):
+def test_the_first_batch_waits_for_every_file_before_version_one(signed_in, link_model):
     project_id = create_project(signed_in)
-    upload(signed_in, project_id, "payments.md", SRS_BASE)
-    assert [entry["label"] for entry in versions(signed_in, project_id)] == ["payments.md analysed"]
-    assert review(signed_in, project_id)["base"] == []
+    first = upload(signed_in, project_id, "payments.md", SRS_BASE)
+    assert first["role"] == "base"
+    assert [entry["label"] for entry in versions(signed_in, project_id)] == ["Base: payments.md"]
+    later = upload(signed_in, project_id, "addendum.md", SRS_UPDATE)
+    assert later["role"] == "update"
+    assert [doc["filename"] for doc in review(signed_in, project_id)["base"]] == ["payments.md"]
+    assert [doc["filename"] for doc in review(signed_in, project_id)["documents"]] == ["addendum.md"]
+    assert signed_in.post(f"/api/projects/{project_id}/documents", files={"file": ("x.md", io.BytesIO(b"# x"), "text/markdown")}, data={"role": "sideways"}).status_code == 422

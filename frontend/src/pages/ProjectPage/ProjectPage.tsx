@@ -107,7 +107,6 @@ export function ProjectPage({
   const [activeChunkFile, setActiveChunkFile] = React.useState<ProjectSource | null>(null);
   const [retryingIds, setRetryingIds] = React.useState<number[]>([]);
   const fileInput = React.useRef<HTMLInputElement>(null);
-  const uploadRole = React.useRef<DocumentRole>("update");
   const projectGrid = React.useRef<HTMLDivElement>(null);
   const chatContentRef = React.useRef<HTMLDivElement>(null);
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
@@ -140,8 +139,7 @@ export function ProjectPage({
   );
   const isRequirement = expert === "requirement";
   const hasBase = sources.some((source) => source.role === "base");
-  const baseSources = filteredSources.filter((source) => source.role === "base");
-  const updateSources = filteredSources.filter((source) => source.role !== "base");
+  const laterCount = isRequirement ? sources.filter((source) => source.role !== "base").length : 0;
 
   const loadDocuments = React.useCallback(async () => {
     if (project.id === 0) return;
@@ -248,28 +246,11 @@ export function ProjectPage({
     onBack();
   }
 
-  function pickFiles(role: DocumentRole) {
-    uploadRole.current = role;
-    fileInput.current?.click();
-  }
-
-  async function changeRole(source: ProjectSource, role: DocumentRole) {
-    try {
-      const updated = await apiRequest<DocumentResponse>(`/api/projects/${project.id}/documents/${source.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ role }),
-      });
-      setSources((current) => current.map((item) => (item.id === source.id ? mapDocumentToSource(updated, item) : item)));
-    } catch (err) {
-      setSourceError(err instanceof Error ? err.message : "Couldn't change the file's role.");
-    }
-  }
-
-  async function addFiles(files: FileList | null, role: DocumentRole = uploadRole.current) {
+  async function addFiles(files: FileList | null) {
     if (!files?.length) return;
     const fileList = Array.from(files);
     if (fileInput.current) fileInput.current.value = "";
-    uploadRole.current = "update";
+    const role: DocumentRole = isRequirement && hasBase ? "update" : "base";
     const tooLarge = fileList.filter((file) => file.size > MAX_UPLOAD_BYTES);
     const accepted = fileList.filter((file) => file.size <= MAX_UPLOAD_BYTES);
     setSourceError(
@@ -325,7 +306,6 @@ export function ProjectPage({
     for (const { tempId, file } of optimisticList) {
       const formData = new FormData();
       formData.append("file", file);
-      if (expert === "requirement") formData.append("role", role);
       fetch(`${API_URL}/api/projects/${project.id}/documents`, {
         method: "POST",
         credentials: "include",
@@ -624,20 +604,6 @@ export function ProjectPage({
             source.meta
           )}
         </div>
-        {isRequirement && source.id > 0 && (
-          <button
-            type="button"
-            className="fs-card-move"
-            onClick={(e) => {
-              e.stopPropagation();
-              changeRole(source, source.role === "base" ? "update" : "base");
-            }}
-            aria-label={`Move ${source.name} to ${source.role === "base" ? "updates" : "base"}`}
-            title={source.role === "base" ? "Treat this file as an update" : "Treat this file as part of the base"}
-          >
-            {source.role === "base" ? "Move to updates" : "Move to base"}
-          </button>
-        )}
       </div>
     );
   }
@@ -928,17 +894,22 @@ export function ProjectPage({
         ) : (
           <section className="project-panel files-panel">
             <div className="fs-toolbar">
-              {isRequirement ? (
-                <span className="fs-toolbar-hint">{hasBase ? "Base set in place. Add updates to review them against it." : "Start with the base requirement set."}</span>
-              ) : (
+              <div className="fs-toolbar-lead">
                 <button
                   type="button"
                   className="fs-add-btn"
                   onClick={() => fileInput.current?.click()}
                 >
-                  Add file
+                  Add files
                 </button>
-              )}
+                {isRequirement && (
+                  <span className="fs-toolbar-hint">
+                    {hasBase
+                      ? `Files added now are reviewed against the base${laterCount ? ` · ${laterCount} added since version 1` : ""}.`
+                      : "Files added now form the base requirement set."}
+                  </span>
+                )}
+              </div>
               <div className="fs-filter">
                 <input
                   type="text"
@@ -981,88 +952,33 @@ export function ProjectPage({
               }}
               onDrop={(e) => {
                 e.preventDefault();
-                addFiles(e.dataTransfer.files, isRequirement && !hasBase ? "base" : "update");
+                addFiles(e.dataTransfer.files);
               }}
             >
               {sourcesLoading ? (
                 <div className="fs-empty">
                   <p>Loading files from storage...</p>
                 </div>
-              ) : isRequirement ? (
-                <div className="fs-zones">
-                  <section
-                    className={`fs-zone base ${hasBase ? "" : "empty"}`}
-                    aria-label="Base requirement set"
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      addFiles(e.dataTransfer.files, "base");
-                    }}
-                  >
-                    <header className="fs-zone-head">
-                      <div>
-                        <h3>Base requirement set</h3>
-                        <p>
-                          {hasBase
-                            ? "Updates are reviewed against these requirements. Version 1 of the history is this set."
-                            : "Upload the user requirement document (URS) here first. Its requirements become version 1."}
-                        </p>
-                      </div>
-                      <button type="button" className="fs-zone-add" onClick={() => pickFiles("base")}>
-                        Add base file
-                      </button>
-                    </header>
-                    {baseSources.length ? (
-                      <div className="fs-grid">{baseSources.map(renderCard)}</div>
-                    ) : (
-                      <p className="fs-zone-empty">{hasBase ? `No base file matches “${sourceQuery}”` : "Drop the URS here or use “Add base file”."}</p>
-                    )}
-                  </section>
-                  <section
-                    className={`fs-zone updates ${hasBase ? "" : "locked"}`}
-                    aria-label="Updates"
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (hasBase) addFiles(e.dataTransfer.files, "update");
-                    }}
-                  >
-                    <header className="fs-zone-head">
-                      <div>
-                        <h3>Updates</h3>
-                        <p>
-                          {hasBase
-                            ? "Addenda, SRS drafts and meeting notes. Each one is reviewed against the base before it is committed."
-                            : "Upload the base first. Every update is compared against it."}
-                        </p>
-                      </div>
-                      <button type="button" className="fs-zone-add" onClick={() => pickFiles("update")} disabled={!hasBase}>
-                        Add update
-                      </button>
-                    </header>
-                    {updateSources.length ? (
-                      <div className="fs-grid">{updateSources.map(renderCard)}</div>
-                    ) : hasBase ? (
-                      <p className="fs-zone-empty">{sourceQuery ? `No update matches “${sourceQuery}”` : "No updates yet."}</p>
-                    ) : null}
-                  </section>
-                </div>
               ) : filteredSources.length ? (
-                <div className="fs-grid">{filteredSources.map(renderCard)}</div>
+                <section className="fs-list" aria-label="Activated documents">
+                  <h3 className="fs-list-title">
+                    Activated documents <b>{filteredSources.length}</b>
+                  </h3>
+                  <div className="fs-grid">{filteredSources.map(renderCard)}</div>
+                </section>
               ) : (
                 <div className="fs-empty">
                   {sources.length ? (
                     <p>No files match “{sourceQuery}”</p>
                   ) : (
-                    <p>No files yet. Click "Add file" to upload.</p>
+                    <>
+                      <p>No activated documents yet. Add files to start.</p>
+                      {isRequirement && (
+                        <p className="fs-empty-hint">
+                          For a requirement project, start with the user requirement document (URS). Its requirements become version 1; files added later are reviewed against it.
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               )}

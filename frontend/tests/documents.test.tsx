@@ -60,7 +60,7 @@ describe("upload size limit", () => {
   it("keeps files over 50 MB out of the upload and says which ones", async () => {
     const api = mockUploads(makeDocument({ id: 8, filename: "small.pdf", content_type: "application/pdf" }));
     const { container } = renderFiles();
-    await screen.findByText(/No files yet/);
+    await screen.findByText(/No activated documents yet/);
 
     await userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, [
       fileOfSize("huge.pdf", 50 * 1024 * 1024 + 1),
@@ -142,10 +142,11 @@ describe("retrying a failed file", () => {
   });
 });
 
-describe("base and update zones", () => {
-  it("asks for the base first, uploads into it, and can move a file between zones", async () => {
+describe("activated documents", () => {
+  it("lists the files, marks the base for requirement projects, and uploads later files as updates", async () => {
     let documents: DocumentResponse[] = [];
     const base = makeDocument({ id: 8, filename: "urs.md", role: "base" });
+    const later = makeDocument({ id: 9, filename: "addendum.md", role: "update" });
     const api = mockApi({
       extra: [
         { method: "GET", path: "/api/projects/1/documents", body: () => documents },
@@ -154,12 +155,13 @@ describe("base and update zones", () => {
           path: "/api/projects/1/documents",
           status: 201,
           body: () => {
-            documents = [base];
-            return { success: true, document: { ...base, status: "processing", processing_stage: "preprocessing" }, total_chunks: 0, total_characters: base.file_size };
+            const next = documents.length ? later : base;
+            documents = [...documents, next];
+            return { success: true, document: { ...next, status: "processing", processing_stage: "preprocessing" }, total_chunks: 0, total_characters: next.file_size };
           },
         },
-        { method: "PATCH", path: "/api/projects/1/documents/8", body: () => ({ ...base, role: "update" }) },
-        { method: "GET", path: "/api/projects/1/documents/8", body: () => documents[0] ?? base },
+        { method: "GET", path: "/api/projects/1/documents/8", body: () => base },
+        { method: "GET", path: "/api/projects/1/documents/9", body: () => later },
       ],
     });
     const { container } = render(
@@ -172,24 +174,26 @@ describe("base and update zones", () => {
       />,
     );
 
-    const baseZone = await screen.findByRole("region", { name: "Base requirement set" });
-    expect(within(baseZone).getByText(/Upload the user requirement document/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add update" })).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "Add file" })).not.toBeInTheDocument();
+    expect(await screen.findByText("No activated documents yet. Add files to start.")).toBeInTheDocument();
+    expect(screen.getByText("Files added now form the base requirement set.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Base requirement set" })).not.toBeInTheDocument();
 
-    await userEvent.click(within(baseZone).getByRole("button", { name: "Add base file" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add files" }));
     await userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, fileOfSize("urs.md", 2048));
+    const list = await screen.findByRole("region", { name: "Activated documents" });
+    expect(await within(list).findByText("urs.md")).toBeInTheDocument();
+    expect(within(list).getByText("Base")).toBeInTheDocument();
+    expect(screen.getByText(/Files added now are reviewed against the base/)).toBeInTheDocument();
+    const first = api.calls.find((call) => call.method === "POST" && call.path === "/api/projects/1/documents");
+    expect((first?.body as FormData).get("role")).toBeNull();
 
-    const upload = api.calls.find((call) => call.method === "POST" && call.path === "/api/projects/1/documents");
-    expect((upload?.body as FormData).get("role")).toBe("base");
-    expect(await within(baseZone).findByText("urs.md")).toBeInTheDocument();
-    expect(within(baseZone).getByText("Base")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add update" })).toBeEnabled();
+    await userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, fileOfSize("addendum.md", 1024));
+    expect(await within(list).findByText("addendum.md")).toBeInTheDocument();
+    expect(within(list).getAllByText("Base")).toHaveLength(1);
+    expect(screen.getByText(/1 added since version 1/)).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Move urs.md to updates" }));
-    expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/documents/8", body: { role: "update" } });
-    expect(await within(screen.getByRole("region", { name: "Updates" })).findByText("urs.md")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add update" })).toBeDisabled();
+    await userEvent.click(within(list).getByRole("button", { name: "Delete addendum.md" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Remove “addendum.md”?");
   });
 });
 

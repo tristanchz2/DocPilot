@@ -882,29 +882,15 @@ button.fs-add-btn{height:34px;padding:0 16px;border:1px solid #cbd5e1;border-rad
 button.fs-filter-clear{position:absolute;right:8px;border:0;background:transparent;color:#94a3b8;font-size:1.1rem;cursor:pointer;padding:0}
 
 .fs-body{flex:1;overflow-y:auto;padding:20px}
-.fs-toolbar-hint{color:#626a7b;font-size:.8rem;font-weight:500}
-.fs-zones{display:flex;flex-direction:column;gap:18px}
-.fs-zone{display:flex;flex-direction:column;gap:12px;padding:16px 18px;border:1px solid #e2e8f0;border-radius:14px;background:#fff;transition:border-color .2s ease,background .2s ease}
-.fs-zone.base{border-color:#b9dcd7;background:#f8fcfb}
-.fs-zone.base.empty{border-style:dashed}
-.fs-zone.updates.locked{border-style:dashed;background:#f8fafc;color:#94a3b8}
-.fs-zone-head{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:10px}
-.fs-zone-head h3{margin:0 0 2px;font-size:.9rem;font-weight:700;color:#1e293b}
-.fs-zone.updates.locked .fs-zone-head h3{color:#94a3b8}
-.fs-zone-head p{margin:0;max-width:60ch;color:#64748b;font-size:.76rem;line-height:1.5}
-button.fs-zone-add{flex:none;height:32px;padding:0 14px;border:1px solid #cbd5e1;border-radius:8px;background:#0f172a;color:#fff;font:inherit;font-size:.78rem;font-weight:600;cursor:pointer;transition:background .15s ease,opacity .15s ease}
-.fs-zone-add:hover:not(:disabled){background:#1e293b}
-.fs-zone-add:disabled{opacity:.45;cursor:default}
-.fs-zone.base .fs-zone-add{background:#0f766e;border-color:#0f766e}
-.fs-zone.base .fs-zone-add:hover:not(:disabled){background:#115e59}
-.fs-zone-add:focus-visible{outline:2px solid #2aa39a;outline-offset:2px}
-.fs-zone-empty{margin:0;padding:18px;border:1px dashed #cbd5e1;border-radius:10px;color:#64748b;font-size:.8rem;text-align:center}
+.fs-toolbar-lead{display:flex;flex-wrap:wrap;align-items:center;gap:12px;min-width:0}
+.fs-toolbar-hint{color:#626a7b;font-size:.78rem;font-weight:500}
+.fs-list{display:flex;flex-direction:column;gap:12px}
+.fs-list-title{display:flex;align-items:center;gap:6px;margin:0;color:#1e293b;font-size:.86rem;font-weight:700}
+.fs-list-title b{color:#8a93a5;font-weight:600;font-variant-numeric:tabular-nums}
+.fs-empty-hint{max-width:52ch;margin:8px auto 0;color:#8a93a5;font-size:.78rem;line-height:1.5}
 .fs-card.base{border-color:#b9dcd7}
 .fs-card-role{padding:2px 6px;border-radius:4px;background:#e4f4f1;color:#0f766e;font-size:.62rem;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
 .fs-card-top .fs-card-del{margin-left:auto}
-button.fs-card-move{align-self:flex-start;margin-top:8px;height:22px;padding:0 8px;border:1px solid #e2e8f0;border-radius:999px;background:#fff;color:#475569;font:inherit;font-size:.66rem;font-weight:600;cursor:pointer;transition:border-color .15s ease,color .15s ease}
-.fs-card-move:hover{border-color:#0f766e;color:#0f766e}
-.fs-card-move:focus-visible{outline:2px solid #2aa39a;outline-offset:2px}
 .fs-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px}
 .fs-card{display:flex;flex-direction:column;justify-content:space-between;min-height:105px;padding:12px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.03);transition:all .15s ease}
 .fs-card:hover{border-color:#cbd5e1;box-shadow:0 4px 12px rgba(0,0,0,.06)}

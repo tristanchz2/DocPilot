@@ -14,6 +14,7 @@ from ..database import (
     get_document_chunks,
     get_project_document,
     get_user_settings,
+    latest_requirement_version,
     list_project_documents,
     restart_failed_document,
     save_document_chunks,
@@ -295,15 +296,17 @@ def upload_document(
     project_id: int,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    role: str = Form("update"),
+    role: str = Form("auto"),
     chunk_size: int = 512,
     user: dict = Depends(current_user),
 ) -> DocumentUploadResponse:
     project = _verify_project_access(project_id, user["id"])
-    if role not in ("base", "update"):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="role must be base or update")
+    if role not in ("auto", "base", "update"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="role must be auto, base or update")
     if analysis_kind(project["expert"]) != "requirements":
         role = "update"
+    elif role == "auto":
+        role = "update" if latest_requirement_version(project_id) else "base"
 
     filename = file.filename or "uploaded_file"
     file_size = file.size or 0

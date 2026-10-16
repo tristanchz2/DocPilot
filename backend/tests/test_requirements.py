@@ -68,7 +68,7 @@ def test_requirement_projects_extract_requirements_on_upload(signed_in, requirem
     assert [row["position"] for row in rows] == [0, 1, 2]
     assert all(row["chunk_ids"] and row["filename"] == "payments.md" and row["document_id"] == doc["id"] for row in rows)
     assert listed["documents"] == [
-        {"document_id": doc["id"], "filename": "payments.md", "status": "ready", "processing_stage": "completed", "error_message": None, "role": "update", "count": 3}
+        {"document_id": doc["id"], "filename": "payments.md", "status": "ready", "processing_stage": "completed", "error_message": None, "role": "base", "count": 3}
     ]
     assert requirement_model.calls[0].startswith('Chunks:\n\n<chunk index="0">')
     assert concept_model.calls == []
@@ -146,7 +146,7 @@ def test_analyse_runs_the_files_that_have_no_requirements(signed_in, requirement
     assert response.json()[0]["processing_stage"] == "requirements"
     assert len(requirement_model.calls) == 2
     listed = listing(signed_in, project_id)
-    assert listed["documents"][0] == {"document_id": doc["id"], "filename": "payments.md", "status": "ready", "processing_stage": "completed", "error_message": None, "role": "update", "count": 3}
+    assert listed["documents"][0] == {"document_id": doc["id"], "filename": "payments.md", "status": "ready", "processing_stage": "completed", "error_message": None, "role": "base", "count": 3}
     first_ids = [row["id"] for row in listed["requirements"]]
 
     again = analyse(signed_in, project_id)

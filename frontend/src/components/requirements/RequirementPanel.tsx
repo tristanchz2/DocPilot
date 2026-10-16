@@ -87,7 +87,7 @@ function decisionText(link: RequirementLink, source: Requirement | undefined, ta
 
 function emptyState(documents: RequirementDocument[], pending: number) {
   if (!documents.length) {
-    return ["Start with the base requirement set", "Upload the user requirement document (URS) into the Base zone in Files. Its requirements become version 1; later files are reviewed against it."];
+    return ["No documents yet", "Add the user requirement document (URS) in Files. Its requirements become version 1; files added later are reviewed against it."];
   }
   if (pending) return ["Files not analysed yet", "Analyse the files to extract their requirements."];
   if (!documents.some((doc) => doc.status === "ready")) return ["Nothing extracted yet", "Retry the failed file from the files view."];
@@ -998,16 +998,16 @@ export function RequirementPanel({
       <span>
         <DocumentSvg />
       </span>
-      <strong>No base set yet</strong>
-      <p>Upload the user requirement document into the Base zone in Files, or move an existing file there. Updates are reviewed against it.</p>
+      <strong>Nothing to review against yet</strong>
+      <p>The first files you add form the base and become version 1. Files added after that are listed here with how their requirements relate to the base.</p>
     </div>
   ) : !review.documents.length ? (
     <div className="studio-empty">
       <span>
         <DocumentSvg />
       </span>
-      <strong>No updates yet</strong>
-      <p>Upload addenda, SRS drafts or meeting notes into the Updates zone. Each one is listed here with how its requirements relate to the base.</p>
+      <strong>No files added since version 1</strong>
+      <p>Add addenda, SRS drafts or meeting notes in Files. Each one is listed here with how its requirements relate to the base.</p>
     </div>
   ) : (
     review.documents.map((doc) => (
