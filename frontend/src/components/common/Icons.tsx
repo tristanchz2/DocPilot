@@ -39,7 +39,7 @@ export function ChatSvg({ className }: { className?: string }) {
   );
 }
 
-const CHEVRONS = { left: "M15 5l-7 7 7 7", right: "M9 5l7 7-7 7", down: "M5 9l7 7 7-7" };
+const CHEVRONS = { left: "M15 5l-7 7 7 7", right: "M9 5l7 7-7 7", down: "M5 9l7 7 7-7", up: "M5 15l7-7 7 7" };
 
 export function ChevronSvg({ direction, className }: { direction: keyof typeof CHEVRONS; className?: string }) {
   return (
