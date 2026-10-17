@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { ProjectPage } from "../src/pages/ProjectPage/ProjectPage";
+import { SourcesAccordion } from "../src/pages/ProjectPage/SourcesAccordion";
 import { makeProject, makeUser } from "./helpers";
 
 const sources = [0, 1].map((chunk_index) => ({
@@ -36,14 +37,12 @@ it.each([
   await waitFor(() => expect(screen.getByText(error ? "Generation failed" : "Reply text")).toBeInTheDocument());
   if (full) {
     expect(screen.getByText(fullDocumentLabel)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /sources?$/ })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Chunk #/)).not.toBeInTheDocument();
-    expect(screen.queryByText("Evidence 0")).not.toBeInTheDocument();
-  } else if (empty || error) {
-    expect(screen.queryByText(fullDocumentLabel)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /sources?$/ })).not.toBeInTheDocument();
   } else {
     expect(screen.queryByText(fullDocumentLabel)).not.toBeInTheDocument();
+  }
+  if (empty || error) {
+    expect(screen.queryByRole("button", { name: /sources?$/ })).not.toBeInTheDocument();
+  } else {
     const toggle = screen.getByRole("button", { name: /2 sources/ });
     expect(screen.queryByText("Evidence 0")).not.toBeInTheDocument();
     await userEvent.click(toggle);
@@ -53,4 +52,13 @@ it.each([
     await userEvent.click(toggle);
     expect(screen.queryByText("Evidence 0")).not.toBeInTheDocument();
   }
+});
+
+it("distinguishes retrieval scores from unscored evidence", async () => {
+  render(<SourcesAccordion sources={[
+    { ...sources[0], score: 0.0164 }, { ...sources[1], score: null },
+  ]} answerPath="agent" />);
+  await userEvent.click(screen.getByRole("button", { name: /2 sources/ }));
+  expect(screen.getByText("Chunk #0 · retrieval score 0.0164")).toBeInTheDocument();
+  expect(screen.getByText("Chunk #1 · not retrieval-scored")).toBeInTheDocument();
 });

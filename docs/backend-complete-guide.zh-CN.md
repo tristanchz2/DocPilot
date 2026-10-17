@@ -1,8 +1,8 @@
 # Backend 全量技术文档：架构、逐文件实现与维护指南
 
-本文解释当前工作区的 `backend/`，包括已有代码以及尚未提交的 Basic / Academic LangGraph Agent 重构。核对日期为 **2026-10-17**。阅读对象是需要理解、维护、答辩或继续开发本项目的开发者。
+本文解释当前工作区的 `backend/`，包括 Basic / Academic LangGraph Agent、强制 RAG 与实时执行进度。聊天相关章节核对日期为 **2026-10-18**。阅读对象是需要理解、维护、答辩或继续开发本项目的开发者。
 
-文档覆盖 **113 个文件**：应用代码、SQL、镜像与依赖配置、集成测试、离线测试和验证脚本。`__pycache__`、`.pytest_cache`、`.pyc` 等运行产物不作为源文件；实际 `.env` 中的配置值与密钥不在本文中复制。所有“当前实现”均以本次工作区源码为准，不能理解为线上系统的运行状态或质量保证。
+文档覆盖应用代码、SQL、镜像与依赖配置、集成测试、离线测试和验证脚本，并补充本轮新增的 `agent_progress.py`。`__pycache__`、`.pytest_cache`、`.pyc` 等运行产物不作为源文件；实际 `.env` 中的配置值与密钥不在本文中复制。所有“当前实现”均以本次工作区源码为准，不能理解为线上系统的运行状态或质量保证。
 
 本文按“整体行为 → 数据和调用关系 → 每个文件 → 操作与边界 → 自动提取索引”组织。相对源码链接可以直接从仓库文档跳转；附录的字段和函数索引用于进一步定位，不替代正文中的设计解释。
 
@@ -135,7 +135,7 @@ rrf_score = dense_weight / (rrf_k + dense_rank)
 
 ### 2.4 Agent 对话
 
-Basic / Academic 的共同流程是：路由确认项目 → runtime 根据数据库中的 `projects.expert` 选择专家 → 建立请求上下文和工具白名单 → 图调用模型 → 模型提出 tool calls → 后端严格校验参数并执行工具 → 把 observation 回给模型 → 得到最终回答 → 再验证来源没有失效。
+Basic / Academic 的共同流程是：路由确认项目 → runtime 根据数据库中的 `projects.expert` 选择专家 → 建立请求上下文和工具白名单 → 服务端强制执行 search_knowledge → 把检索 observation 交给模型 → 模型按需提出 tool calls → 后端严格校验参数并执行工具 → 得到最终回答 → 再验证来源没有失效。
 
 ```mermaid
 flowchart LR
@@ -145,7 +145,13 @@ flowchart LR
     agent -->|最终文本| END
 ```
 
-这里的 Agent 不预先固定“检索一次再回答”。模型可以先列文档、再搜知识、再读片段，也可以在 Academic 中查看概念与学习进度。确定性的授权、预算、工具定义和证据复核始终由 Python 执行。Basic 与 Academic 共用同一个图，差异在指令和允许调用的工具。
+上图表示首轮检索之后的 LangGraph 循环。首轮检索在 runtime 中通过已有 execute_tools 强制执行，计入工具预算，使用当前 query、top_k、mode 和当前授权项目。检索失败或工具结果超预算会阻止首次模型调用；成功但无来源时继续执行，提示词要求说明证据不足。随后模型仍可列文档、补充检索、读片段，或使用 Academic 学习工具。Basic 与 Academic 共用同一个图，差异在指令和允许调用的工具。
+
+`ctx.sources` 按文档及 chunk 编号去重；再次读取相同原文不会清除已有检索分数。分数是 RRF 排名分，不是答案正确率。无检索评分的原文保留 null。前端全文和 Agent 回答均可展开 evidence，数值显示四位小数。
+
+聊天页面通过 `Accept: application/x-ndjson` 获取 retrieval、tool、model、validation 的真实执行事件，每步含 running/completed/failed 状态，最终 result 保留原 ChatResponse。普通客户端及非 Agent 路径保持 JSON。已开始的流通过 error 事件报错，HTTP 200 本身不代表回答成功。详见 [Agent 技术说明](langgraph-agents.zh-CN.md#实时执行状态)。
+
+回答语言由当前问题决定（明确指定其他输出语言时除外），不跟随历史或检索材料语言。此规则通过提示词实现，尚无生成后的语言检测或翻译重试。前端用 react-markdown/remark-gfm 渲染正常 assistant 回答，来源仍由 SourcesAccordion 独立展示。执行记录保存在当前页面消息中，刷新后不恢复。
 
 `AGENTS_ENABLED` 默认开启；项目是 basic/academic 时进入 Agent。其他专家名称目前没有对应 Agent 定义，或开关关闭时，继续走原有项目问答路径。请求历史由客户端提交；当前图没有 checkpointer、持久化会话状态或长期记忆。
 
@@ -611,11 +617,26 @@ OpenAI 路径解析 choices/message、finish_reason 和 tool_calls，要求 ID �
 
 ### `backend/app/agents/runtime.py`
 
-[源码](../backend/app/agents/runtime.py)。应用级入口 `execute_agent_chat` 校验项目/专家和模型配置，构建 ctx、专家系统消息、客户端历史及本次 query，设置模型 admission 上下文，编译并 invoke 图。
+[源码](../backend/app/agents/runtime.py)。应用级入口 `execute_agent_chat` 校验项目/专家和模型配置，构建 ctx、专家系统消息、客户端历史及本次 query，设置模型 admission 上下文。先构造 initial_project_retrieval 调用并通过 execute_tools 执行 search_knowledge，确认结果无 error 后再编译并 invoke 图；模型不能跳过初始检索。
 
 客户端 history 中 system 被转为 user；后端专家系统消息保持唯一受控来源。图 recursion_limit 根据最大轮数设置，预算还有独立检查。结束后重新验证 sources，形成 answer_path=agent 的 ChatResponse；finally 恢复 ContextVar 并记录轮次/调用等计数，即使失败也清理请求状态。
 
 ## 8. 业务服务逐文件说明
+
+### `backend/app/services/agent_progress.py`
+
+[源码](../backend/app/services/agent_progress.py)。`CURRENT_PROGRESS` 是请求级 ContextVar，
+通过 worker 上下文传播，避免不同请求混用状态。`progress_step()` 在模型、工具和最终
+来源校验前后发出状态；只包含 id、stage、status、可选 tool，不包含工具参数、原文或密钥。
+工具返回 error 或超出结果预算也会标记失败。
+
+`progress_response()` 使用 asyncio 队列及 call_soon_threadsafe 将线程事件转到 NDJSON
+响应流；10 秒无事件发送空行保活。最终发送 result 或 error，断开时取消并等待
+execute_cancellable 回收 worker。认证及项目授权在流开始前检查，模型/工具/来源校验
+仍沿用原授权链路。不提供 token streaming、持久化 checkpoint、thread_id 或跨进程任务恢复。
+
+前端 `api/client.ts` 解析分片 NDJSON，同时兼容 JSON 回退；缺少 result 的提前断流视为失败。
+`AgentSteps.tsx` 显示运行中步骤，完成后在 Agent activity 中折叠保留。
 
 ### `backend/app/services/__init__.py`
 
@@ -920,7 +941,9 @@ file_type_for 根据文件扩展名找类型，未知类型报支持范围；get
 
 ### `backend/unit_tests/test_agents.py`
 
-[源码](../backend/unit_tests/test_agents.py)。当前定义 21 个 unittest 测试方法，实际运行 LangGraph 循环并替换模型/数据库。覆盖专家白名单精确解析、未知/重复注册、工具 observation、禁止注入 user/project ID、跨项目拒绝、工具/轮次/上下文/累计预算、过大工具结果不被截断后引用。
+[源码](../backend/unit_tests/test_agents.py)。当前定义 31 个 unittest 测试方法，实际运行 LangGraph 循环并替换模型/数据库。覆盖专家白名单精确解析、未知/重复注册、工具 observation、禁止注入 user/project ID、跨项目拒绝、工具/轮次/上下文/累计预算、过大工具结果不被截断后引用，以及强制检索顺序、评分保留、空来源、进度流顺序、流前授权、失败事件和断开后的任务回收。
+
+2026-10-18 本轮执行结果：上述 31 项通过；前端 chat-progress、chat-sources、chat-unmount、chat-timeout、chat-markdown 共 19 项通过，构建通过。本轮数据库集成测试因后端容器缺少 pytest 未执行；历史全量测试结果不表示本轮重新验证。复现命令见 [Agent 测试方法](langgraph-agents.zh-CN.md#测试方法)。
 
 还覆盖来源删除或文本改变、真实进度统计、草稿筛除未验证条目且不保存、旧生成包装仍保存、OpenAI/Ollama tool calls、重复 ID/截断/格式错误、客户端 system 历史降权、路由分发/回退和嵌套调用的记账与取消。
 
@@ -1080,7 +1103,7 @@ python -m pytest
 
 1. **认证流程尚有缺口。** 无凭据验证的密码重置、未验证 code 的邮箱确认、开发签名默认值需要在开放真实用户前完成相应实现。
 2. **API key 当前进入数据库设置和设置响应。** 尚未看到集中加密/脱敏层。用户自定义模型 URL 也只有基本格式校验。
-3. **聊天没有持久化会话。** history 由客户端送入，没有 checkpoint、thread_id、长期记忆、流式 API 或多 Agent supervisor。
+3. **聊天没有持久化会话。** history 由客户端送入，没有 checkpoint、thread_id、长期记忆或多 Agent supervisor。已提供 Agent 进度 NDJSON 流，但它不是逐 token 输出或可恢复的状态存储。
 4. **文档后台任务非持久队列。** 单进程崩溃会中断；多 worker 启动收尾与活跃任务之间没有跨进程租约协调。
 5. **模型调用尚未完全统一。** 新 transport 控制 Agent/全文相关调用，旧 urllib、embedding、健康探测仍有独立超时，取消覆盖面有边界。
 6. **向量与 FTS 需要按规模评估。** 无固定向量维度、无显式 ANN 索引、英文 FTS 对中文分词能力有限，换模型没有自动重嵌入；拼接摘要查询的索引效果需 EXPLAIN 验证。
@@ -1120,15 +1143,15 @@ python -m pytest
 | [backend/app/__init__.py](../backend/app/__init__.py) | 0 | — |
 | [backend/app/agents/__init__.py](../backend/app/agents/__init__.py) | 1 | — |
 | [backend/app/agents/config.py](../backend/app/agents/config.py) | 45 | — |
-| [backend/app/agents/context.py](../backend/app/agents/context.py) | 91 | — |
+| [backend/app/agents/context.py](../backend/app/agents/context.py) | 97 | — |
 | [backend/app/agents/experts/__init__.py](../backend/app/agents/experts/__init__.py) | 8 | — |
 | [backend/app/agents/experts/academic.py](../backend/app/agents/experts/academic.py) | 20 | — |
-| [backend/app/agents/experts/base.py](../backend/app/agents/experts/base.py) | 34 | — |
+| [backend/app/agents/experts/base.py](../backend/app/agents/experts/base.py) | 50 | — |
 | [backend/app/agents/experts/basic.py](../backend/app/agents/experts/basic.py) | 8 | — |
 | [backend/app/agents/graph.py](../backend/app/agents/graph.py) | 21 | — |
 | [backend/app/agents/model.py](../backend/app/agents/model.py) | 77 | — |
-| [backend/app/agents/nodes.py](../backend/app/agents/nodes.py) | 54 | — |
-| [backend/app/agents/runtime.py](../backend/app/agents/runtime.py) | 46 | — |
+| [backend/app/agents/nodes.py](../backend/app/agents/nodes.py) | 61 | — |
+| [backend/app/agents/runtime.py](../backend/app/agents/runtime.py) | 64 | — |
 | [backend/app/agents/state.py](../backend/app/agents/state.py) | 7 | — |
 | [backend/app/agents/tools/__init__.py](../backend/app/agents/tools/__init__.py) | 8 | — |
 | [backend/app/agents/tools/academic.py](../backend/app/agents/tools/academic.py) | 72 | — |
@@ -1148,7 +1171,7 @@ python -m pytest
 | [backend/app/main.py](../backend/app/main.py) | 120 | — |
 | [backend/app/routers/__init__.py](../backend/app/routers/__init__.py) | 28 | — |
 | [backend/app/routers/auth.py](../backend/app/routers/auth.py) | 97 | — |
-| [backend/app/routers/chat.py](../backend/app/routers/chat.py) | 77 | — |
+| [backend/app/routers/chat.py](../backend/app/routers/chat.py) | 84 | — |
 | [backend/app/routers/chunking.py](../backend/app/routers/chunking.py) | 59 | — |
 | [backend/app/routers/collections.py](../backend/app/routers/collections.py) | 62 | — |
 | [backend/app/routers/concepts.py](../backend/app/routers/concepts.py) | 64 | — |
@@ -1172,16 +1195,17 @@ python -m pytest
 | [backend/app/schemas/settings.py](../backend/app/schemas/settings.py) | 62 | — |
 | [backend/app/schemas/study.py](../backend/app/schemas/study.py) | 94 | — |
 | [backend/app/services/__init__.py](../backend/app/services/__init__.py) | 8 | — |
+| [backend/app/services/agent_progress.py](../backend/app/services/agent_progress.py) | 77 | — |
 | [backend/app/services/bounded_llm_service.py](../backend/app/services/bounded_llm_service.py) | 111 | — |
 | [backend/app/services/cancellable_chat_service.py](../backend/app/services/cancellable_chat_service.py) | 191 | — |
 | [backend/app/services/chunking_service.py](../backend/app/services/chunking_service.py) | 61 | — |
 | [backend/app/services/concept_service.py](../backend/app/services/concept_service.py) | 141 | — |
 | [backend/app/services/concept_tree_service.py](../backend/app/services/concept_tree_service.py) | 134 | — |
-| [backend/app/services/document_chat_service.py](../backend/app/services/document_chat_service.py) | 181 | — |
+| [backend/app/services/document_chat_service.py](../backend/app/services/document_chat_service.py) | 184 | — |
 | [backend/app/services/document_structure_service.py](../backend/app/services/document_structure_service.py) | 62 | — |
 | [backend/app/services/embedding_service.py](../backend/app/services/embedding_service.py) | 132 | — |
 | [backend/app/services/fulltext_service.py](../backend/app/services/fulltext_service.py) | 91 | — |
-| [backend/app/services/hierarchical_document_service.py](../backend/app/services/hierarchical_document_service.py) | 169 | — |
+| [backend/app/services/hierarchical_document_service.py](../backend/app/services/hierarchical_document_service.py) | 172 | — |
 | [backend/app/services/llm_json.py](../backend/app/services/llm_json.py) | 51 | — |
 | [backend/app/services/llm_service.py](../backend/app/services/llm_service.py) | 370 | 2 |
 | [backend/app/services/preprocessing/__init__.py](../backend/app/services/preprocessing/__init__.py) | 18 | — |
@@ -1192,7 +1216,7 @@ python -m pytest
 | [backend/app/services/preprocessing/original_markdown.py](../backend/app/services/preprocessing/original_markdown.py) | 14 | — |
 | [backend/app/services/preprocessing/registry.py](../backend/app/services/preprocessing/registry.py) | 52 | — |
 | [backend/app/services/preprocessing/service.py](../backend/app/services/preprocessing/service.py) | 57 | — |
-| [backend/app/services/rag_service.py](../backend/app/services/rag_service.py) | 202 | — |
+| [backend/app/services/rag_service.py](../backend/app/services/rag_service.py) | 208 | — |
 | [backend/app/services/retrieval_service.py](../backend/app/services/retrieval_service.py) | 100 | — |
 | [backend/app/services/review_service.py](../backend/app/services/review_service.py) | 81 | — |
 | [backend/app/services/storage_service.py](../backend/app/services/storage_service.py) | 167 | — |
@@ -1225,7 +1249,7 @@ python -m pytest
 | [backend/unit_tests/hierarchy_dry_run.py](../backend/unit_tests/hierarchy_dry_run.py) | 18 | — |
 | [backend/unit_tests/run_postgres_check.sh](../backend/unit_tests/run_postgres_check.sh) | 35 | — |
 | [backend/unit_tests/scope_check.sql](../backend/unit_tests/scope_check.sql) | 73 | — |
-| [backend/unit_tests/test_agents.py](../backend/unit_tests/test_agents.py) | 304 | 21 |
+| [backend/unit_tests/test_agents.py](../backend/unit_tests/test_agents.py) | 429 | 31 |
 | [backend/unit_tests/test_document_chat.py](../backend/unit_tests/test_document_chat.py) | 537 | 58 |
 | [backend/unit_tests/test_hierarchy.py](../backend/unit_tests/test_hierarchy.py) | 290 | 18 |
 
@@ -3376,29 +3400,39 @@ CREATE TABLE IF NOT EXISTS document_fulltexts (
 </details>
 
 <details>
-<summary>backend/unit_tests/test_agents.py：21 个测试函数/方法</summary>
+<summary>backend/unit_tests/test_agents.py：31 个测试函数/方法</summary>
 
-- [test_expert_allowlists_resolve_to_exact_tool_sets](../backend/unit_tests/test_agents.py#L58)
-- [test_invalid_expert_tool_registration_fails_before_execution](../backend/unit_tests/test_agents.py#L67)
-- [test_real_graph_calls_tool_and_uses_observation](../backend/unit_tests/test_agents.py#L76)
-- [test_basic_cannot_call_academic_tool](../backend/unit_tests/test_agents.py#L87)
-- [test_model_cannot_inject_user_or_project_id](../backend/unit_tests/test_agents.py#L95)
-- [test_round_and_tool_caps](../backend/unit_tests/test_agents.py#L102)
-- [test_oversized_result_is_not_silently_truncated_or_cited](../backend/unit_tests/test_agents.py#L110)
-- [test_context_and_cumulative_budgets](../backend/unit_tests/test_agents.py#L120)
-- [test_cross_project_document_is_rejected_before_read](../backend/unit_tests/test_agents.py#L129)
-- [test_deleted_or_changed_sources_reject_answer](../backend/unit_tests/test_agents.py#L137)
-- [test_changed_passage_rejects_answer](../backend/unit_tests/test_agents.py#L147)
-- [test_progress_uses_actual_recent_attempts](../backend/unit_tests/test_agents.py#L154)
-- [test_draft_filters_unverified_and_does_not_save](../backend/unit_tests/test_agents.py#L164)
-- [test_study_existing_write_wrapper_still_saves](../backend/unit_tests/test_agents.py#L181)
-- [test_online_and_ollama_tool_calls](../backend/unit_tests/test_agents.py#L191)
-- [test_malformed_truncated_and_duplicate_calls](../backend/unit_tests/test_agents.py#L201)
-- [test_real_http_agent_loop_and_client_system_demotion](../backend/unit_tests/test_agents.py#L226)
-- [test_academic_dispatch_and_sources](../backend/unit_tests/test_agents.py#L246)
-- [test_explicit_rollback_and_other_experts](../backend/unit_tests/test_agents.py#L259)
-- [test_agent_errors_are_not_success_or_silent_fallback](../backend/unit_tests/test_agents.py#L268)
-- [test_nested_calls_are_charged_and_cancelled](../backend/unit_tests/test_agents.py#L277)
+- [test_search_then_read_preserves_retrieval_score](../backend/unit_tests/test_agents.py#L58)
+- [test_read_without_search_does_not_invent_score](../backend/unit_tests/test_agents.py#L74)
+- [test_expert_allowlists_resolve_to_exact_tool_sets](../backend/unit_tests/test_agents.py#L80)
+- [test_invalid_expert_tool_registration_fails_before_execution](../backend/unit_tests/test_agents.py#L89)
+- [test_real_graph_calls_tool_and_uses_observation](../backend/unit_tests/test_agents.py#L98)
+- [test_basic_cannot_call_academic_tool](../backend/unit_tests/test_agents.py#L109)
+- [test_model_cannot_inject_user_or_project_id](../backend/unit_tests/test_agents.py#L117)
+- [test_round_and_tool_caps](../backend/unit_tests/test_agents.py#L124)
+- [test_oversized_result_is_not_silently_truncated_or_cited](../backend/unit_tests/test_agents.py#L132)
+- [test_context_and_cumulative_budgets](../backend/unit_tests/test_agents.py#L142)
+- [test_cross_project_document_is_rejected_before_read](../backend/unit_tests/test_agents.py#L151)
+- [test_deleted_or_changed_sources_reject_answer](../backend/unit_tests/test_agents.py#L159)
+- [test_changed_passage_rejects_answer](../backend/unit_tests/test_agents.py#L169)
+- [test_progress_uses_actual_recent_attempts](../backend/unit_tests/test_agents.py#L176)
+- [test_draft_filters_unverified_and_does_not_save](../backend/unit_tests/test_agents.py#L186)
+- [test_study_existing_write_wrapper_still_saves](../backend/unit_tests/test_agents.py#L203)
+- [test_online_and_ollama_tool_calls](../backend/unit_tests/test_agents.py#L213)
+- [test_malformed_truncated_and_duplicate_calls](../backend/unit_tests/test_agents.py#L223)
+- [test_retrieval_precedes_first_model_answer_for_both_experts](../backend/unit_tests/test_agents.py#L252)
+- [test_required_retrieval_failure_prevents_generation](../backend/unit_tests/test_agents.py#L271)
+- [test_oversized_required_evidence_prevents_generation](../backend/unit_tests/test_agents.py#L278)
+- [test_empty_retrieval_is_passed_to_model_without_fabricated_sources](../backend/unit_tests/test_agents.py#L285)
+- [test_streamed_progress_includes_rag_tools_validation_and_answer](../backend/unit_tests/test_agents.py#L296)
+- [test_streamed_retrieval_failure_has_no_successful_answer](../backend/unit_tests/test_agents.py#L314)
+- [test_stream_requires_project_access_before_starting](../backend/unit_tests/test_agents.py#L325)
+- [test_real_http_agent_loop_and_client_system_demotion](../backend/unit_tests/test_agents.py#L332)
+- [test_academic_dispatch_and_sources](../backend/unit_tests/test_agents.py#L352)
+- [test_explicit_rollback_and_other_experts](../backend/unit_tests/test_agents.py#L365)
+- [test_agent_errors_are_not_success_or_silent_fallback](../backend/unit_tests/test_agents.py#L374)
+- [test_progress_arrives_before_completion_and_disconnect_joins_worker](../backend/unit_tests/test_agents.py#L383)
+- [test_nested_calls_are_charged_and_cancelled](../backend/unit_tests/test_agents.py#L402)
 
 </details>
 

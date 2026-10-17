@@ -1010,6 +1010,39 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
   word-break: break-word;
   overflow-wrap: break-word;
 }
+.chat-markdown {
+  min-width: 0;
+  padding: 12px 16px;
+  border-radius: 4px 16px 16px 16px;
+  color: #353d4f;
+  background: #f0f2f7;
+  font-size: .84rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.chat-message .chat-markdown p {
+  margin: 0 0 .8em;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font: inherit;
+  white-space: normal;
+}
+.chat-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 1em 0 .45em; line-height: 1.35; }
+.chat-markdown h1 { font-size: 1.4em; }
+.chat-markdown h2 { font-size: 1.25em; }
+.chat-markdown :is(h3, h4, h5, h6) { font-size: 1.1em; }
+.chat-markdown :is(ul, ol) { margin: .5em 0 .8em; padding-left: 1.6em; }
+.chat-markdown li + li { margin-top: .3em; }
+.chat-markdown pre { max-width: 100%; overflow-x: auto; padding: .8em; background: #e5e8ef; border-radius: 6px; white-space: pre; }
+.chat-markdown code { font-size: .9em; background: #e5e8ef; border-radius: 3px; padding: .1em .25em; }
+.chat-markdown pre code { padding: 0; background: transparent; }
+.chat-markdown blockquote { margin: .8em 0; padding-left: 1em; border-left: 3px solid #b8b2de; }
+.chat-markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: .8em 0; }
+.chat-markdown :is(th, td) { padding: .4em .65em; border: 1px solid #cdd2df; }
+.chat-markdown img { max-width: 100%; }
+.chat-markdown > :first-child { margin-top: 0; }
+.chat-markdown > :last-child { margin-bottom: 0; }
 .chat-message.error p {
   background: #fdf2f2 !important;
   color: #991b1b !important;
@@ -1030,6 +1063,14 @@ body:has(.project-page){overflow:hidden;background:#eef0fb}
 .chat-fix-btn:hover {
   background: #e0e7ff;
 }
+.agent-steps { font-size: .75rem; color: #596174; }
+.agent-steps summary { cursor: pointer; padding: 4px 0; }
+.agent-steps-list { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 6px; }
+.agent-steps-list li { display: flex; justify-content: space-between; gap: 16px; padding: 7px 10px; background: #f5f6fa; border-radius: 6px; overflow-wrap: anywhere; }
+.agent-steps-list small { white-space: nowrap; }
+.agent-steps-list [data-status="running"] small { color: #655cc9; }
+.agent-steps-list [data-status="completed"] small { color: #167346; }
+.agent-steps-list [data-status="failed"] small { color: #b42318; }
 .chat-generating-indicator {
   display: flex;
   align-items: center;

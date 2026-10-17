@@ -41,6 +41,13 @@ async def project_chat_query(
     try:
         if agents_enabled() and project.get("expert", "basic") in ("basic", "academic"):
             from ..agents.runtime import execute_agent_chat
+            if "application/x-ndjson" in request.headers.get("accept", ""):
+                from ..services.agent_progress import progress_response
+                return progress_response(
+                    lambda: execute_agent_chat(project_id, user["id"], payload.query,
+                                               payload.history, payload.top_k, payload.mode),
+                    AgentConfig.load().total_seconds,
+                )
             return await execute_cancellable(
                 lambda: execute_agent_chat(project_id, user["id"], payload.query,
                                            payload.history, payload.top_k, payload.mode),

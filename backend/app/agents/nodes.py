@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from .context import AgentContext
 from .state import AgentState
 from .tools.base import Tool
+from ..services.agent_progress import progress_step
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +17,8 @@ def call_model(state: AgentState, *, ctx: AgentContext, schemas: list[dict], mod
     ctx.authorize()
     if state["rounds"] >= ctx.config.max_rounds:
         raise RuntimeError("Agent reached its reasoning-round limit. Narrow the request.")
-    reply = model(ctx, state["messages"], schemas)
+    with progress_step(f"model-{state['rounds'] + 1}", "model"):
+        reply = model(ctx, state["messages"], schemas)
     return {"messages": [*state["messages"], reply], "rounds": state["rounds"] + 1}
 
 
@@ -35,11 +37,16 @@ def execute_tools(state: AgentState, *, ctx: AgentContext, tools: dict[str, Tool
                 raise ValueError("Tool is not available to this expert.")
             tool = tools[name]
             arguments = tool.arguments.model_validate(json.loads(call["function"]["arguments"]))
-            result = tool.run(arguments)
-            text = json.dumps(result, ensure_ascii=False, default=str)
-            if len(text.encode("utf-8")) > ctx.config.tool_result_bytes:
-                ctx.sources = previous_sources
-                text = json.dumps({"error": "Result exceeds tool budget. Request a smaller page or scope."})
+            with progress_step(f"tool-{ctx.tool_calls}",
+                               "retrieval" if name == "search_knowledge" else "tool", name) as outcome:
+                result = tool.run(arguments)
+                text = json.dumps(result, ensure_ascii=False, default=str)
+                if len(text.encode("utf-8")) > ctx.config.tool_result_bytes:
+                    ctx.sources = previous_sources
+                    text = json.dumps({"error": "Result exceeds tool budget. Request a smaller page or scope."})
+                    outcome["status"] = "failed"
+                elif isinstance(result, dict) and "error" in result:
+                    outcome["status"] = "failed"
         except (ValidationError, ValueError, LookupError):
             text = json.dumps({"error": "Invalid tool or arguments. Check the schema and authorized IDs."})
         # Runtime/transport/permission failures terminate the request rather than

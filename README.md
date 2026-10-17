@@ -10,6 +10,10 @@ Basic and Academic chat now use LangGraph agents with native tool calling. Choos
 tool-capable chat model in Settings. Academic can inspect learning progress and
 generate source-checked **unsaved practice drafts**; the Study panel still creates
 saved exercises. Set `AGENTS_ENABLED=false` to use the previous document-chat path.
+Both agents retrieve project evidence before their first model call. Chat displays
+live RAG/tool activity, retains expandable execution steps, and renders Markdown
+answers alongside chunk evidence and retrieval scores. Answer prompts follow the
+current question's language. Activity is request-local, not a persistent checkpoint.
 See [Basic and Academic Agent technical guide (中文)](docs/langgraph-agents.zh-CN.md)
 for architecture, tools, configuration, budgets, testing and limitations.
 

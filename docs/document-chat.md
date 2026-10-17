@@ -214,8 +214,9 @@ remain a model-quality risk; a normal stop is not proof of exhaustive coverage.
 Returned sources are actual stored chunks validated against the supplied Markdown.
 They retain real chunk indices, with `score: null` because fulltext inclusion has
 no retrieval rank. Local RAG retains actual RRF scores. Chat fields and request
-remain unchanged; the score response/type becomes nullable. Frozen UI source rows
-therefore have a blank score for fulltext responses. These are supplied original
+remain unchanged; the score response/type becomes nullable. The current UI keeps
+expandable chunk evidence for fulltext responses and labels null scores as
+`not retrieval-scored`; numeric retrieval scores use four decimal places. These are supplied original
 passages, not a claim-by-claim fact-support verification. No synthetic zero scores,
 positions or model-generated provenance are used.
 

@@ -1,4 +1,32 @@
+import type { AgentProgress } from "../types";
+
 export const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
+
+async function readChatEvents<T>(response: Response, onProgress: (event: AgentProgress) => void): Promise<T> {
+  if (!response.body) throw new Error("Chat response stream is unavailable.");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = done ? "" : lines.pop()!;
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.type === "progress") onProgress(event.data);
+        else if (event.type === "result") return event.data as T;
+        else if (event.type === "error") throw new Error(event.detail || "Chat processing failed.");
+      }
+      if (done) throw new Error("Chat connection closed before the answer completed. Please retry.");
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
 
 export function apiError(payload: unknown, fallback: string): string {
   if (!payload || typeof payload !== "object" || !("detail" in payload)) return fallback;
@@ -8,7 +36,7 @@ export function apiError(payload: unknown, fallback: string): string {
   return fallback;
 }
 
-export async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
+export async function apiRequest<T>(path: string, options?: RequestInit, onProgress?: (event: AgentProgress) => void): Promise<T> {
   const isChat = /^\/api\/projects\/\d+\/chat$/.test(path);
   const controller = isChat ? new AbortController() : undefined;
   let timedOut = false;
@@ -24,13 +52,20 @@ export async function apiRequest<T>(path: string, options?: RequestInit): Promis
       ...options,
       signal: controller?.signal ?? options?.signal,
       credentials: "include",
-      headers: options?.body ? { "Content-Type": "application/json", ...options.headers } : options?.headers,
+      headers: {
+        ...(options?.body ? { "Content-Type": "application/json" } : {}),
+        ...(isChat && onProgress ? { Accept: "application/x-ndjson" } : {}),
+        ...options?.headers,
+      },
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
       throw new Error(apiError(payload, "Unable to complete the request."));
     }
     if (response.status === 204) return undefined as T;
+    if (onProgress && response.headers?.get("content-type")?.includes("application/x-ndjson")) {
+      return await readChatEvents<T>(response, onProgress);
+    }
     return await response.json() as T;
   } catch (error) {
     if (timedOut) throw new Error("Document processing timed out. Please narrow the question scope.");

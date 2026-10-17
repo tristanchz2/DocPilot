@@ -42,7 +42,7 @@ def test_academic_draft_uses_real_concepts_without_saving(signed_in, monkeypatch
     assert concepts
     observed = []
     def model(ctx, messages, tools):
-        if messages[-1]["role"] != "tool":
+        if messages[-1].get("name") != "draft_practice":
             return tool_call("draft_practice", {"kind": "quiz", "concept_ids": [concepts[0]["id"]], "count": 2})
         observed.append(json.loads(messages[-1]["content"]))
         return {"role": "assistant", "content": "Here are two unsaved practice questions."}
@@ -63,7 +63,7 @@ def test_agent_discards_answer_after_document_status_changes(signed_in, monkeypa
     monkeypatch.setenv("AGENTS_ENABLED", "true")
     project_id, document_id = project_with_document(signed_in)
     def model(ctx, messages, tools):
-        if messages[-1]["role"] != "tool":
+        if messages[-1].get("name") != "read_passages":
             return tool_call("read_passages", {"document_id": document_id})
         db.update_project_document_status(document_id, 0, status="failed", processing_stage="preprocessing")
         return {"role": "assistant", "content": "Stale answer"}

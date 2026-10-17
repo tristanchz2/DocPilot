@@ -55,6 +55,28 @@ class OfflineCase(unittest.TestCase):
 
 
 class AgentGraphTests(OfflineCase):
+    def test_search_then_read_preserves_retrieval_score(self):
+        ctx = self.context()
+        tools = make_tools(ctx, EXPERTS["basic"])
+        row = Mock(rrf_score=0.0164, document_id=7)
+        row.model_dump.return_value = PASSAGE.copy()
+        model = Mock(side_effect=[
+            call("search_knowledge", {"query": "regularization"}),
+            call("read_passages", {"document_id": 7}),
+            {"role": "assistant", "content": "Reduces overfitting [lesson.md | Chunk #0]."},
+        ])
+        with patch("app.agents.tools.documents.retrieve_project_chunks", return_value=Mock(chunks=[row])):
+            build_agent(ctx, tools, model).invoke({"messages": [], "rounds": 0})
+        ctx.validate_sources()
+        self.assertEqual(len(ctx.sources), 1)
+        self.assertEqual(ctx.sources[(7, 0)].score, 0.0164)
+
+    def test_read_without_search_does_not_invent_score(self):
+        ctx = self.context()
+        tool = make_tools(ctx, EXPERTS["basic"])["read_passages"]
+        tool.run(tool.arguments(document_id=7))
+        self.assertIsNone(ctx.sources[(7, 0)].score)
+
     def test_expert_allowlists_resolve_to_exact_tool_sets(self):
         document_names = {"list_documents", "search_knowledge", "read_passages", "read_document", "analyze_document"}
         study_names = {"list_concepts", "read_concept", "get_learning_progress", "draft_practice"}
@@ -222,6 +244,90 @@ class AgentHttpTests(OfflineCase):
         self.stack.enter_context(patch("app.routers.chat.find_project_by_id", side_effect=lambda *_: self.project.return_value))
         self.stack.enter_context(patch("app.database.get_user_settings", return_value=SETTINGS))
         self.stack.enter_context(patch("app.database.list_project_documents", return_value=[DOC]))
+        row = Mock(rrf_score=0.0164, document_id=7)
+        row.model_dump.return_value = PASSAGE.copy()
+        self.retrieval = self.stack.enter_context(patch(
+            "app.agents.tools.documents.retrieve_project_chunks", return_value=Mock(chunks=[row])))
+
+    def test_retrieval_precedes_first_model_answer_for_both_experts(self):
+        for expert in ("basic", "academic"):
+            with self.subTest(expert=expert):
+                self.project.return_value = {"id": 3, "expert": expert}
+                self.retrieval.reset_mock()
+                def model(ctx, messages, schemas):
+                    self.retrieval.assert_called_once_with(
+                        3, 2, "what is hash", top_k=2, mode="sparse", document_ids=None)
+                    self.assertEqual(messages[-1]["name"], "search_knowledge")
+                    evidence = json.loads(messages[-1]["content"])["sources"][0]
+                    self.assertEqual(evidence["content"], PASSAGE["content"])
+                    self.assertEqual(evidence["score"], 0.0164)
+                    return {"role": "assistant", "content": "Answer from retrieved evidence."}
+                with patch("app.agents.graph.invoke_model", side_effect=model):
+                    result = self.client.post("/api/projects/3/chat", json={
+                        "query": "what is hash", "top_k": 2, "mode": "sparse"})
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["sources"][0]["score"], 0.0164)
+
+    def test_required_retrieval_failure_prevents_generation(self):
+        self.retrieval.side_effect = RuntimeError("Retrieval unavailable")
+        with patch("app.agents.graph.invoke_model") as model:
+            result = self.client.post("/api/projects/3/chat", json={"query": "what is hash"})
+        self.assertEqual(result.status_code, 400)
+        model.assert_not_called()
+
+    def test_oversized_required_evidence_prevents_generation(self):
+        with patch.object(runtime.AgentConfig, "load", return_value=AgentConfig(tool_result_bytes=100)), \
+             patch("app.agents.graph.invoke_model") as model:
+            result = self.client.post("/api/projects/3/chat", json={"query": "what is hash"})
+        self.assertEqual(result.status_code, 400)
+        model.assert_not_called()
+
+    def test_empty_retrieval_is_passed_to_model_without_fabricated_sources(self):
+        self.retrieval.return_value = Mock(chunks=[])
+        def model(ctx, messages, schemas):
+            self.assertEqual(json.loads(messages[-1]["content"])["sources"], [])
+            return {"role": "assistant", "content": "No supporting project evidence was found."}
+        with patch("app.agents.graph.invoke_model", side_effect=model):
+            result = self.client.post("/api/projects/3/chat", json={"query": "what is hash"})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.retrieval.assert_called_once()
+        self.assertEqual(result.json()["sources"], [])
+
+    def test_streamed_progress_includes_rag_tools_validation_and_answer(self):
+        model = Mock(side_effect=[call("read_passages", {"document_id": 7}),
+                                 {"role": "assistant", "content": "Answer [lesson.md | Chunk #0]"}])
+        with patch("app.agents.graph.invoke_model", side_effect=model):
+            result = self.client.post("/api/projects/3/chat", headers={"Accept": "application/x-ndjson"},
+                                      json={"query": "Explain regularization"})
+        self.assertEqual(result.status_code, 200, result.text)
+        events = [json.loads(line) for line in result.text.splitlines() if line]
+        steps = [event["data"] for event in events if event["type"] == "progress"]
+        self.assertEqual(steps[0], {"id": "tool-1", "stage": "retrieval", "tool": "search_knowledge", "status": "running"})
+        self.assertEqual([step["stage"] for step in steps if step["status"] == "running"],
+                         ["retrieval", "model", "tool", "model", "validation"])
+        self.assertEqual(steps[-1]["status"], "completed")
+        self.assertEqual(events[-1]["type"], "result")
+        self.assertEqual(events[-1]["data"]["sources"][0]["score"], 0.0164)
+        self.assertNotIn(SETTINGS["chat_api_key"], result.text)
+        self.assertNotIn(PASSAGE["content"], json.dumps(steps))
+
+    def test_streamed_retrieval_failure_has_no_successful_answer(self):
+        self.retrieval.side_effect = RuntimeError("Retrieval unavailable")
+        with patch("app.agents.graph.invoke_model") as model:
+            result = self.client.post("/api/projects/3/chat", headers={"Accept": "application/x-ndjson"},
+                                      json={"query": "q"})
+        events = [json.loads(line) for line in result.text.splitlines() if line]
+        self.assertEqual(events[-2]["data"]["status"], "failed")
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertFalse(any(event["type"] == "result" for event in events))
+        model.assert_not_called()
+
+    def test_stream_requires_project_access_before_starting(self):
+        self.project.return_value = None
+        result = self.client.post("/api/projects/3/chat", headers={"Accept": "application/x-ndjson"},
+                                  json={"query": "q"})
+        self.assertEqual(result.status_code, 404)
+        self.retrieval.assert_not_called()
 
     def test_real_http_agent_loop_and_client_system_demotion(self):
         requests = []
@@ -274,6 +380,25 @@ class AgentHttpTests(OfflineCase):
 
 
 class AdmissionTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_progress_arrives_before_completion_and_disconnect_joins_worker(self):
+        import threading
+        from app.services.agent_progress import progress_response, progress_step
+        finished = threading.Event()
+        def operation():
+            try:
+                with progress_step("tool-1", "retrieval", "search_knowledge"):
+                    transport.CURRENT_TRANSPORT.get().stopped.wait(2)
+                return ChatResponse(answer="done", sources=[], model="m", provider="p")
+            finally:
+                finished.set()
+        response = progress_response(operation, 3)
+        stream = response.body_iterator
+        first = json.loads(await anext(stream))
+        self.assertEqual(first["data"]["status"], "running")
+        self.assertFalse(finished.is_set())
+        await stream.aclose()
+        self.assertTrue(finished.is_set())
+
     async def test_nested_calls_are_charged_and_cancelled(self):
         started = asyncio.Event()
         stopped = asyncio.Event()

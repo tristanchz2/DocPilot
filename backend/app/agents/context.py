@@ -58,7 +58,13 @@ class AgentContext:
     def remember(self, sources):
         for source in sources:
             self.document(source.document_id)
-            self.sources[(source.document_id, source.chunk_index)] = source
+            key = (source.document_id, source.chunk_index)
+            previous = self.sources.get(key)
+            # Reading an already retrieved passage must not erase its ranking score.
+            if (source.score is None and previous is not None
+                    and previous.content == source.content):
+                source = source.model_copy(update={"score": previous.score})
+            self.sources[key] = source
 
     def validate_sources(self):
         self.authorize()

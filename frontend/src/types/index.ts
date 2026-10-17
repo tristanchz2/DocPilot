@@ -168,6 +168,14 @@ export type ChatMessage = {
   sources?: ChatSource[];
   answer_path?: ChatAnswerPath | null;
   isError?: boolean;
+  steps?: AgentProgress[];
+};
+
+export type AgentProgress = {
+  id: string;
+  stage: "retrieval" | "tool" | "model" | "validation";
+  status: "running" | "completed" | "failed";
+  tool?: string;
 };
 
 export type Concept = {

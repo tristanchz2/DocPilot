@@ -1,14 +1,17 @@
 """Public agent entry point called inside execute_cancellable's worker."""
+import json
 import logging
 
 from .. import database as db
 from ..schemas.chat import ChatResponse
 from ..services.cancellable_chat_service import CURRENT_MODEL_ADMISSION
 from ..services.summary_service import check_llm_configured
+from ..services.agent_progress import progress_step
 from .config import AgentConfig
 from .context import AgentContext
 from .experts import EXPERTS
 from .graph import build_agent
+from .nodes import execute_tools
 from .tools import make_tools
 
 logger = logging.getLogger(__name__)
@@ -33,10 +36,25 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=4, mode="
     messages.append({"role": "user", "content": query})
     token = CURRENT_MODEL_ADMISSION.set(ctx.charge)
     try:
-        graph = build_agent(ctx, make_tools(ctx, expert))
+        tools = make_tools(ctx, expert)
+        # Retrieval is server-controlled: even a model that never calls tools
+        # must receive project evidence before its first answer.
+        messages.append({"role": "assistant", "content": "", "tool_calls": [{
+            "id": "initial_project_retrieval", "type": "function", "function": {
+                "name": "search_knowledge",
+                "arguments": json.dumps({"query": query, "top_k": top_k}, ensure_ascii=False),
+            },
+        }]})
+        initial = execute_tools({"messages": messages, "rounds": 0}, ctx=ctx, tools=tools)
+        messages = initial["messages"]
+        observation = json.loads(messages[-1]["content"])
+        if "error" in observation:
+            raise RuntimeError(f"Required project retrieval failed: {observation['error']}")
+        graph = build_agent(ctx, tools)
         result = graph.invoke({"messages": messages, "rounds": 0},
                               {"recursion_limit": ctx.config.max_rounds * 2 + 2})
-        ctx.validate_sources()
+        with progress_step("validate-sources", "validation"):
+            ctx.validate_sources()
         return ChatResponse(answer=result["messages"][-1]["content"], sources=list(ctx.sources.values()),
                             model=settings["chat_model"], provider=settings["chat_provider"],
                             answer_path="agent", expert=expert.name)

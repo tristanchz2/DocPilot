@@ -1,6 +1,6 @@
 # Basic 和 Academic Agent 技术说明
 
-本次重构将 Basic 和 Academic 的聊天入口接入 LangGraph 1.2.16。模型根据用户目标选择工具，读取工具结果后继续决策，直到输出答案或达到执行限制。现有文档入库、检索、全文分析、概念和学习服务继续提供底层能力。
+Basic 和 Academic 的聊天入口使用 LangGraph 1.2.16。服务器先强制检索当前项目，再由模型根据用户目标选择后续工具，读取工具结果后继续决策，直到输出答案或达到执行限制。现有文档入库、检索、全文分析、概念和学习服务继续提供底层能力。本文已按 2026-10-18 的工作区实现更新。
 
 第一版默认开启 Agent，保留配置回退。Academic 支持生成经过来源检查的练习草稿；草稿不会写入题库或改变学习进度。需要持久化练习时，继续使用现有 Study 界面。Requirement 和 Enterprise 继续使用原聊天服务，没有实现新的专家 Agent。
 
@@ -13,7 +13,8 @@ flowchart TD
     AUTH --> MODE{数据库中的专家模式}
     MODE -->|Basic 或 Academic 且 Agent 开启| RUN[可取消的 Agent 执行]
     MODE -->|其他模式或关闭 Agent| OLD[原 document chat 服务]
-    RUN --> AGENT[模型决定下一步]
+    RUN --> RAG[强制执行 search_knowledge]
+    RAG --> AGENT[模型决定下一步]
     AGENT -->|工具调用| TOOLS[参数校验与授权工具]
     TOOLS --> SERVICES[现有业务服务]
     SERVICES --> OBS[工具结果加入消息]
@@ -40,8 +41,76 @@ flowchart TD
 | 工具注册 | `backend/app/agents/tools/registry.py` | 按专家白名单装配工具，拒绝重复或不存在的工具名 |
 | 模型适配 | `backend/app/agents/model.py` | 原生工具调用解析及 Ollama 消息转换 |
 | HTTP 生命周期 | `backend/app/services/cancellable_chat_service.py` | 异步 HTTP、连接断开监测、超时、模型任务取消与回收 |
+| 执行事件 | `backend/app/services/agent_progress.py` | 请求级进度、NDJSON 输出及流断开后的任务回收 |
 
 模型通过工具访问项目数据，不生成 SQL，不获取数据库连接，不接收 API Key。工具调用身份从可信上下文注入。
+
+## 强制 RAG、evidence 与回答语言
+
+`runtime.py` 在第一次模型调用前构造服务端控制的 `search_knowledge` 调用，
+复用 `execute_tools()` 执行。检索使用当前项目、认证用户、当前 `query`、请求的
+`top_k` 和 `mode`；首轮检索不传 `document_ids`，范围是整个授权项目。
+真实工具结果以 assistant tool-call / tool-result 消息对进入模型上下文，同时登记
+`ctx.sources`。这一步计入工具次数和总时间，不占模型决策轮数。
+
+初始检索抛错或返回工具预算错误时停止生成，不静默转为无检索回答。
+成功检索但 `sources=[]` 时仍允许模型继续；提示词要求明确说明缺少项目证据，
+并标记一般知识解释。检索服务可能返回零分回退片段，因此非空 sources 也不保证相关性。
+模型可继续检索、读取片段、分析全文或使用 Academic 工具。
+
+来源以 `(document_id, chunk_index)` 去重。同一原文被检索后再读取时，
+不会用 `score=None` 覆盖已有分数；分数来自检索的 `rrf_score`，不是答案质量分。
+未经检索的原文允许 `score=null`。前端显示四位小数的 `retrieval score`，
+无分数时显示 `not retrieval-scored`；全文回答也保留可展开的 chunk 原文。
+来源列表记录实际提供的材料，不等同于逐句核验通过的引用。
+
+Agent 提示词要求正文使用 `[filename | Chunk #index]` 引用实际工具来源。
+Agent、旧 RAG、全文直接回答和分层最终回答的语言提示均以当前问题为准，
+不跟随资料或历史语言；当前问题明确指定另一输出语言时遵循该要求。
+文件名、引用编号、代码和直接引述保持原样。这些是生成指令，尚无自动语言检测、
+翻译重试或正文引用语义校验，仍需真实模型验证。
+
+前端 `ChatMarkdown.tsx` 使用 `react-markdown` 与 `remark-gfm` 渲染 assistant
+正常回答中的标题、列表、加粗、代码块和表格；用户输入和错误消息保持普通文本。
+没有启用原始 HTML 执行。`SourcesAccordion.tsx` 继续独立显示原始 evidence。
+
+## 实时执行状态
+
+聊天页面通过同一个 POST `/api/projects/{project_id}/chat` 请求发送
+`Accept: application/x-ndjson`，订阅 Basic/Academic Agent 的真实执行事件：
+
+- `retrieval`：Using RAG，调用 `search_knowledge`。
+- `tool`：Calling 工具名，例如 `read_passages`、`draft_practice`。
+- `model`：模型生成回答或选择下一步工具。
+- `validation`：最终来源和权限校验。
+
+每步具有 `running`、`completed` 或 `failed` 状态。事件只包含步骤 ID、阶段、
+状态和工具名，不包含提示词、模型内部推理、凭据或工具原始结果。最终 `result`
+事件仍返回原有 ChatResponse，包括回答、sources 和评分；失败通过 `error` 事件返回。
+空行是保活消息。普通客户端不发送该 Accept 时，继续收到原有 JSON 响应。
+其他专家及关闭 Agent 的回退路径也保持原有 JSON 协议。
+
+生成期间实时展示步骤，结束后在消息的 Agent activity 中保留可展开记录。
+这些记录只存在于当前页面的消息状态中，不是数据库持久化的 LangGraph checkpoint，
+不提供刷新后恢复执行的能力。断开连接继续取消并回收正在运行的任务。
+
+NDJSON 是逐行 JSON，不是 SSE，也不是逐 token 输出。例如一次仅检索后回答的请求
+会依次发出 retrieval、model、validation 的状态，最后发出 result：
+
+```jsonl
+{"type":"progress","data":{"id":"tool-1","stage":"retrieval","tool":"search_knowledge","status":"running"}}
+{"type":"progress","data":{"id":"tool-1","stage":"retrieval","tool":"search_knowledge","status":"completed"}}
+{"type":"progress","data":{"id":"model-1","stage":"model","status":"running"}}
+{"type":"progress","data":{"id":"model-1","stage":"model","status":"completed"}}
+{"type":"progress","data":{"id":"validate-sources","stage":"validation","status":"running"}}
+{"type":"progress","data":{"id":"validate-sources","stage":"validation","status":"completed"}}
+```
+
+后续 `result.data` 是完整 ChatResponse；失败终止事件形如
+`{"type":"error","detail":"Retrieval unavailable"}`，不再附带成功答案。
+流开始前仍按 HTTP 返回认证、项目权限及请求校验错误；流开始后 HTTP 状态通常已是
+200，客户端必须读取终止事件，不能仅凭 HTTP 200 判断成功。每 10 秒无事件发送空行保活。
+步骤 ID 仅在本次请求内有效；前端按 ID 更新状态，流提前结束且无 result 时显示错误。
 
 ## 目录导航
 
@@ -81,7 +150,7 @@ backend/app/agents/
 
 ## 与原有流程的关系
 
-原问答由固定入口选择局部检索、全文回答或分层分析。Agent 现在可以自主先列出文件，再检索、读取邻近段落，或调用整份文档分析工具。一个请求可以包含多次工具调用。
+原问答由固定入口选择局部检索、全文回答或分层分析。Agent 在服务端强制首轮检索后，可以自主列出文件、补充检索、读取邻近段落，或调用整份文档分析工具。一个请求可以包含多次工具调用。
 
 文档上传仍然使用既有后台流程：预处理、分块、摘要、向量、概念提取。用户上传文件后需要稳定完成这些处理，不需要由模型判断是否执行。
 
@@ -225,9 +294,9 @@ Agent 提示词将文档和工具内容标为不可信数据；这不能完全�
 
 旧路径的 `expert` 为 `null`。前端 `ChatAnswerPath` 新增 `agent`；Agent 来源继续显示可展开片段列表。即便某一步调用了全文工具，也不把整个最终 Agent 回答标记为全部来自完整文档，因为后续步骤可能混合其他证据。
 
-仍然返回一次完整 JSON，不新增 SSE、WebSocket 或逐字输出。前端原有 210 秒聊天超时和页面卸载取消继续适用。
+不订阅进度时仍返回一次完整 JSON；订阅时使用上文的 NDJSON 事件协议，最终答案仍一次性返回，不逐字输出。前端原有 210 秒聊天超时覆盖读取整个响应流，页面卸载取消继续适用。
 
-参数、模型或预算异常返回 400；意外内部错误返回不包含异常详情的 500。日志记录专家、工具名称和调用计数，最终记录累计预算；Agent 日志不打印消息、工具参数或密钥。
+普通 JSON 路径中，运行时模型或预算异常返回 400，意外内部错误返回不包含异常详情的 500；请求字段校验沿用 FastAPI 422。已启动的流通过 error 事件报告执行失败。日志记录专家、工具名称和调用计数，最终记录累计预算；进度事件不包含消息、工具参数或密钥。
 
 ## 配置与启动
 
@@ -247,6 +316,21 @@ Docker 用户可按现有 Compose 方式重建后端和前端。更新前等待�
 回退时设置 `AGENTS_ENABLED=false` 并重启或重建后端容器。新工具能力停止，聊天重新使用原服务，文档、题库和学习记录不变。
 
 ## 测试方法
+
+2026-10-18 本轮验证：Agent 离线测试 **31 项通过**；聊天进度、来源、Markdown、
+超时及卸载测试 **19 项通过**；TypeScript/Vite 构建通过。
+本轮数据库集成测试因运行中后端容器缺少 `pytest` 未能执行，下面的历史结果不能视为本轮重跑结果。
+
+```powershell
+# 仓库根目录；使用现有后端容器，不访问真实模型或数据库
+Get-Content backend/unit_tests/test_agents.py -Raw | docker compose exec -T backend python -
+cd frontend
+npm test -- --run tests/chat-progress.test.tsx tests/chat-sources.test.tsx tests/chat-unmount.test.tsx tests/chat-timeout.test.ts tests/chat-markdown.test.tsx
+npm run build
+```
+
+新增覆盖包括强制检索先于模型、分数保留、空检索、检索失败、结果超预算、真实事件顺序、
+流前权限检查、进度早于答案到达，以及断开连接后回收 worker。
 
 离线测试入口：
 
