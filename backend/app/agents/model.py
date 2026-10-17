@@ -1,0 +1,77 @@
+"""Native OpenAI-compatible / Ollama tool calling over existing cancellable HTTP."""
+import json
+import uuid
+
+from ..services.cancellable_chat_service import CURRENT_TRANSPORT
+
+
+def parse_completion(payload, provider):
+    try:
+        if provider == "ollama":
+            if payload.get("done") is not True or payload.get("done_reason") != "stop":
+                raise ValueError()
+            message = payload["message"]
+        else:
+            choice = payload["choices"][0]
+            message = choice["message"]
+            reason = "tool_calls" if message.get("tool_calls") else "stop"
+            if choice.get("finish_reason") != reason:
+                raise ValueError()
+        content = message.get("content") or ""
+        if not isinstance(content, str):
+            raise ValueError()
+        calls = []
+        seen = set()
+        raw_calls = message.get("tool_calls") or []
+        if not isinstance(raw_calls, list) or len(raw_calls) > 8:
+            raise ValueError()
+        for call in raw_calls:
+            function = call["function"]
+            name = function["name"]
+            args = function["arguments"]
+            if isinstance(args, str):
+                args = json.loads(args)
+            if not isinstance(args, dict) or not isinstance(name, str) or not name:
+                raise ValueError()
+            call_id = call.get("id") or (f"call_{uuid.uuid4().hex}" if provider == "ollama" else None)
+            if not isinstance(call_id, str) or not call_id or call_id in seen:
+                raise ValueError()
+            seen.add(call_id)
+            calls.append({"id": call_id, "type": "function", "function": {
+                "name": name, "arguments": json.dumps(args, ensure_ascii=False)}})
+        if not calls and not content.strip():
+            raise ValueError()
+        result = {"role": "assistant", "content": content}
+        if calls:
+            result["tool_calls"] = calls
+        return result
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        raise RuntimeError("Invalid or truncated agent response. Use a model supporting native tool calling.") from None
+
+
+def wire_messages(messages, provider):
+    if provider != "ollama":
+        return messages
+    converted = []
+    for message in messages:
+        item = dict(message)
+        if item.get("tool_calls"):
+            item["tool_calls"] = [{"type": "function", "function": {
+                "name": call["function"]["name"],
+                "arguments": json.loads(call["function"]["arguments"])}}
+                for call in item["tool_calls"]]
+        if item["role"] == "tool":
+            item.pop("tool_call_id", None)
+            item["tool_name"] = item.pop("name")
+        converted.append(item)
+    return converted
+
+
+def invoke_model(ctx, messages, tools):
+    transport = CURRENT_TRANSPORT.get()
+    if transport is None:
+        raise RuntimeError("Agent execution requires the cancellable request transport.")
+    provider = (ctx.settings.get("chat_provider") or "ollama").strip().lower()
+    messages = wire_messages(messages, provider)
+    payload = transport.call(messages, ctx.settings, ctx.config.limits, tools=tools)
+    return parse_completion(payload, provider)

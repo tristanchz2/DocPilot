@@ -6,6 +6,13 @@ ExpertAgent is a multi-expert knowledge assistant built with a React (Vite) fron
 
 ## Getting Started
 
+Basic and Academic chat now use LangGraph agents with native tool calling. Choose a
+tool-capable chat model in Settings. Academic can inspect learning progress and
+generate source-checked **unsaved practice drafts**; the Study panel still creates
+saved exercises. Set `AGENTS_ENABLED=false` to use the previous document-chat path.
+See [Basic and Academic Agent technical guide (中文)](docs/langgraph-agents.zh-CN.md)
+for architecture, tools, configuration, budgets, testing and limitations.
+
 ### 1. Initial Configuration
 
 Create your local `.env` configuration file from the template:

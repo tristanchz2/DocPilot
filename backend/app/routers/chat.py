@@ -9,6 +9,7 @@ from ..services.cancellable_chat_service import execute_cancellable
 from ..core.document_chat import feature_enabled
 from ..core.document_hierarchy import HierarchyConfig
 from starlette.concurrency import run_in_threadpool
+from ..agents.config import AgentConfig, enabled as agents_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -33,11 +34,18 @@ async def project_chat_query(
     user: dict = Depends(current_user),
 ) -> ChatResponse:
     """
-    Execute full RAG query:
-    Retrieve context using hybrid search, build prompt, and query configured LLM.
+    Dispatch Basic/Academic to LangGraph, retaining legacy chat for other experts
+    and explicit rollback. The project record owns expert selection.
     """
-    await run_in_threadpool(_verify_project_access, project_id, user["id"])
+    project = await run_in_threadpool(_verify_project_access, project_id, user["id"])
     try:
+        if agents_enabled() and project.get("expert", "basic") in ("basic", "academic"):
+            from ..agents.runtime import execute_agent_chat
+            return await execute_cancellable(
+                lambda: execute_agent_chat(project_id, user["id"], payload.query,
+                                           payload.history, payload.top_k, payload.mode),
+                request.is_disconnected, AgentConfig.load().total_seconds,
+            )
         operation = lambda: execute_project_chat(
             project_id=project_id,
             user_id=user["id"],
@@ -56,14 +64,14 @@ async def project_chat_query(
             return await execute_cancellable(operation, request.is_disconnected, timeout)
         return await run_in_threadpool(operation)
     except RuntimeError as e:
-        logger.warning("RAG query failed for project %s: %s", project_id, e)
+        logger.warning("Chat query failed for project %s: %s", project_id, e)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         )
     except Exception as e:
-        logger.exception("Unexpected error in RAG chat for project %s: %s", project_id, e)
+        logger.exception("Unexpected error in chat for project %s: %s", project_id, e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"RAG processing failed: {str(e)}",
+            detail="Chat processing failed. Please retry or inspect the server logs.",
         )

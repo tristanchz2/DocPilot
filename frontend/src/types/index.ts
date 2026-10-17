@@ -159,7 +159,7 @@ export type ChatSource = {
   score: number | null;
 };
 
-export type ChatAnswerPath = "rag" | "fulltext_direct" | "fulltext_hierarchical";
+export type ChatAnswerPath = "rag" | "fulltext_direct" | "fulltext_hierarchical" | "agent";
 
 export type ChatMessage = {
   id: number;

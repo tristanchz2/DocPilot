@@ -13,6 +13,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it.each([
   { name: "Top-K", answer_path: "rag", full: false },
+  { name: "LangGraph agent", answer_path: "agent", full: false },
   { name: "legacy response", answer_path: undefined, full: false },
   { name: "direct full document", answer_path: "fulltext_direct", full: true },
   { name: "hierarchical full document", answer_path: "fulltext_hierarchical", full: true },

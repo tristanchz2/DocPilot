@@ -2,6 +2,12 @@ import io
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def legacy_chat_path(monkeypatch):
+    """This suite covers legacy RAG; unit_tests/test_agents.py covers native agents."""
+    monkeypatch.setenv("AGENTS_ENABLED", "false")
+
+
 def test_rag_chat_requires_auth(client):
     res = client.post("/api/projects/1/chat", json={"query": "test query"})
     assert res.status_code == 401
