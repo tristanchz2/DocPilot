@@ -9,6 +9,7 @@ from .core.upload_limit import RequestSizeLimit
 from .database import initialize_database
 from .dependencies import current_user, public_user
 from .routers import (
+    assessments_router,
     auth_router,
     chat_router,
     chunking_router,
@@ -80,6 +81,7 @@ app.include_router(collections_router)
 app.include_router(documents_router)
 app.include_router(concepts_router)
 app.include_router(study_router)
+app.include_router(assessments_router)
 app.include_router(retrieval_router)
 app.include_router(chat_router)
 app.include_router(chunking_router)

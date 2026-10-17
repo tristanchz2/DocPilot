@@ -270,6 +270,119 @@ export type StudyAttemptResult = {
   item: StudyItem;
 };
 
+export type QuestionKind = "mcq" | "true_false" | "short" | "long";
+
+export type BlueprintSection = {
+  kind: QuestionKind;
+  count: number;
+  marks: number;
+  title: string;
+  instructions: string;
+  options: number;
+  word_limit: number | null;
+  concept_ids: number[] | null;
+};
+
+export type Blueprint = {
+  title: string;
+  duration_minutes: number;
+  sections: BlueprintSection[];
+};
+
+export type AttemptStatus = "in_progress" | "submitted" | "marked";
+
+export type AttemptSummary = {
+  id: number;
+  status: AttemptStatus;
+  started_at: string;
+  submitted_at: string | null;
+  score: number | null;
+  total: number;
+  late: boolean;
+};
+
+export type AssessmentSummary = {
+  id: number;
+  title: string;
+  source: "builder" | "template";
+  template_name: string;
+  status: "generating" | "ready" | "failed";
+  error_message: string;
+  duration_minutes: number;
+  question_count: number;
+  total_marks: number;
+  dropped: number;
+  checked: boolean;
+  created_at: string;
+  attempts: number;
+  latest_attempt: AttemptSummary | null;
+};
+
+export type QuestionPayload = {
+  question?: string;
+  statement?: string;
+  options?: string[];
+  word_limit?: number | null;
+  answer?: number | boolean;
+  explanation?: string;
+  model_answer?: string;
+  key_points?: string[];
+  rubric?: { point: string; marks: number }[];
+};
+
+export type AssessmentQuestion = {
+  id: number;
+  position: number;
+  section: number;
+  kind: QuestionKind;
+  marks: number;
+  concept_name: string;
+  payload: QuestionPayload;
+};
+
+export type AssessmentDetail = AssessmentSummary & {
+  blueprint: Blueprint;
+  questions: AssessmentQuestion[];
+};
+
+export type QuestionSource = {
+  chunk_id: number;
+  filename: string;
+  chunk_index: number;
+  content: string;
+};
+
+export type MarkedQuestion = AssessmentQuestion & {
+  answer: string;
+  correct: boolean | null;
+  awarded: number | null;
+  feedback: string;
+  sources: QuestionSource[];
+  verified: boolean;
+  verification: string;
+};
+
+export type AssessmentAttempt = {
+  id: number;
+  assessment_id: number;
+  status: AttemptStatus;
+  started_at: string;
+  deadline: string | null;
+  submitted_at: string | null;
+  answers: Record<string, string>;
+  score: number | null;
+  total: number;
+  late: boolean;
+  marking_error: string;
+  questions: MarkedQuestion[];
+};
+
+export type TemplateParse = {
+  blueprint: Blueprint;
+  template_name: string;
+  notes: string[];
+};
+
 export type ConceptProgress = {
   concept_id: number;
   name: string;
