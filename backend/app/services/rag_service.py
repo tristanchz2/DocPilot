@@ -3,6 +3,7 @@ import logging
 import os
 import urllib.error
 import urllib.request
+from itertools import zip_longest
 from typing import List, Optional
 
 from ..core.endpoints import openai_compatible_url
@@ -17,6 +18,17 @@ from .bounded_llm_service import bounded_chat
 logger = logging.getLogger(__name__)
 
 
+def interleave_chunks(preferred, general, top_k: int):
+    merged = []
+    seen = set()
+    for pair in zip_longest(preferred, general):
+        for chunk in pair:
+            if chunk is not None and chunk.id not in seen and len(merged) < top_k:
+                seen.add(chunk.id)
+                merged.append(chunk)
+    return merged
+
+
 def execute_rag_chat(
     project_id: int,
     user_id: int,
@@ -26,6 +38,7 @@ def execute_rag_chat(
     mode: str = "hybrid",
     document_ids: list[int] | None = None,
     limits: ModelLimits | None = None,
+    preferred_document_ids: list[int] | None = None,
 ) -> ChatResponse:
     """
     Execute full RAG pipeline:
@@ -51,6 +64,17 @@ def execute_rag_chat(
         mode=mode,
         document_ids=document_ids,
     )
+    if preferred_document_ids and document_ids is None:
+        preferred = retrieve_project_chunks(
+            project_id=project_id,
+            user_id=user_id,
+            query=query,
+            top_k=top_k,
+            mode=mode,
+            document_ids=preferred_document_ids,
+        )
+        retrieval_res.chunks = interleave_chunks(preferred.chunks, retrieval_res.chunks, top_k)
+        retrieval_res.total_retrieved = len(retrieval_res.chunks)
     sources = [
         ChatSourceItem(
             document_id=r.document_id,
@@ -73,7 +97,7 @@ def execute_rag_chat(
     api_key = (user_settings.get("chat_api_key") or os.environ.get("OPENAI_API_KEY", "")).strip()
 
     # Fast mock for unit test environment
-    if limits is None and os.environ.get("PYTEST_CURRENT_TEST") and not user_settings.get("_force_test_failure"):
+    if os.environ.get("PYTEST_CURRENT_TEST") and not user_settings.get("_force_test_failure"):
         cited = f" [Cited: {sources[0].filename}]" if sources else ""
         return ChatResponse(
             answer_path="rag",

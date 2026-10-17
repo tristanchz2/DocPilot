@@ -1,4 +1,5 @@
 import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from .core.document_chat import feature_enabled
@@ -1391,6 +1392,21 @@ def search_project_chunks(
             return []
 
 
+SPARSE_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "how", "i", "if", "in", "is", "it", "its", "me",
+    "my", "of", "on", "or", "that", "the", "there", "this", "to", "was", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your",
+}
+
+
+def sparse_query(text: str) -> str:
+    terms = []
+    for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", text or ""):
+        word = token.strip("'-").lower()
+        if len(word) > 1 and word not in SPARSE_STOPWORDS and word not in terms:
+            terms.append(word)
+    return " | ".join(terms[:24])
+
+
 def hybrid_search_chunks(
     project_id: int,
     user_id: int,
@@ -1414,7 +1430,7 @@ def hybrid_search_chunks(
     scope_sql = " AND c.document_id = ANY(%s::bigint[])" if document_ids is not None else ""
     scope_args = (document_ids,) if document_ids is not None else ()
     has_vector = query_vector is not None and len(query_vector) > 0
-    clean_query = (query_text or "").strip()
+    clean_query = sparse_query(query_text)
     candidate_limit = max(limit * 5, 40)
 
     # 1. Attempt unified native PostgreSQL CTE hybrid search
@@ -1439,18 +1455,18 @@ def hybrid_search_chunks(
                            ROW_NUMBER() OVER (
                                ORDER BY ts_rank_cd(
                                    to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
-                                   plainto_tsquery('english', %s)
+                                   to_tsquery('english', %s)
                                ) DESC
                            ) AS sparse_rank,
                            ts_rank_cd(
                                to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
-                               plainto_tsquery('english', %s)
+                               to_tsquery('english', %s)
                            ) AS sparse_score
                     FROM document_chunks c
                     JOIN project_documents d ON d.id = c.document_id
                     JOIN projects p ON p.id = d.project_id
                     WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
-                      AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ plainto_tsquery('english', %s)
+                      AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
                     ORDER BY sparse_score DESC
                     LIMIT %s
                 ),
@@ -1544,13 +1560,13 @@ def hybrid_search_chunks(
                         f"""SELECT c.id,
                                   ts_rank_cd(
                                       to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
-                                      plainto_tsquery('english', %s)
+                                      to_tsquery('english', %s)
                                   ) AS score
                            FROM document_chunks c
                            JOIN project_documents d ON d.id = c.document_id
                            JOIN projects p ON p.id = d.project_id
                            WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
-                             AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ plainto_tsquery('english', %s)
+                             AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
                            ORDER BY score DESC
                            LIMIT %s""",
                         (clean_query, project_id, user_id, *scope_args, clean_query, candidate_limit),
@@ -1578,17 +1594,7 @@ def hybrid_search_chunks(
             all_candidate_ids = set(dense_ranks.keys()) | set(sparse_ranks.keys())
 
             if not all_candidate_ids:
-                return [
-                    {
-                        **c,
-                        "dense_rank": None,
-                        "dense_distance": None,
-                        "sparse_rank": None,
-                        "sparse_score": None,
-                        "rrf_score": 0.0,
-                    }
-                    for c in all_chunks[:limit]
-                ]
+                return []
 
             for cid in all_candidate_ids:
                 chunk = chunk_map.get(cid)
