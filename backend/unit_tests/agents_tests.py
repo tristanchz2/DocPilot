@@ -302,14 +302,17 @@ class AgentHttpTests(OfflineCase):
         self.assertEqual(result.status_code, 200, result.text)
         events = [json.loads(line) for line in result.text.splitlines() if line]
         steps = [event["data"] for event in events if event["type"] == "progress"]
-        self.assertEqual(steps[0], {"id": "tool-1", "stage": "retrieval", "tool": "search_knowledge", "status": "running"})
+        self.assertEqual(steps[0]["status"], "running")
+        self.assertEqual(json.loads(steps[0]["request"])["query"], "Explain regularization")
         self.assertEqual([step["stage"] for step in steps if step["status"] == "running"],
                          ["retrieval", "model", "tool", "model", "validation"])
         self.assertEqual(steps[-1]["status"], "completed")
         self.assertEqual(events[-1]["type"], "result")
         self.assertEqual(events[-1]["data"]["sources"][0]["score"], 0.0164)
         self.assertNotIn(SETTINGS["chat_api_key"], result.text)
-        self.assertNotIn(PASSAGE["content"], json.dumps(steps))
+        self.assertTrue(any(PASSAGE["content"] in step.get("response", "") for step in steps))
+        self.assertTrue(any("read_passages" in step.get("response", "") for step in steps))
+        self.assertIn("Always respond in English only", model.call_args.args[1][0]["content"])
 
     def test_streamed_retrieval_failure_has_no_successful_answer(self):
         self.retrieval.side_effect = RuntimeError("Retrieval unavailable")

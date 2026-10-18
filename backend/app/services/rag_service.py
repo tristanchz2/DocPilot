@@ -102,12 +102,10 @@ def execute_rag_chat(
         "2. Cite document filenames when quoting facts or findings (e.g. '[filename.md]').\n"
         "3. If the context does not contain enough information, truthfully state what is missing while answering as best as possible.\n"
         "4. Format your output with clear, structured Markdown.\n"
-        "5. Answer in the language of the CURRENT user question, unless it explicitly requests another output language. "
-        "English questions require English answers; Chinese questions require Chinese answers. "
-        "Use that language for headings, explanations, examples, and missing-evidence notices. "
-        "Do not adopt the language of retrieved documents or earlier conversation turns. "
-        "For mixed-language questions, use the main language, not isolated technical terms. "
-        "Keep original filenames, citation identifiers, code, and direct quotations unchanged.\n\n"
+        "5. Always respond in English only, even if asked to use another language. "
+        "Use English for headings, explanations, examples and missing-evidence notices. "
+        "Translate source information into English regardless of document or history language. "
+        "Preserve exact filenames, citation identifiers and code.\n\n"
         f"--- RETRIEVED KNOWLEDGE BASE CONTEXT ---\n{context_str}\n--- END CONTEXT ---"
     )
 

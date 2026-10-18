@@ -92,15 +92,16 @@ def test_unsupported_items_are_dropped_and_reported(signed_in, study_model):
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["dropped"] == 1 and body["checked"] is True
-    assert [item["payload"]["question"].endswith(("-1", "-3")) for item in body["items"]] == [True, True]
+    assert len(body["items"]) == 3
+    assert len({item["payload"]["question"] for item in body["items"]}) == 3
     assert all(item["verified"] for item in body["items"])
     assert "Marked answer: A" in study_model.calls[1]
-    assert len(items(signed_in, project_id)) == 2
+    assert len(items(signed_in, project_id)) == 3
 
     study_model.unsupported = {0, 1, 2}
     rejected = generate(signed_in, project_id, "quiz", count=3)
     assert rejected.status_code == 400
-    assert "All 3 generated quiz questions were dropped" in rejected.json()["detail"]
+    assert "No supported quiz questions could be generated after two attempts" in rejected.json()["detail"]
 
 
 def test_items_stay_unverified_when_the_check_cannot_run(signed_in, study_model, monkeypatch):

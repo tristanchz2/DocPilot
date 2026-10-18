@@ -122,7 +122,7 @@ class ChatTests(OfflineCase):
     def test_clarification_normal_chat_response(self):
         self.llm.side_effect = [route('clarify', 'unclear', [])]
         result = self.call(query='Summarize the file')
-        self.assertIn('请明确', result.answer)
+        self.assertIn('Please specify', result.answer)
         self.assertEqual(result.sources, [])
         self.assertIsNone(result.answer_path)
         self.full.assert_not_called()
@@ -224,7 +224,7 @@ class ChatTests(OfflineCase):
 
     def test_oversized_catalog_no_model(self):
         self.stack.enter_context(patch.object(chat, 'list_project_documents', return_value=[{'id': 7, 'filename': 'x' * 20000}]))
-        self.assertIn('意图识别预算', self.call().answer)
+        self.assertIn('routing budget', self.call().answer)
         self.llm.assert_not_called()
 
     def test_history_is_data_and_not_silently_truncated(self):

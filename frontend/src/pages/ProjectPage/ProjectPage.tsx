@@ -602,7 +602,10 @@ export function ProjectPage({
                         <div className="chat-message-body">
                           <AgentSteps steps={item.steps ?? []} />
                           {item.role === "assistant" && !item.isError
-                            ? <ChatMarkdown text={item.text} />
+                            ? <section className="chat-answer" aria-label="Answer">
+                                <div className="chat-section-label answer-label">Answer</div>
+                                <ChatMarkdown text={item.text} />
+                              </section>
                             : <p>{item.text}</p>}
                           {item.isError && (
                             <button
