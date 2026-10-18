@@ -14,6 +14,7 @@ from ..core.endpoints import openai_compatible_url
 from ..core.security import get_ssl_context
 
 CURRENT_TRANSPORT = ContextVar('document_async_transport', default=None)
+CURRENT_MODEL_ADMISSION = ContextVar('model_admission', default=None)
 _SLOTS = weakref.WeakKeyDictionary()
 MAX_REPLY_BYTES = 2*1024*1024
 
@@ -55,10 +56,12 @@ def completion(payload, provider):
     return text.strip()
 
 
-async def async_bounded_chat(messages, settings, limits):
+async def async_bounded_chat(messages, settings, limits, tools=None):
     if not fits_budget(messages, limits):
         raise RuntimeError('The complete input exceeds the configured context budget.')
     provider, endpoint, headers, body, verify = request_parts(messages, settings, limits)
+    if tools is not None:
+        body['tools'] = tools
     loop = asyncio.get_running_loop()
     slot = _SLOTS.setdefault(loop, asyncio.Semaphore(1))
     try:
@@ -74,6 +77,9 @@ async def async_bounded_chat(messages, settings, limits):
                             if len(data) > MAX_REPLY_BYTES:
                                 raise RuntimeError('The chat model response is too large.')
                 payload = json.loads(data)
+                if tools is not None:
+                    # Native tool-call responses are validated by the agent adapter.
+                    return payload
                 text = completion(payload, provider)
                 from ..core.document_hierarchy import CURRENT_BUDGET
                 budget = CURRENT_BUDGET.get()
@@ -100,21 +106,26 @@ class RequestTransport:
         self.tasks = set()
         self.connections = []
 
-    async def run(self, messages, settings, limits):
+    async def run(self, messages, settings, limits, tools=None):
         task = asyncio.current_task()
         self.tasks.add(task)
         try:
             if self.stopped.is_set():
                 raise asyncio.CancelledError()
+            if tools is not None:
+                return await async_bounded_chat(messages, settings, limits, tools=tools)
             return await async_bounded_chat(messages, settings, limits)
         finally:
             self.tasks.discard(task)
 
-    def call(self, messages, settings, limits):
+    def call(self, messages, settings, limits, tools=None):
+        admission = CURRENT_MODEL_ADMISSION.get()
+        if admission is not None:
+            limits = admission(messages, limits, tools)
         with self.lock:
             if self.stopped.is_set():
                 raise RuntimeError('Document chat was cancelled; no complete answer was returned.')
-            future = asyncio.run_coroutine_threadsafe(self.run(messages, settings, limits), self.loop)
+            future = asyncio.run_coroutine_threadsafe(self.run(messages, settings, limits, tools), self.loop)
             self.futures.add(future)
         try:
             return future.result()
