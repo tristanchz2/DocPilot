@@ -7,6 +7,41 @@ from app.services import study_service as study
 
 
 class StudyRecoveryTests(unittest.TestCase):
+    def test_generation_recovers_only_when_project_has_no_concepts(self):
+        for progress, scoped, expected in (([], None, True), ([{}], None, False), ([], [1], False)):
+            with patch.object(study, "study_progress", return_value=progress), \
+                 patch.object(study, "recover_study_concepts") as recover, \
+                 patch.object(study, "prepare_study_items", side_effect=RuntimeError("stop before save")):
+                with self.assertRaisesRegex(RuntimeError, "stop before save"):
+                    study.generate_study_items(1, 1, "quiz", scoped, 5, {})
+                self.assertEqual(recover.called, expected)
+
+    def test_recovery_maps_indices_to_existing_chunks_and_checks_version(self):
+        from app.services.concept_service import ExtractedConcept
+        with patch.object(study, "check_llm_configured", return_value=(True, "")), \
+             patch.object(study, "list_project_documents", return_value=[
+                 {"id": 7, "status": "failed", "processing_stage": "concepts"},
+                 {"id": 8, "status": "ready", "processing_stage": "completed", "updated_at": "version"}]), \
+             patch.object(study, "get_document_chunks", return_value=[{"id": 42, "content": "Hash"}]) as chunks, \
+             patch("app.services.concept_service.extract_concepts", return_value=[ExtractedConcept("Hash", "Definition", {0})]), \
+             patch.object(study, "save_document_concepts") as save:
+            study.recover_study_concepts(1, 2, {})
+            chunks.assert_called_once_with(8, 2)
+            self.assertEqual(save.call_args.args[2][0]["chunk_ids"], [42])
+            self.assertEqual(save.call_args.kwargs, {"expected_version": "version"})
+
+    def test_empty_recovery_reports_model_failure_without_saving(self):
+        with patch.object(study, "check_llm_configured", return_value=(True, "")), \
+             patch.object(study, "list_project_documents", return_value=[
+                 {"id": 8, "status": "ready", "processing_stage": "completed", "updated_at": "version"}]), \
+             patch.object(study, "get_document_chunks", return_value=[{"id": i, "content": "Text"} for i in range(10)]), \
+             patch("app.services.concept_service.extract_concepts", return_value=[]) as extract, \
+             patch.object(study, "save_document_concepts") as save:
+            with self.assertRaisesRegex(study.StudyGenerationError, "did not return usable"):
+                study.recover_study_concepts(1, 2, {})
+            self.assertEqual([len(call.args[0]) for call in extract.call_args_list], [10])
+            save.assert_not_called()
+
     def prepare(self, replies, kind="flashcard", count=1):
         self.prompts = []
         def complete(*args, **kwargs):

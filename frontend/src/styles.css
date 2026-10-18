@@ -1165,7 +1165,7 @@ button.asm-submit-early:hover{color:#0f172a;text-decoration:underline}
 .chat-markdown img { max-width: 100%; }
 .chat-markdown > :first-child { margin-top: 0; }
 .chat-markdown > :last-child { margin-bottom: 0; }
-.chat-message.error p {
+.chat-message.error > .chat-message-body > p {
   background: #fdf2f2 !important;
   color: #991b1b !important;
   border: 1px solid #fecaca;
@@ -1670,3 +1670,20 @@ button.asm-submit-early:hover{color:#0f172a;text-decoration:underline}
 @media(max-width:620px){.mode-selection-grid{grid-template-columns:1fr;gap:10px}.create-project-dialog{padding:24px 20px!important}}
 
 
+/* Evidence report stays collapsed until requested, with status always visible. */
+.chat-verification { margin: 14px 0; border: 1px solid #d6dce4; border-radius: 10px; background: #f8fafc; color: #243247; }
+.chat-verification > summary { cursor: pointer; padding: 12px 14px; }
+.chat-verification > summary span { margin-left: 12px; font-size: .82rem; }
+.verification-pass > summary { color: #17633e; }
+.verification-unverifiable > summary, .verification-disputed > summary { color: #87550c; }
+.verification-failed > summary { color: #a52b31; }
+.verification-body { padding: 0 16px 14px; font-size: .88rem; line-height: 1.6; overflow-wrap: anywhere; }
+.verification-body h4 { margin: 18px 0 6px; }
+.verification-claims { padding-left: 22px; }
+.verification-claims > li { padding: 8px 0; border-bottom: 1px solid #e0e5ec; }
+.verification-tag { display: inline-block; padding: 2px 8px; margin-right: 6px; border-radius: 6px; background: #e8edf4; font-size: .78rem; }
+.verification-evidence, .verification-history { margin: 8px 0; }
+.verification-evidence summary, .verification-history summary { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.verification-body blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid #7793b3; }
+.verification-passage, .verification-body pre { white-space: pre-wrap; max-height: 280px; overflow: auto; }
+.chat-verification summary:focus-visible { outline: 2px solid #3577c8; outline-offset: 3px; }

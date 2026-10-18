@@ -91,6 +91,19 @@ async function openQuiz(setIndex?: number) {
 }
 
 describe("study panel", () => {
+  it.each(["flashcard", "quiz"])("allows %s generation to recover missing concepts", async (kind) => {
+    const api = renderStudy([], [], [
+      { method: "POST", path: "/api/projects/1/study/generate", status: 201,
+        body: { items: [kind === "quiz" ? question() : card()], dropped: 0, checked: true } },
+    ]);
+    if (kind === "quiz") await openQuiz(); else await openFlashcards();
+    const button = screen.getByRole("button", { name: kind === "quiz" ? "Generate 5 questions" : "Generate 5 flashcards" });
+    expect(button).toBeEnabled();
+    expect(screen.getByText(/Generate will try to extract/)).toBeVisible();
+    await userEvent.click(button);
+    expect(await screen.findByText(kind === "quiz" ? "Which direction does gradient descent step?" : "What does gradient descent minimise?")).toBeVisible();
+    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/study/generate", body: { kind, count: 5 } });
+  });
   it("clears a flashcard generation error when switching to Quiz", async () => {
     renderStudy([], PROGRESS, [
       { method: "POST", path: "/api/projects/1/study/generate", status: 400,
@@ -352,7 +365,8 @@ describe("study panel", () => {
 
     expect(await screen.findByText(/Upload a file and wait for it to finish processing/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Flashcards/ }));
-    expect(screen.getByRole("button", { name: "Generate 5 flashcards" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Generate 5 flashcards" })).toBeEnabled();
+    expect(screen.getByText(/Generate will try to extract/)).toBeVisible();
   });
 
   it("displays accuracy on batch entry when practiced", async () => {

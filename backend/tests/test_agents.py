@@ -1,8 +1,17 @@
 """Real database integration; run only with the isolated tests/conftest.py DB."""
 import io
 import json
+import pytest
 
 from app import database as db
+
+
+@pytest.fixture(autouse=True)
+def offline_verification_model(monkeypatch):
+    monkeypatch.setattr("app.agents.verification.invoke_model", lambda *args: {
+        "role": "assistant", "content": json.dumps({
+            "classification": "supported", "explanation": "The sources support the answer.",
+        })})
 
 
 def tool_call(name, args):
