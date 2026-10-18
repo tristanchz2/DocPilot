@@ -91,6 +91,19 @@ async function openQuiz(setIndex?: number) {
 }
 
 describe("study panel", () => {
+  it("clears a flashcard generation error when switching to Quiz", async () => {
+    renderStudy([], PROGRESS, [
+      { method: "POST", path: "/api/projects/1/study/generate", status: 400,
+        body: { detail: "No supported flashcards could be generated after two attempts." } },
+    ]);
+    await openFlashcards();
+    await userEvent.click(screen.getByRole("button", { name: "Generate 5 flashcards" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("No supported flashcards");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await openQuiz();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Generate 5 questions" })).toBeVisible();
+  });
   it("summarises progress and generates flashcards with the chosen count", async () => {
     const api = renderStudy([], PROGRESS, [
       { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: { items: [card()], dropped: 0, checked: true } },
@@ -117,6 +130,7 @@ describe("study panel", () => {
 
     const notice = await screen.findByRole("status");
     expect(notice).toHaveTextContent("1 flashcard added. 2 were dropped because the source passages didn't support the answer.");
+    expect(notice).toHaveTextContent("Requested 5; 4 could not be produced after retrying.");
     expect(notice).toHaveClass("warn");
 
     await userEvent.click(within(notice).getByRole("button", { name: "Dismiss" }));

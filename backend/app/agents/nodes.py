@@ -17,8 +17,12 @@ def call_model(state: AgentState, *, ctx: AgentContext, schemas: list[dict], mod
     ctx.authorize()
     if state["rounds"] >= ctx.config.max_rounds:
         raise RuntimeError("Agent reached its reasoning-round limit. Narrow the request.")
-    with progress_step(f"model-{state['rounds'] + 1}", "model"):
+    with progress_step(f"model-{state['rounds'] + 1}", "model") as outcome:
         reply = model(ctx, state["messages"], schemas)
+        if reply.get("tool_calls"):
+            outcome["response"] = "Requested tools: " + ", ".join(call["function"]["name"] for call in reply["tool_calls"])
+        else:
+            outcome["response"] = "Answer ready. Checking source access before displaying it."
     return {"messages": [*state["messages"], reply], "rounds": state["rounds"] + 1}
 
 
@@ -38,7 +42,8 @@ def execute_tools(state: AgentState, *, ctx: AgentContext, tools: dict[str, Tool
             tool = tools[name]
             arguments = tool.arguments.model_validate(json.loads(call["function"]["arguments"]))
             with progress_step(f"tool-{ctx.tool_calls}",
-                               "retrieval" if name == "search_knowledge" else "tool", name) as outcome:
+                               "retrieval" if name == "search_knowledge" else "tool", name,
+                               request=arguments.model_dump()) as outcome:
                 result = tool.run(arguments)
                 text = json.dumps(result, ensure_ascii=False, default=str)
                 if len(text.encode("utf-8")) > ctx.config.tool_result_bytes:
@@ -47,6 +52,7 @@ def execute_tools(state: AgentState, *, ctx: AgentContext, tools: dict[str, Tool
                     outcome["status"] = "failed"
                 elif isinstance(result, dict) and "error" in result:
                     outcome["status"] = "failed"
+                outcome["response"] = text
         except (ValidationError, ValueError, LookupError):
             text = json.dumps({"error": "Invalid tool or arguments. Check the schema and authorized IDs."})
         # Runtime/transport/permission failures terminate the request rather than

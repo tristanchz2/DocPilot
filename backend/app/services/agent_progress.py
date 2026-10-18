@@ -1,4 +1,4 @@
-"""Request-local execution events; no prompts, credentials or tool payloads."""
+"""Request-local activity with bounded public tool input/output previews."""
 import asyncio
 import json
 import logging
@@ -14,16 +14,18 @@ logger = logging.getLogger(__name__)
 
 
 @contextmanager
-def progress_step(step_id, stage, tool=None):
+def progress_step(step_id, stage, tool=None, request=None):
     callback = CURRENT_PROGRESS.get()
     event = {"id": step_id, "stage": stage}
     if tool is not None:
         event["tool"] = tool
+    if request is not None:
+        event["request"] = preview(request)
+    outcome = {"status": "completed"}
     def emit(status):
         if callback is not None:
-            callback({**event, "status": status})
+            callback({**event, **{key: preview(outcome[key]) for key in ("response",) if key in outcome}, "status": status})
     emit("running")
-    outcome = {"status": "completed"}
     try:
         yield outcome
     except BaseException:
@@ -31,6 +33,34 @@ def progress_step(step_id, stage, tool=None):
         raise
     else:
         emit(outcome["status"])
+
+
+def preview(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return value if len(value) <= 6000 else value[:6000] + "\n[Preview truncated]"
+
+    # Bound individual fields without cutting JSON in the middle of a source.
+    remaining = 4500
+    def bounded(item, depth=0):
+        nonlocal remaining
+        if depth > 8 or remaining <= 0:
+            return "[Preview truncated]"
+        if isinstance(item, dict):
+            return {str(key): bounded(child, depth + 1) for key, child in list(item.items())[:20]}
+        if isinstance(item, list):
+            result = [bounded(child, depth + 1) for child in item[:10]]
+            if len(item) > 10:
+                result.append("[Additional items omitted]")
+            return result
+        if isinstance(item, str):
+            limit = min(1200, remaining)
+            remaining -= min(len(item), limit)
+            return item if len(item) <= limit else item[:limit] + "\n[Preview truncated]"
+        return item
+    return json.dumps(bounded(value), ensure_ascii=False, default=str)
 
 
 def progress_response(operation, timeout):

@@ -21,13 +21,15 @@ const KINDS: { kind: StudyKind; label: string; singular: string; plural: string 
   { kind: "quiz", label: "Quiz", singular: "question", plural: "questions" },
 ];
 
-function describeGeneration(result: StudyGenerateResult, entry: (typeof KINDS)[number]) {
+function describeGeneration(result: StudyGenerateResult, entry: (typeof KINDS)[number], requested: number) {
   const made = `${result.items.length} ${result.items.length === 1 ? entry.singular : entry.plural} added`;
-  if (!result.checked) return `${made}. They couldn't be checked against the source passages this time.`;
+  const shortfall = result.items.length < requested
+    ? ` Requested ${requested}; ${requested - result.items.length} could not be produced after retrying. Try another concept or add more source material.` : "";
+  if (!result.checked) return `${made}. They couldn't be checked against the source passages this time.${shortfall}`;
   if (result.dropped) {
-    return `${made}. ${result.dropped} ${result.dropped === 1 ? "was" : "were"} dropped because the source passages didn't support the answer.`;
+    return `${made}. ${result.dropped} ${result.dropped === 1 ? "was" : "were"} dropped because the source passages didn't support the answer.${shortfall}`;
   }
-  return `${made}, each checked against its source passages.`;
+  return `${made}, each checked against its source passages.${shortfall}`;
 }
 
 
@@ -124,6 +126,13 @@ export function StudyPanel({
   const [error, setError] = React.useState("");
   const [notice, setNotice] = React.useState<{ text: string; warn: boolean } | null>(null);
   const { confirm, dialog } = useAskDialog();
+  const generationView = React.useRef({ kind, viewMode, projectId, conceptId });
+  generationView.current = { kind, viewMode, projectId, conceptId };
+
+  React.useEffect(() => {
+    setError("");
+    setNotice(null);
+  }, [kind, viewMode, conceptId]);
 
   const loadProgress = React.useCallback(async () => {
     try {
@@ -163,7 +172,13 @@ export function StudyPanel({
     };
   }, [projectId]);
 
-  async function generate(conceptIds?: number[]) {
+  async function generate(conceptIds?: number[], requestedKind: StudyKind = kind) {
+    const origin = { ...generationView.current, kind: requestedKind, viewMode: "detail" };
+    const isCurrentView = () => {
+      const current = generationView.current;
+      return current.kind === origin.kind && current.viewMode === origin.viewMode
+        && current.projectId === origin.projectId && current.conceptId === origin.conceptId;
+    };
     setGenerating(true);
     setError("");
     setNotice(null);
@@ -171,10 +186,12 @@ export function StudyPanel({
     try {
       const result = await apiRequest<StudyGenerateResult>(`/api/projects/${projectId}/study/generate`, {
         method: "POST",
-        body: JSON.stringify(scope ? { kind, count, concept_ids: scope } : { kind, count }),
+        body: JSON.stringify(scope ? { kind: requestedKind, count, concept_ids: scope } : { kind: requestedKind, count }),
       });
+      if (generationView.current.projectId !== origin.projectId) return;
       setItems((current) => [...result.items, ...current]);
-      setNotice({ text: describeGeneration(result, active), warn: !result.checked || result.dropped > 0 });
+      if (!isCurrentView()) return;
+      setNotice({ text: describeGeneration(result, KINDS.find((entry) => entry.kind === requestedKind)!, count), warn: !result.checked || result.dropped > 0 || result.items.length < count });
       if (result.items.length > 0) {
         setActiveSet({
           id: `new-${Date.now()}`,
@@ -184,7 +201,7 @@ export function StudyPanel({
       }
       changed();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't generate study material.");
+      if (isCurrentView()) setError(err instanceof Error ? err.message : "Couldn't generate study material.");
     } finally {
       setGenerating(false);
     }
@@ -302,7 +319,7 @@ export function StudyPanel({
                 setKind("flashcard");
                 setActiveSet(null);
                 setViewMode("detail");
-                generate([row.concept_id]);
+                generate([row.concept_id], "flashcard");
               }}
             >
               {row.name}

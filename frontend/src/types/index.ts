@@ -176,6 +176,8 @@ export type AgentProgress = {
   stage: "retrieval" | "tool" | "model" | "validation";
   status: "running" | "completed" | "failed";
   tool?: string;
+  request?: string;
+  response?: string;
 };
 
 export type Concept = {
