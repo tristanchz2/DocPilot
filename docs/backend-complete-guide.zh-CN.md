@@ -939,9 +939,9 @@ file_type_for 根据文件扩展名找类型，未知类型报支持范围；get
 
 [源码](../backend/tests/test_health.py)。检查健康响应中数据库状态及 API 基本可用。存储健康另由 test_storage 覆盖；此文件不是所有外部依赖的完整验收测试。
 
-### `backend/unit_tests/test_agents.py`
+### `backend/unit_tests/agents_tests.py`
 
-[源码](../backend/unit_tests/test_agents.py)。当前定义 31 个 unittest 测试方法，实际运行 LangGraph 循环并替换模型/数据库。覆盖专家白名单精确解析、未知/重复注册、工具 observation、禁止注入 user/project ID、跨项目拒绝、工具/轮次/上下文/累计预算、过大工具结果不被截断后引用，以及强制检索顺序、评分保留、空来源、进度流顺序、流前授权、失败事件和断开后的任务回收。
+[源码](../backend/unit_tests/agents_tests.py)。当前定义 31 个 unittest 测试方法，实际运行 LangGraph 循环并替换模型/数据库。覆盖专家白名单精确解析、未知/重复注册、工具 observation、禁止注入 user/project ID、跨项目拒绝、工具/轮次/上下文/累计预算、过大工具结果不被截断后引用，以及强制检索顺序、评分保留、空来源、进度流顺序、流前授权、失败事件和断开后的任务回收。
 
 2026-10-18 本轮执行结果：上述 31 项通过；前端 chat-progress、chat-sources、chat-unmount、chat-timeout、chat-markdown 共 19 项通过，构建通过。本轮数据库集成测试因后端容器缺少 pytest 未执行；历史全量测试结果不表示本轮重新验证。复现命令见 [Agent 测试方法](langgraph-agents.zh-CN.md#测试方法)。
 
@@ -1249,7 +1249,7 @@ python -m pytest
 | [backend/unit_tests/hierarchy_dry_run.py](../backend/unit_tests/hierarchy_dry_run.py) | 18 | — |
 | [backend/unit_tests/run_postgres_check.sh](../backend/unit_tests/run_postgres_check.sh) | 35 | — |
 | [backend/unit_tests/scope_check.sql](../backend/unit_tests/scope_check.sql) | 73 | — |
-| [backend/unit_tests/test_agents.py](../backend/unit_tests/test_agents.py) | 429 | 31 |
+| [backend/unit_tests/agents_tests.py](../backend/unit_tests/agents_tests.py) | 429 | 31 |
 | [backend/unit_tests/test_document_chat.py](../backend/unit_tests/test_document_chat.py) | 537 | 58 |
 | [backend/unit_tests/test_hierarchy.py](../backend/unit_tests/test_hierarchy.py) | 290 | 18 |
 
@@ -3400,39 +3400,39 @@ CREATE TABLE IF NOT EXISTS document_fulltexts (
 </details>
 
 <details>
-<summary>backend/unit_tests/test_agents.py：31 个测试函数/方法</summary>
+<summary>backend/unit_tests/agents_tests.py：31 个测试函数/方法</summary>
 
-- [test_search_then_read_preserves_retrieval_score](../backend/unit_tests/test_agents.py#L58)
-- [test_read_without_search_does_not_invent_score](../backend/unit_tests/test_agents.py#L74)
-- [test_expert_allowlists_resolve_to_exact_tool_sets](../backend/unit_tests/test_agents.py#L80)
-- [test_invalid_expert_tool_registration_fails_before_execution](../backend/unit_tests/test_agents.py#L89)
-- [test_real_graph_calls_tool_and_uses_observation](../backend/unit_tests/test_agents.py#L98)
-- [test_basic_cannot_call_academic_tool](../backend/unit_tests/test_agents.py#L109)
-- [test_model_cannot_inject_user_or_project_id](../backend/unit_tests/test_agents.py#L117)
-- [test_round_and_tool_caps](../backend/unit_tests/test_agents.py#L124)
-- [test_oversized_result_is_not_silently_truncated_or_cited](../backend/unit_tests/test_agents.py#L132)
-- [test_context_and_cumulative_budgets](../backend/unit_tests/test_agents.py#L142)
-- [test_cross_project_document_is_rejected_before_read](../backend/unit_tests/test_agents.py#L151)
-- [test_deleted_or_changed_sources_reject_answer](../backend/unit_tests/test_agents.py#L159)
-- [test_changed_passage_rejects_answer](../backend/unit_tests/test_agents.py#L169)
-- [test_progress_uses_actual_recent_attempts](../backend/unit_tests/test_agents.py#L176)
-- [test_draft_filters_unverified_and_does_not_save](../backend/unit_tests/test_agents.py#L186)
-- [test_study_existing_write_wrapper_still_saves](../backend/unit_tests/test_agents.py#L203)
-- [test_online_and_ollama_tool_calls](../backend/unit_tests/test_agents.py#L213)
-- [test_malformed_truncated_and_duplicate_calls](../backend/unit_tests/test_agents.py#L223)
-- [test_retrieval_precedes_first_model_answer_for_both_experts](../backend/unit_tests/test_agents.py#L252)
-- [test_required_retrieval_failure_prevents_generation](../backend/unit_tests/test_agents.py#L271)
-- [test_oversized_required_evidence_prevents_generation](../backend/unit_tests/test_agents.py#L278)
-- [test_empty_retrieval_is_passed_to_model_without_fabricated_sources](../backend/unit_tests/test_agents.py#L285)
-- [test_streamed_progress_includes_rag_tools_validation_and_answer](../backend/unit_tests/test_agents.py#L296)
-- [test_streamed_retrieval_failure_has_no_successful_answer](../backend/unit_tests/test_agents.py#L314)
-- [test_stream_requires_project_access_before_starting](../backend/unit_tests/test_agents.py#L325)
-- [test_real_http_agent_loop_and_client_system_demotion](../backend/unit_tests/test_agents.py#L332)
-- [test_academic_dispatch_and_sources](../backend/unit_tests/test_agents.py#L352)
-- [test_explicit_rollback_and_other_experts](../backend/unit_tests/test_agents.py#L365)
-- [test_agent_errors_are_not_success_or_silent_fallback](../backend/unit_tests/test_agents.py#L374)
-- [test_progress_arrives_before_completion_and_disconnect_joins_worker](../backend/unit_tests/test_agents.py#L383)
-- [test_nested_calls_are_charged_and_cancelled](../backend/unit_tests/test_agents.py#L402)
+- [test_search_then_read_preserves_retrieval_score](../backend/unit_tests/agents_tests.py#L58)
+- [test_read_without_search_does_not_invent_score](../backend/unit_tests/agents_tests.py#L74)
+- [test_expert_allowlists_resolve_to_exact_tool_sets](../backend/unit_tests/agents_tests.py#L80)
+- [test_invalid_expert_tool_registration_fails_before_execution](../backend/unit_tests/agents_tests.py#L89)
+- [test_real_graph_calls_tool_and_uses_observation](../backend/unit_tests/agents_tests.py#L98)
+- [test_basic_cannot_call_academic_tool](../backend/unit_tests/agents_tests.py#L109)
+- [test_model_cannot_inject_user_or_project_id](../backend/unit_tests/agents_tests.py#L117)
+- [test_round_and_tool_caps](../backend/unit_tests/agents_tests.py#L124)
+- [test_oversized_result_is_not_silently_truncated_or_cited](../backend/unit_tests/agents_tests.py#L132)
+- [test_context_and_cumulative_budgets](../backend/unit_tests/agents_tests.py#L142)
+- [test_cross_project_document_is_rejected_before_read](../backend/unit_tests/agents_tests.py#L151)
+- [test_deleted_or_changed_sources_reject_answer](../backend/unit_tests/agents_tests.py#L159)
+- [test_changed_passage_rejects_answer](../backend/unit_tests/agents_tests.py#L169)
+- [test_progress_uses_actual_recent_attempts](../backend/unit_tests/agents_tests.py#L176)
+- [test_draft_filters_unverified_and_does_not_save](../backend/unit_tests/agents_tests.py#L186)
+- [test_study_existing_write_wrapper_still_saves](../backend/unit_tests/agents_tests.py#L203)
+- [test_online_and_ollama_tool_calls](../backend/unit_tests/agents_tests.py#L213)
+- [test_malformed_truncated_and_duplicate_calls](../backend/unit_tests/agents_tests.py#L223)
+- [test_retrieval_precedes_first_model_answer_for_both_experts](../backend/unit_tests/agents_tests.py#L252)
+- [test_required_retrieval_failure_prevents_generation](../backend/unit_tests/agents_tests.py#L271)
+- [test_oversized_required_evidence_prevents_generation](../backend/unit_tests/agents_tests.py#L278)
+- [test_empty_retrieval_is_passed_to_model_without_fabricated_sources](../backend/unit_tests/agents_tests.py#L285)
+- [test_streamed_progress_includes_rag_tools_validation_and_answer](../backend/unit_tests/agents_tests.py#L296)
+- [test_streamed_retrieval_failure_has_no_successful_answer](../backend/unit_tests/agents_tests.py#L314)
+- [test_stream_requires_project_access_before_starting](../backend/unit_tests/agents_tests.py#L325)
+- [test_real_http_agent_loop_and_client_system_demotion](../backend/unit_tests/agents_tests.py#L332)
+- [test_academic_dispatch_and_sources](../backend/unit_tests/agents_tests.py#L352)
+- [test_explicit_rollback_and_other_experts](../backend/unit_tests/agents_tests.py#L365)
+- [test_agent_errors_are_not_success_or_silent_fallback](../backend/unit_tests/agents_tests.py#L374)
+- [test_progress_arrives_before_completion_and_disconnect_joins_worker](../backend/unit_tests/agents_tests.py#L383)
+- [test_nested_calls_are_charged_and_cancelled](../backend/unit_tests/agents_tests.py#L402)
 
 </details>
 

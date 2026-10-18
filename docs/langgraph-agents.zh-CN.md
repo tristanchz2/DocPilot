@@ -323,7 +323,7 @@ Docker 用户可按现有 Compose 方式重建后端和前端。更新前等待�
 
 ```powershell
 # 仓库根目录；使用现有后端容器，不访问真实模型或数据库
-Get-Content backend/unit_tests/test_agents.py -Raw | docker compose exec -T backend python -
+Get-Content backend/unit_tests/agents_tests.py -Raw | docker compose exec -T backend python -
 cd frontend
 npm test -- --run tests/chat-progress.test.tsx tests/chat-sources.test.tsx tests/chat-unmount.test.tsx tests/chat-timeout.test.ts tests/chat-markdown.test.tsx
 npm run build
@@ -336,10 +336,10 @@ npm run build
 
 ```powershell
 cd backend
-python -B -m unittest discover -s unit_tests -v
+python -B -m unittest discover -s unit_tests -p '*test*.py' -v
 ```
 
-`unit_tests/test_agents.py` 使用真实 LangGraph 和 `httpx.MockTransport`，对数据库与模型服务建立显式测试替身。验证模型工具循环、工具白名单、严格参数、来源变更、预算、取消、协议适配、HTTP 分派和草稿不写入。
+`unit_tests/agents_tests.py` 使用真实 LangGraph 和 `httpx.MockTransport`，对数据库与模型服务建立显式测试替身。验证模型工具循环、工具白名单、严格参数、来源变更、预算、取消、协议适配、HTTP 分派和草稿不写入。
 
 `unit_tests/test_document_chat.py` 明确设置 `AGENTS_ENABLED=false`，继续验证原全文服务；上传流程测试补齐已有概念提取阶段的替身，避免无意访问模型。`tests/test_chat.py` 同样明确测试原 RAG 回退路径。
 
