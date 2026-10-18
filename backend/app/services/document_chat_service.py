@@ -133,7 +133,10 @@ def _execute_project_chat(project_id: int, user_id: int, query: str, history=Non
         'A source location does not itself prove a claim is supported. '
         'For an exhaustive request, do not replace enumeration with a summary; '
         'if the requested enumeration cannot fit the output limit, explicitly ask to narrow scope. '
-        'Do not claim perfect coverage. Answer in the language of the question.')}]
+        'Do not claim perfect coverage. Answer in the language of the current question, '
+        'unless it explicitly requests another output language. Use that language for '
+        'headings and explanations regardless of the document or history language. '
+        'Keep original filenames, citation identifiers, code, and direct quotations unchanged.')}]
     # Keep all supplied history as quoted data. Do not silently cut text or accept client system roles.
     messages.append({'role': 'user', 'content': json.dumps({
         'question': query, 'task': route['intent'], 'history': history_data,

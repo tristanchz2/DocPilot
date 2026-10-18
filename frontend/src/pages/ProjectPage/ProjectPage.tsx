@@ -10,6 +10,7 @@ import type {
   ChatMessage,
   ChatAnswerPath,
   ChatSource,
+  AgentProgress,
   DocumentUploadResponse,
   RequirementRef,
   ChartSpec,
@@ -30,6 +31,8 @@ import { RequirementMapPanel } from "../../components/requirements/RequirementMa
 import { RequirementHistoryPanel } from "../../components/requirements/RequirementHistoryPanel";
 import { ChartCard } from "../../components/charts/ChartCard";
 import { SourcesAccordion } from "./SourcesAccordion";
+import { ChatMarkdown } from "./ChatMarkdown";
+import { AgentSteps } from "./AgentSteps";
 
 const MAX_UPLOAD_MB = 50;
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
@@ -100,6 +103,7 @@ export function ProjectPage({
   const [message, setMessage] = React.useState("");
   const [messages, setMessages] = React.useState<ChatMessage[]>([]);
   const [isChatGenerating, setIsChatGenerating] = React.useState(false);
+  const [agentSteps, setAgentSteps] = React.useState<AgentProgress[]>([]);
   const [showSettings, setShowSettings] = React.useState(false);
   const { confirm, dialog: askDialog } = useAskDialog();
   const [sourceUrl, setSourceUrl] = React.useState("");
@@ -406,6 +410,8 @@ export function ProjectPage({
       textareaRef.current.style.height = "auto";
     }
     setIsChatGenerating(true);
+    setAgentSteps([]);
+    let steps: AgentProgress[] = [];
     const controller = new AbortController();
     chatAbort.current = controller;
 
@@ -455,6 +461,10 @@ export function ProjectPage({
                 top_k: 4,
                 mode: "hybrid",
               }),
+            }, (event) => {
+              if (controller.signal.aborted || chatAbort.current !== controller) return;
+              steps = [...steps.filter((step) => step.id !== event.id), event];
+              setAgentSteps(steps);
             });
 
       if (controller.signal.aborted) return;
@@ -465,6 +475,7 @@ export function ProjectPage({
         sources: res.sources,
         requirements: res.requirements,
         answer_path: res.answer_path,
+        steps,
       };
 
       setMessages((current) => [...current, assistantMsg]);
@@ -476,6 +487,7 @@ export function ProjectPage({
         role: "assistant",
         text: errMsg,
         isError: true,
+        steps: steps.map((step) => step.status === "running" ? { ...step, status: "failed" } : step),
       };
       setMessages((current) => [...current, errorMsg]);
     } finally {
@@ -748,7 +760,12 @@ export function ProjectPage({
                           {item.role === "assistant" ? EXPERTS[expert].initial : user.username.charAt(0).toUpperCase()}
                         </span>
                         <div className="chat-message-body">
-                          {item.chart ? <ChartCard chart={item.chart} /> : <p>{item.text}</p>}
+                          <AgentSteps steps={item.steps ?? []} />
+                          {item.chart
+                            ? <ChartCard chart={item.chart} />
+                            : item.role === "assistant" && !item.isError
+                              ? <ChatMarkdown text={item.text} />
+                              : <p>{item.text}</p>}
                           {item.isError && (
                             <button
                               type="button"
@@ -783,9 +800,12 @@ export function ProjectPage({
                     {isChatGenerating && (
                       <article className="chat-message assistant generating">
                         <span className={`chat-avatar ${expert}`}>{EXPERTS[expert].initial}</span>
-                        <div className="chat-generating-indicator">
-                          <span className="generating-pulse" />
-                          <span>Searching knowledge base &amp; generating grounded answer...</span>
+                        <div className="chat-message-body">
+                          <div className="chat-generating-indicator">
+                            <span className="generating-pulse" />
+                            <span>{agentSteps.length ? "Agent is working…" : "Waiting for response…"}</span>
+                          </div>
+                          <AgentSteps steps={agentSteps} live />
                         </div>
                       </article>
                     )}

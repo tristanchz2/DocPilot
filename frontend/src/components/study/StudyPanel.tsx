@@ -7,8 +7,9 @@ import { useAskDialog } from "../../hooks/useAskDialog";
 import { CountPicker } from "./CountPicker";
 import { FlashcardDeck } from "./FlashcardDeck";
 import { QuizRunner } from "./QuizRunner";
+import { AssessmentPanel } from "./assessment/AssessmentPanel";
 
-type ViewMode = "hub" | "detail";
+type ViewMode = "hub" | "detail" | "assessment";
 
 type StudyBatch = {
   id: string;
@@ -357,6 +358,24 @@ export function StudyPanel({
           </div>
           <ChevronSvg direction="right" className="study-function-arrow" />
         </button>
+
+        <button
+          type="button"
+          className="study-function-card"
+          onClick={() => {
+            setActiveSet(null);
+            setViewMode("assessment");
+          }}
+        >
+          <div className="study-function-icon assessment">
+            <SparkSvg />
+          </div>
+          <div className="study-function-info">
+            <h3>Assessment</h3>
+            <p>Build a mock paper or follow a template, sit it against the clock, get it marked.</p>
+          </div>
+          <ChevronSvg direction="right" className="study-function-arrow" />
+        </button>
       </div>
     </div>
   );
@@ -564,7 +583,7 @@ export function StudyPanel({
         <span>Back</span>
       </button>
       <h3 className="study-header-title">
-        {activeSet ? activeSet.title : active.label}
+        {viewMode === "assessment" ? "Assessment" : activeSet ? activeSet.title : active.label}
       </h3>
     </div>
   );
@@ -607,6 +626,8 @@ export function StudyPanel({
         </div>
       ) : viewMode === "hub" ? (
         hubContent
+      ) : viewMode === "assessment" ? (
+        <AssessmentPanel projectId={projectId} confirm={confirm} onOpenSettings={onOpenSettings} />
       ) : (
         detailContent
       )}

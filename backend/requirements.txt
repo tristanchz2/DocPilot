@@ -10,3 +10,4 @@ chonkie>=1.7.0
 boto3>=1.35.0
 
 httpx==0.28.1
+langgraph==1.2.16

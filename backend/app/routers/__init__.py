@@ -1,3 +1,4 @@
+from .assessments import router as assessments_router
 from .auth import router as auth_router
 from .charts import router as charts_router
 from .chat import router as chat_router
@@ -14,6 +15,7 @@ from .settings import router as settings_router
 from .study import router as study_router
 
 __all__ = [
+    "assessments_router",
     "auth_router",
     "charts_router",
     "chat_router",

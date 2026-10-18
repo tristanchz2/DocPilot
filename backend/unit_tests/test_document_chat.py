@@ -23,7 +23,7 @@ from app.routers import documents
 
 SETTINGS = {'chat_provider': 'ollama', 'chat_model': 'test', 'chat_base_url': 'http://mock.invalid'}
 PROFILE = json.dumps({'ollama/test': {'context_tokens': 12000, 'max_output_tokens': 1000, 'timeout_seconds': 20}})
-FLAGS = {'DOCUMENT_FULLTEXT_ENABLED': 'true', 'DOCUMENT_CHAT_ROUTING_ENABLED': 'true',
+FLAGS = {'AGENTS_ENABLED': 'false', 'DOCUMENT_FULLTEXT_ENABLED': 'true', 'DOCUMENT_CHAT_ROUTING_ENABLED': 'true',
          'DOCUMENT_FULLTEXT_CHAT_ENABLED': 'true', 'DOCUMENT_CHAT_MODEL_LIMITS': PROFILE}
 TEXT = '# Title\n\nFirst fact.\n\n## Appendix\n\nLast fact.'
 CHUNKS = [{'document_id': 7, 'chunk_index': 0, 'content': TEXT[:20]},
@@ -394,6 +394,9 @@ class PersistenceTests(OfflineCase):
             summary = stack.enter_context(patch.object(documents, 'generate_document_summary', side_effect=lambda *a, **k: states.append('legacy_summary') or 'short'))
             stack.enter_context(patch.object(documents, 'generate_embeddings_for_chunks', return_value=[None]))
             stack.enter_context(patch.object(documents, 'save_document_chunks'))
+            stack.enter_context(patch.object(documents, 'extract_concepts', return_value=[]))
+            stack.enter_context(patch.object(documents, 'embed_concepts', return_value=[]))
+            stack.enter_context(patch.object(documents, 'save_document_concepts'))
             status = stack.enter_context(patch.object(documents, 'update_project_document_status'))
             documents._process_document(7, 3, 2, 'original', 'a.md', 512)
         self.assertEqual(states, ['fulltext', 'ranges', 'legacy_summary'])
@@ -510,7 +513,7 @@ class HttpCompatibilityTests(OfflineCase):
         with patch('app.routers.chat.find_project_by_id', return_value={'id': 3}), patch('app.routers.chat.execute_project_chat', return_value=chat._response('answer', SETTINGS, [ChatSourceItem(document_id=7, filename='a.md', chunk_index=0, content=TEXT, score=None)])) as service:
             response = self.client.post('/api/projects/3/chat', json={'query': 'q', 'history': [], 'top_k': 4, 'mode': 'hybrid'})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(set(response.json()), {'answer', 'sources', 'model', 'provider', 'answer_path'})
+        self.assertEqual(set(response.json()), {'answer', 'sources', 'model', 'provider', 'answer_path', 'expert'})
         self.assertIsNone(response.json()['sources'][0]['score'])
         self.assertEqual(service.call_args.kwargs['top_k'], 4)
 

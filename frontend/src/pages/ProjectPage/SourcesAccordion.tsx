@@ -4,18 +4,18 @@ import { ChevronSvg, DocumentSvg } from "../../components/common/Icons";
 
 export function SourcesAccordion({ sources, answerPath }: { sources: ChatSource[]; answerPath?: ChatAnswerPath | null }) {
   const [expanded, setExpanded] = React.useState(false);
-  if (answerPath === "fulltext_direct" || answerPath === "fulltext_hierarchical") {
-    return (
-      <div className="chat-sources-note">
-        <DocumentSvg />
-        Answered based on the full document.
-      </div>
-    );
-  }
-  if (!sources || sources.length === 0) return null;
+  const fulltext = answerPath === "fulltext_direct" || answerPath === "fulltext_hierarchical";
+  if ((!sources || sources.length === 0) && !fulltext) return null;
 
   return (
     <div className="chat-sources">
+      {fulltext && (
+        <div className="chat-sources-note">
+          <DocumentSvg />
+          Answered based on the full document.
+        </div>
+      )}
+      {sources?.length > 0 && <>
       <button type="button" className="chat-sources-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         <DocumentSvg />
         {sources.length} source{sources.length === 1 ? "" : "s"}
@@ -29,7 +29,7 @@ export function SourcesAccordion({ sources, answerPath }: { sources: ChatSource[
                 <strong>{source.filename}</strong>
                 <span className="source-chunk-tag">
                   Chunk #{source.chunk_index}
-                  {typeof source.score === "number" ? ` · score ${source.score.toFixed(2)}` : ""}
+                  {typeof source.score === "number" ? ` · retrieval score ${source.score.toFixed(4)}` : " · not retrieval-scored"}
                 </span>
               </div>
               <p className="source-item-content">{source.content}</p>
@@ -37,6 +37,7 @@ export function SourcesAccordion({ sources, answerPath }: { sources: ChatSource[
           ))}
         </ul>
       )}
+      </>}
     </div>
   );
 }

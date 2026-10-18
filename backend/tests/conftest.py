@@ -382,6 +382,79 @@ def study_model(monkeypatch):
     return model
 
 
+class FakeAssessmentModel:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.error: str | None = None
+        self.mark_error: str | None = None
+        self.template_reply: str | None = None
+        self.unsupported: set[int] = set()
+        self.serial = 0
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append((system, user))
+        if '"supported"' in system:
+            indexes = [int(match) for match in re.findall(r'<item index="(\d+)"', user)]
+            return json.dumps({"items": [{"index": index, "supported": index not in self.unsupported, "reason": "Checked."} for index in indexes]})
+        if '"awarded"' in system:
+            if self.mark_error:
+                raise RuntimeError(self.mark_error)
+            items = []
+            for match in re.finditer(r'<item index="(\d+)" max_marks="(\d+)">(.*?)</item>', user, re.S):
+                index, marks, block = int(match.group(1)), int(match.group(2)), match.group(3)
+                answer = re.search(r"Student answer: (.*)$", block, re.M).group(1)
+                awarded = marks if "gradient" in answer.lower() else marks / 2 if answer.strip() and answer != "(no answer)" else 0
+                items.append({"index": index, "awarded": awarded, "feedback": f"Awarded {awarded} of {marks}."})
+            return json.dumps({"items": items})
+        if '"sections"' in system:
+            if self.template_reply is not None:
+                return self.template_reply
+            return json.dumps({"title": "Parsed paper", "duration_minutes": 45, "sections": [
+                {"title": "Part A", "kind": "mcq", "count": 3, "marks": 1, "options": 4, "instructions": "Choose one.", "word_limit": None},
+                {"title": "Part B", "kind": "essay", "count": 1, "marks": 10, "options": 4, "instructions": "", "word_limit": 300},
+            ], "notes": ["Part B marks were given as a total."]})
+        if self.error:
+            raise RuntimeError(self.error)
+        self.serial += 1
+        return self.generate(system, user)
+
+    @property
+    def generation_calls(self) -> list[str]:
+        return [user for system, user in self.calls if '"supported"' not in system and '"awarded"' not in system and '"sections"' not in system]
+
+    def generate(self, system: str, prompt: str) -> str:
+        per_concept = int(re.search(r"^Make (\d+)", prompt).group(1))
+        options = int(re.search(r"Options per question: (\d+)", prompt).group(1)) if "Options per question" in prompt else 4
+        marks = int(re.search(r"Marks per question: (\d+)", prompt).group(1))
+        items = []
+        for match in re.finditer(r'<concept id="(\d+)" name="([^"]*)">(.*?)</concept>', prompt, re.S):
+            concept_id, name, block = int(match.group(1)), match.group(2), match.group(3)
+            passage = int(re.search(r'<passage id="(\d+)"', block).group(1))
+            for number in range(1, per_concept + 1):
+                label = f"#{self.serial}-{number}"
+                if '"statement"' in system:
+                    items.append({"concept_id": concept_id, "statement": f"{name} is explained in the passage. {label}", "answer": number % 2 == 1,
+                                  "explanation": f"Passage {passage} covers {name}.", "sources": [passage]})
+                elif '"rubric"' in system:
+                    items.append({"concept_id": concept_id, "question": f"Discuss {name} in depth. {label}", "model_answer": f"{name} works by stepping against the gradient.",
+                                  "rubric": [{"point": "Defines it", "marks": marks / 2}, {"point": "Explains why", "marks": marks / 2}], "sources": [passage]})
+                elif '"key_points"' in system:
+                    items.append({"concept_id": concept_id, "question": f"Explain {name} briefly. {label}", "model_answer": f"{name} as in passage {passage}.",
+                                  "key_points": ["Mentions the gradient", "Mentions the loss"], "sources": [passage]})
+                else:
+                    items.append({"concept_id": concept_id, "question": f"Which statement describes {name}? {label}",
+                                  "options": [f"The passage's definition of {name}", "An unrelated claim", "The opposite of the passage", "A detail from another topic", "A fifth option", "A sixth option"][:options],
+                                  "answer": 0, "explanation": f"Passage {passage} defines {name}.", "sources": [passage]})
+        return json.dumps({"items": items})
+
+
+@pytest.fixture(autouse=True)
+def assessment_model(monkeypatch):
+    model = FakeAssessmentModel()
+    monkeypatch.setattr("app.services.assessment_service.chat_complete", model)
+    return model
+
+
 class FakeReviewModel:
     def __init__(self) -> None:
         self.calls: list[str] = []

@@ -273,6 +273,61 @@ CREATE TABLE IF NOT EXISTS requirement_versions (
 CREATE INDEX IF NOT EXISTS requirement_versions_project_idx
     ON requirement_versions (project_id, number DESC);
 
+CREATE TABLE IF NOT EXISTS assessments (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL DEFAULT '',
+    source VARCHAR(20) NOT NULL DEFAULT 'builder' CHECK (source IN ('builder', 'template')),
+    template_name VARCHAR(255) NOT NULL DEFAULT '',
+    blueprint JSONB NOT NULL,
+    duration_minutes INT NOT NULL DEFAULT 0,
+    status VARCHAR(20) NOT NULL DEFAULT 'generating' CHECK (status IN ('generating', 'ready', 'failed')),
+    error_message TEXT NOT NULL DEFAULT '',
+    dropped INT NOT NULL DEFAULT 0,
+    checked BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS assessments_project_idx
+    ON assessments (project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS assessment_questions (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    assessment_id BIGINT NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+    position INT NOT NULL,
+    section INT NOT NULL,
+    kind VARCHAR(20) NOT NULL CHECK (kind IN ('mcq', 'true_false', 'short', 'long')),
+    marks INT NOT NULL DEFAULT 1,
+    concept_id BIGINT REFERENCES concepts(id) ON DELETE SET NULL,
+    payload JSONB NOT NULL,
+    sources JSONB NOT NULL DEFAULT '[]'::jsonb,
+    verified BOOLEAN NOT NULL DEFAULT FALSE,
+    verification TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS assessment_questions_assessment_idx
+    ON assessment_questions (assessment_id, position);
+
+CREATE TABLE IF NOT EXISTS assessment_attempts (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    assessment_id BIGINT NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deadline TIMESTAMPTZ,
+    submitted_at TIMESTAMPTZ,
+    answers JSONB NOT NULL DEFAULT '{}'::jsonb,
+    marking JSONB NOT NULL DEFAULT '{}'::jsonb,
+    score NUMERIC(8,2),
+    total INT NOT NULL DEFAULT 0,
+    late BOOLEAN NOT NULL DEFAULT FALSE,
+    marking_error TEXT NOT NULL DEFAULT '',
+    status VARCHAR(20) NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'submitted', 'marked'))
+);
+
+CREATE INDEX IF NOT EXISTS assessment_attempts_assessment_idx
+    ON assessment_attempts (assessment_id, started_at DESC);
+
 CREATE TABLE IF NOT EXISTS concept_reviews (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     concept_id BIGINT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,

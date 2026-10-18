@@ -123,6 +123,15 @@ class Generated:
     checked: bool
 
 
+@dataclass
+class Prepared:
+    """Validated generation result before any database write."""
+    items: list[dict]
+    dropped: int
+    checked: bool
+    passages: list[dict]
+
+
 def verification_enabled() -> bool:
     return os.environ.get("STUDY_VERIFY", "true").strip().lower() != "false"
 
@@ -316,7 +325,7 @@ def verify_items(
     return kept, dropped, True
 
 
-def generate_study_items(
+def prepare_study_items(
     project_id: int,
     user_id: int,
     kind: str,
@@ -324,7 +333,7 @@ def generate_study_items(
     count: int,
     user_settings: dict | None,
     complete=None,
-) -> Generated:
+) -> Prepared:
     complete = complete or chat_complete
     is_ok, problem = check_llm_configured(user_settings)
     if not is_ok:
@@ -393,7 +402,15 @@ def generate_study_items(
             f"The chat model didn't produce any usable {noun(kind, 2)} for these concepts. "
             "Try again, or choose a stronger chat model in Settings."
         )
-    return Generated(item_ids=create_study_items(project_id, kind, chosen), dropped=dropped, checked=checked)
+    used = {source for item in chosen for source in item["sources"]}
+    source_passages = {p["chunk_id"]: p for brief in briefs for p in brief.passages if p["chunk_id"] in used}
+    return Prepared(items=chosen, dropped=dropped, checked=checked, passages=list(source_passages.values()))
+
+
+def generate_study_items(project_id, user_id, kind, concept_ids, count, user_settings, complete=None) -> Generated:
+    prepared = prepare_study_items(project_id, user_id, kind, concept_ids, count, user_settings, complete)
+    return Generated(item_ids=create_study_items(project_id, kind, prepared.items),
+                     dropped=prepared.dropped, checked=prepared.checked)
 
 
 def public_payload(kind: str, payload: dict) -> dict:

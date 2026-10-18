@@ -352,6 +352,25 @@ def initialize_database() -> None:
             """
         )
         connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS assessments (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title VARCHAR(200) NOT NULL DEFAULT '',
+                source VARCHAR(20) NOT NULL DEFAULT 'builder' CHECK (source IN ('builder', 'template')),
+                template_name VARCHAR(255) NOT NULL DEFAULT '',
+                blueprint JSONB NOT NULL,
+                duration_minutes INT NOT NULL DEFAULT 0,
+                status VARCHAR(20) NOT NULL DEFAULT 'generating' CHECK (status IN ('generating', 'ready', 'failed')),
+                error_message TEXT NOT NULL DEFAULT '',
+                dropped INT NOT NULL DEFAULT 0,
+                checked BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
             "CREATE INDEX IF NOT EXISTS requirements_project_idx ON requirements (project_id, document_id, position)"
         )
         connection.execute(
@@ -389,6 +408,29 @@ def initialize_database() -> None:
             """
         )
         connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS assessments_project_idx
+                ON assessments (project_id, created_at DESC)
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS assessment_questions (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                assessment_id BIGINT NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+                position INT NOT NULL,
+                section INT NOT NULL,
+                kind VARCHAR(20) NOT NULL CHECK (kind IN ('mcq', 'true_false', 'short', 'long')),
+                marks INT NOT NULL DEFAULT 1,
+                concept_id BIGINT REFERENCES concepts(id) ON DELETE SET NULL,
+                payload JSONB NOT NULL,
+                sources JSONB NOT NULL DEFAULT '[]'::jsonb,
+                verified BOOLEAN NOT NULL DEFAULT FALSE,
+                verification TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        connection.execute(
             "CREATE INDEX IF NOT EXISTS requirement_links_project_idx ON requirement_links (project_id, relation)"
         )
         connection.execute("CREATE INDEX IF NOT EXISTS requirement_links_target_idx ON requirement_links (target_id)")
@@ -411,7 +453,38 @@ def initialize_database() -> None:
             """
         )
         connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS assessment_questions_assessment_idx
+                ON assessment_questions (assessment_id, position)
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS assessment_attempts (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                assessment_id BIGINT NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deadline TIMESTAMPTZ,
+                submitted_at TIMESTAMPTZ,
+                answers JSONB NOT NULL DEFAULT '{}'::jsonb,
+                marking JSONB NOT NULL DEFAULT '{}'::jsonb,
+                score NUMERIC(8,2),
+                total INT NOT NULL DEFAULT 0,
+                late BOOLEAN NOT NULL DEFAULT FALSE,
+                marking_error TEXT NOT NULL DEFAULT '',
+                status VARCHAR(20) NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'submitted', 'marked'))
+            )
+            """
+        )
+        connection.execute(
             "CREATE INDEX IF NOT EXISTS requirement_versions_project_idx ON requirement_versions (project_id, number DESC)"
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS assessment_attempts_assessment_idx
+                ON assessment_attempts (assessment_id, started_at DESC);
+            """
         )
 
         if feature_enabled("DOCUMENT_FULLTEXT_ENABLED") or feature_enabled("DOCUMENT_FULLTEXT_CHAT_ENABLED"):
@@ -1879,6 +1952,59 @@ def list_requirement_links(project_id: int, user_id: int) -> list[dict]:
         ).fetchall()
 
 
+def create_assessment(project_id: int, user_id: int, title: str, source: str, template_name: str, blueprint: dict, duration_minutes: int) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """INSERT INTO assessments (project_id, user_id, title, source, template_name, blueprint, duration_minutes)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)
+               RETURNING id, project_id, title, source, template_name, blueprint, duration_minutes, status, error_message, dropped, checked, created_at""",
+            (project_id, user_id, title, source, template_name, Jsonb(blueprint), duration_minutes),
+        ).fetchone()
+
+
+def finish_assessment(assessment_id: int, status: str, error_message: str = "", dropped: int = 0, checked: bool = True) -> None:
+    with connect() as connection:
+        connection.execute(
+            "UPDATE assessments SET status = %s, error_message = %s, dropped = %s, checked = %s WHERE id = %s",
+            (status, error_message, dropped, checked, assessment_id),
+        )
+
+
+def insert_assessment_questions(assessment_id: int, questions: list[dict]) -> list[int]:
+    ids = []
+    with connect() as connection:
+        for position, question in enumerate(questions):
+            ids.append(
+                connection.execute(
+                    """INSERT INTO assessment_questions (assessment_id, position, section, kind, marks, concept_id, payload, sources, verified, verification)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       RETURNING id""",
+                    (
+                        assessment_id, position, question["section"], question["kind"], question["marks"], question.get("concept_id"),
+                        Jsonb(question["payload"]), Jsonb(question.get("sources", [])), question.get("verified", False), question.get("verification", ""),
+                    ),
+                ).fetchone()["id"]
+            )
+    return ids
+
+
+ASSESSMENT_SELECT = """SELECT a.id, a.project_id, a.title, a.source, a.template_name, a.blueprint, a.duration_minutes, a.status, a.error_message,
+                              a.dropped, a.checked, a.created_at,
+                              (SELECT COUNT(*) FROM assessment_questions q WHERE q.assessment_id = a.id) AS question_count,
+                              (SELECT COALESCE(SUM(q.marks), 0) FROM assessment_questions q WHERE q.assessment_id = a.id) AS total_marks,
+                              (SELECT COUNT(*) FROM assessment_attempts t WHERE t.assessment_id = a.id AND t.user_id = p.user_id) AS attempts
+                       FROM assessments a
+                       JOIN projects p ON p.id = a.project_id"""
+
+
+def list_assessments(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            ASSESSMENT_SELECT + """ WHERE a.project_id = %s AND p.user_id = %s ORDER BY a.created_at DESC, a.id DESC""",
+            (project_id, user_id),
+        ).fetchall()
+
+
 def resolve_requirement_link(link_id: int, project_id: int, user_id: int, resolution: str, note: str) -> dict | None:
     with connect() as connection:
         row = connection.execute(
@@ -1958,3 +2084,115 @@ def get_requirement_version(version_id: int, project_id: int, user_id: int) -> d
                WHERE v.id = %s AND v.project_id = %s AND p.user_id = %s""",
             (version_id, project_id, user_id),
         ).fetchone()
+
+
+def get_assessment(assessment_id: int, project_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            ASSESSMENT_SELECT + """ WHERE a.id = %s AND a.project_id = %s AND p.user_id = %s""",
+            (assessment_id, project_id, user_id),
+        ).fetchone()
+
+
+def delete_assessment(assessment_id: int, project_id: int, user_id: int) -> bool:
+    with connect() as connection:
+        row = connection.execute(
+            """DELETE FROM assessments a USING projects p
+               WHERE a.id = %s AND a.project_id = %s AND p.id = a.project_id AND p.user_id = %s
+               RETURNING a.id""",
+            (assessment_id, project_id, user_id),
+        ).fetchone()
+        return row is not None
+
+
+def list_assessment_questions(assessment_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT q.id, q.assessment_id, q.position, q.section, q.kind, q.marks, q.concept_id, COALESCE(c.name, '') AS concept_name,
+                      q.payload, q.sources, q.verified, q.verification
+               FROM assessment_questions q
+               LEFT JOIN concepts c ON c.id = q.concept_id
+               WHERE q.assessment_id = %s
+               ORDER BY q.position ASC""",
+            (assessment_id,),
+        ).fetchall()
+
+
+def get_chunks_by_ids(project_id: int, chunk_ids: list[int]) -> dict[int, dict]:
+    if not chunk_ids:
+        return {}
+    with connect() as connection:
+        rows = connection.execute(
+            """SELECT ch.id AS chunk_id, d.filename, ch.chunk_index, ch.content
+               FROM document_chunks ch
+               JOIN project_documents d ON d.id = ch.document_id
+               WHERE ch.project_id = %s AND ch.id = ANY(%s::bigint[])""",
+            (project_id, chunk_ids),
+        ).fetchall()
+    return {row["chunk_id"]: row for row in rows}
+
+
+def create_assessment_attempt(assessment_id: int, user_id: int, total: int, duration_minutes: int) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """INSERT INTO assessment_attempts (assessment_id, user_id, total, deadline)
+               VALUES (%s, %s, %s, CASE WHEN %s > 0 THEN CURRENT_TIMESTAMP + make_interval(mins => %s) ELSE NULL END)
+               RETURNING id, assessment_id, user_id, started_at, deadline, submitted_at, answers, marking, score, total, late, marking_error, status""",
+            (assessment_id, user_id, total, duration_minutes, duration_minutes),
+        ).fetchone()
+
+
+def get_assessment_attempt(attempt_id: int, assessment_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT id, assessment_id, user_id, started_at, deadline, submitted_at, answers, marking, score, total, late, marking_error, status
+               FROM assessment_attempts
+               WHERE id = %s AND assessment_id = %s AND user_id = %s""",
+            (attempt_id, assessment_id, user_id),
+        ).fetchone()
+
+
+def list_assessment_attempts(assessment_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT id, assessment_id, user_id, started_at, deadline, submitted_at, answers, marking, score, total, late, marking_error, status
+               FROM assessment_attempts
+               WHERE assessment_id = %s AND user_id = %s
+               ORDER BY started_at DESC, id DESC""",
+            (assessment_id, user_id),
+        ).fetchall()
+
+
+def save_attempt_answers(attempt_id: int, answers: dict) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """UPDATE assessment_attempts SET answers = %s
+               WHERE id = %s AND status = 'in_progress'
+               RETURNING id, assessment_id, user_id, started_at, deadline, submitted_at, answers, marking, score, total, late, marking_error, status""",
+            (Jsonb(answers), attempt_id),
+        ).fetchone()
+
+
+def submit_attempt(attempt_id: int, answers: dict, marking: dict, score: float | None, late: bool, marking_error: str, status: str) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """UPDATE assessment_attempts
+               SET answers = %s, marking = %s, score = %s, late = %s, marking_error = %s, status = %s, submitted_at = CURRENT_TIMESTAMP
+               WHERE id = %s
+               RETURNING id, assessment_id, user_id, started_at, deadline, submitted_at, answers, marking, score, total, late, marking_error, status""",
+            (Jsonb(answers), Jsonb(marking), score, late, marking_error, status, attempt_id),
+        ).fetchone()
+
+
+def assessment_concepts_with_passages(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT c.id, c.name, c.description,
+                      (SELECT COUNT(*) FROM concept_chunks cc WHERE cc.concept_id = c.id) AS chunk_count
+               FROM concepts c
+               JOIN projects p ON p.id = c.project_id
+               WHERE c.project_id = %s AND p.user_id = %s
+                 AND EXISTS (SELECT 1 FROM concept_chunks cc WHERE cc.concept_id = c.id)
+               ORDER BY chunk_count DESC, c.name ASC""",
+            (project_id, user_id),
+        ).fetchall()
