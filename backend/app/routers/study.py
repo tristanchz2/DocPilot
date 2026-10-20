@@ -30,9 +30,8 @@ from ..schemas.study import (
     StudyItemUpdateRequest,
     StudyKind,
 )
-from ..services.review_service import ReviewError, explain_mistakes
+from ..services.review_service import explain_mistakes
 from ..services.study_service import (
-    StudyGenerationError,
     UnknownConceptError,
     generate_study_items,
     grade,

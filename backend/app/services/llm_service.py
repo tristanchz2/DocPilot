@@ -7,6 +7,7 @@ import urllib.request
 from ..core.endpoints import openai_compatible_url
 from ..core.security import get_ssl_context
 from ..schemas.settings import TestChatRequest, TestEmbeddingRequest
+from . import llm_trace
 
 
 def test_embedding_connection(payload: TestEmbeddingRequest) -> dict:
@@ -345,19 +346,30 @@ def chat_complete(system: str, user: str, user_settings: dict | None, timeout: f
         raise RuntimeError(f"Chat provider '{provider}' isn't supported.")
 
     request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
+    started = llm_trace.log_request(provider, model, len(system) + len(user), timeout)
     try:
         with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace").strip()[:300]
+        llm_trace.log_failure(started, provider, model, f"HTTP {exc.code}: {detail}")
+        if exc.code == 429:
+            raise RuntimeError(
+                "The chat model is rate limiting this account (HTTP 429). Wait a moment, "
+                f"upload fewer files at once, or choose a model with a higher limit. {detail}"
+            ) from None
         raise RuntimeError(f"The chat model returned HTTP {exc.code}: {detail}") from None
     except urllib.error.URLError as exc:
+        llm_trace.log_failure(started, provider, model, f"unreachable ({exc.reason})")
         raise RuntimeError(f"Can't reach the chat model at {base_url} ({exc.reason}).") from None
     except TimeoutError:
+        llm_trace.log_failure(started, provider, model, f"no reply within {int(timeout)}s")
         raise RuntimeError(f"The chat model at {base_url} didn't reply within {int(timeout)} seconds.") from None
     except OSError as exc:
+        llm_trace.log_failure(started, provider, model, f"connection lost ({exc})")
         raise RuntimeError(f"Lost the connection to the chat model at {base_url} ({exc}).") from None
     except ValueError:
+        llm_trace.log_failure(started, provider, model, "reply isn't JSON")
         raise RuntimeError(f"The chat model at {base_url} sent a reply that isn't JSON.") from None
 
     if provider == "ollama":
@@ -366,5 +378,7 @@ def chat_complete(system: str, user: str, user_settings: dict | None, timeout: f
         choices = payload.get("choices") or [{}]
         text = (choices[0].get("message") or {}).get("content", "")
     if not text.strip():
+        llm_trace.log_failure(started, provider, model, "empty reply")
         raise RuntimeError("The chat model returned an empty reply.")
+    llm_trace.log_reply(started, provider, model, len(text))
     return text

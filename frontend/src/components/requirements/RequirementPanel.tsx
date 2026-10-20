@@ -1,7 +1,6 @@
 import React from "react";
 import type {
   ConceptChunk,
-  QualityReport,
   Requirement,
   RequirementDocument,
   RequirementKind,
@@ -10,24 +9,20 @@ import type {
   RequirementList,
   RequirementNoteResult,
   RequirementRef,
-  RequirementRelation,
   Resolution,
-  ReviewOutcome,
-  ReviewResponse,
-  StakeholderQuestion,
 } from "../../types";
 import { apiRequest, downloadFile } from "../../api/client";
 import { PanelHeader } from "../common/PanelHeader";
 import { ChevronSvg, CloseSvg, DocumentSvg, GearSvg, PlusSvg } from "../common/Icons";
 import { useAskDialog } from "../../hooks/useAskDialog";
-import { describeChanges, notifyRequirementsChanged, usePendingChanges } from "./usePendingChanges";
-import { KIND_LABELS, KIND_ORDER, RELATION_LABELS, RELATION_ORDER, RELATION_VERBS, UNASSIGNED, featureGaps, summariseFeatures } from "./requirementLayout";
+import { notifyRequirementsChanged } from "./requirementsEvents";
+import { KIND_LABELS, KIND_ORDER, RELATION_LABELS, RELATION_ORDER, RELATION_VERBS } from "./requirementLabels";
 
 const EMPTY: RequirementList = { requirements: [], documents: [] };
 const EMPTY_LINKS: RequirementLinks = { links: [], pending: 0, running: false, error: "" };
 const NOTES_ID = -1;
 const SUPERSEDED_ID = -2;
-const BLANK_NOTE = { text: "", kind: "functional" as RequirementKind, feature: "" };
+const BLANK_NOTE = { text: "", kind: "functional" as RequirementKind };
 const RULE_LABELS: Record<string, string> = {
   vague: "Vague wording",
   unmeasured: "No measurable target",
@@ -35,18 +30,14 @@ const RULE_LABELS: Record<string, string> = {
   weak: "Weak obligation",
   compound: "Compound statement",
   passive: "Passive without actor",
-  no_feature: "No feature",
 };
-const RULE_ORDER = ["vague", "unmeasured", "no_obligation", "weak", "compound", "passive", "no_feature"];
 
-type Tab = "list" | "review" | "features" | "conflicts" | "quality";
-const OUTCOME_ORDER: ReviewOutcome[] = ["contradiction", "duplicate", "refinement", "new"];
-const OUTCOME_LABELS: Record<ReviewOutcome, string> = { contradiction: "Contradicts the base", duplicate: "Duplicates the base", refinement: "Refines the base", new: "New" };
+type Tab = "list" | "conflicts";
 
 function matches(requirement: Requirement, query: string) {
   const needle = query.trim().toLowerCase();
   if (!needle) return true;
-  return [requirement.code, requirement.title, requirement.text, requirement.feature, requirement.priority].some((field) =>
+  return [requirement.code, requirement.title, requirement.text, requirement.priority].some((field) =>
     field.toLowerCase().includes(needle)
   );
 }
@@ -98,19 +89,17 @@ export function RequirementPanel({
   projectId,
   refreshKey = 0,
   focus = null,
-  onAsk,
   onOpenSettings,
+  onOpenFrs,
 }: {
   projectId: number;
   refreshKey?: number;
   focus?: { id: number; nonce: number } | null;
-  onAsk?: (question: string) => void;
   onOpenSettings?: () => void;
+  onOpenFrs?: () => void;
 }) {
   const [data, setData] = React.useState<RequirementList>(EMPTY);
   const [links, setLinks] = React.useState<RequirementLinks>(EMPTY_LINKS);
-  const [quality, setQuality] = React.useState<QualityReport | null>(null);
-  const [review, setReview] = React.useState<ReviewResponse | null>(null);
   const [hoverId, setHoverId] = React.useState<number | null>(null);
   const [related, setRelated] = React.useState<number | null>(null);
   const [similar, setSimilar] = React.useState<Record<number, RequirementRef[] | "loading">>({});
@@ -120,7 +109,6 @@ export function RequirementPanel({
   const [kind, setKind] = React.useState<RequirementKind | "all">("all");
   const [query, setQuery] = React.useState("");
   const [openId, setOpenId] = React.useState<number | null>(null);
-  const [openFeature, setOpenFeature] = React.useState<string | null>(null);
   const [collapsed, setCollapsed] = React.useState<number[]>([SUPERSEDED_ID]);
   const [shown, setShown] = React.useState<number[]>([]);
   const [passages, setPassages] = React.useState<Record<number, ConceptChunk[] | "loading">>({});
@@ -131,10 +119,7 @@ export function RequirementPanel({
   const [saving, setSaving] = React.useState(false);
   const [notice, setNotice] = React.useState<{ text: string; warn: boolean } | null>(null);
   const [noteFor, setNoteFor] = React.useState<{ id: number; text: string } | null>(null);
-  const [questions, setQuestions] = React.useState<Record<string, StakeholderQuestion[] | "loading">>({});
-  const { confirm, promptFor, dialog } = useAskDialog();
-  const { pending: changes, commit, discard } = usePendingChanges(projectId);
-  const [committing, setCommitting] = React.useState(false);
+  const { confirm, dialog } = useAskDialog();
   const rows = React.useRef(new Map<number, HTMLLIElement>());
   const loadedOnce = React.useRef(false);
   const focused = React.useRef(0);
@@ -144,16 +129,12 @@ export function RequirementPanel({
       if (!projectId) return;
       if (!quiet) setLoading(true);
       try {
-        const [list, found, report, reviewed] = await Promise.all([
+        const [list, found] = await Promise.all([
           apiRequest<RequirementList>(`/api/projects/${projectId}/requirements`),
           apiRequest<RequirementLinks>(`/api/projects/${projectId}/requirements/links`),
-          apiRequest<QualityReport>(`/api/projects/${projectId}/requirements/quality`).catch(() => null),
-          apiRequest<ReviewResponse>(`/api/projects/${projectId}/requirements/review`).catch(() => null),
         ]);
         setData(list);
         setLinks(found);
-        setQuality(report);
-        setReview(reviewed);
       } catch (err) {
         if (!quiet) setError(err instanceof Error ? err.message : "Couldn't load the requirements.");
       } finally {
@@ -254,7 +235,7 @@ export function RequirementPanel({
     try {
       const result = await apiRequest<RequirementNoteResult>(`/api/projects/${projectId}/requirements/notes`, {
         method: "POST",
-        body: JSON.stringify({ text: draft.text.trim(), kind: draft.kind, feature: draft.feature.trim() }),
+        body: JSON.stringify({ text: draft.text.trim(), kind: draft.kind }),
       });
       setData((current) => ({ ...current, requirements: [...current.requirements, result.requirement] }));
       setLinks((current) => ({ ...current, links: [...current.links, ...result.links] }));
@@ -335,82 +316,12 @@ export function RequirementPanel({
     }
   }
 
-  async function askQuestions(feature: string) {
-    setQuestions((current) => ({ ...current, [feature]: "loading" }));
-    setError("");
-    try {
-      const result = await apiRequest<{ feature: string; questions: StakeholderQuestion[] }>(`/api/projects/${projectId}/requirements/questions`, {
-        method: "POST",
-        body: JSON.stringify({ feature: feature === UNASSIGNED ? "" : feature }),
-      });
-      setQuestions((current) => ({ ...current, [feature]: result.questions }));
-    } catch (err) {
-      setQuestions((current) => {
-        const next = { ...current };
-        delete next[feature];
-        return next;
-      });
-      setError(err instanceof Error ? err.message : "Couldn't prepare the questions.");
-    }
-  }
-
   async function refreshList() {
     try {
-      const [list, reviewed] = await Promise.all([
-        apiRequest<RequirementList>(`/api/projects/${projectId}/requirements`),
-        apiRequest<ReviewResponse>(`/api/projects/${projectId}/requirements/review`).catch(() => null),
-      ]);
+      const list = await apiRequest<RequirementList>(`/api/projects/${projectId}/requirements`);
       setData(list);
-      setReview(reviewed);
     } catch {
       return;
-    }
-  }
-
-  async function commitChanges() {
-    if (!changes || !changes.total || committing) return;
-    const number = (changes.base?.number ?? 0) + 1;
-    const label = await promptFor({
-      kicker: "COMMIT",
-      title: `Save ${plural(changes.total, "change")} as version ${number}?`,
-      message: `${describeChanges(changes)}. Everything since ${changes.base ? `version ${changes.base.number}` : "the start"} becomes one version.`,
-      confirmLabel: "Commit",
-      input: { label: "Label (optional)", defaultValue: "" },
-    });
-    if (label === null) return;
-    setCommitting(true);
-    setError("");
-    try {
-      const version = await commit(label.trim());
-      setNotice({ text: `Saved as version ${version.number}.`, warn: false });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't commit the changes.");
-    } finally {
-      setCommitting(false);
-    }
-  }
-
-  async function undoChanges() {
-    if (!changes || !changes.total || committing) return;
-    const confirmed = await confirm({
-      kicker: "UNDO",
-      title: `Undo ${plural(changes.total, "uncommitted change")}?`,
-      message: `Decisions and notes go back to ${changes.base ? `version ${changes.base.number}` : "the start"}.${changes.has_file_changes ? " Requirements that came from files stay; remove the file to drop them." : ""}`,
-      confirmLabel: "Undo changes",
-      danger: true,
-    });
-    if (!confirmed) return;
-    setCommitting(true);
-    setError("");
-    try {
-      const next = await discard();
-      await load(true);
-      if (next.warnings.length) setNotice({ text: next.warnings.join(" "), warn: true });
-      else setNotice({ text: next.total ? `Decisions and notes restored. ${plural(next.total, "file change")} still waiting to be committed.` : "Changes undone.", warn: false });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't undo the changes.");
-    } finally {
-      setCommitting(false);
     }
   }
 
@@ -460,8 +371,6 @@ export function RequirementPanel({
   }, [links.links]);
   const active = React.useMemo(() => data.requirements.filter((requirement) => requirement.status !== "superseded"), [data.requirements]);
   const superseded = data.requirements.filter((requirement) => requirement.status === "superseded");
-  const features = React.useMemo(() => summariseFeatures(active, links.links), [active, links.links]);
-  const issuesOf = React.useMemo(() => new Map((quality?.items ?? []).map((item) => [item.requirement_id, item.issues])), [quality]);
 
   const total = active.length;
   const counts = Object.fromEntries(
@@ -475,17 +384,23 @@ export function RequirementPanel({
     ...data.documents.map((doc) => ({
       id: doc.document_id,
       name: doc.filename,
+      deleted: Boolean(doc.deleted_at),
       items: visible.filter((requirement) => requirement.document_id === doc.document_id),
     })),
-    { id: NOTES_ID, name: "Your notes", items: notes },
-    { id: SUPERSEDED_ID, name: "Superseded", items: retired },
+    { id: NOTES_ID, name: "Your notes", deleted: false, items: notes },
+    { id: SUPERSEDED_ID, name: "Superseded", deleted: false, items: retired },
   ].filter((group) => group.items.length > 0);
   const pending = data.documents.filter((doc) => doc.status === "ready" && doc.count === 0);
   const processing = data.documents.filter((doc) => doc.status === "processing");
   const failed = data.documents.filter((doc) => doc.status === "failed");
   const openLinks = links.links.filter((link) => !link.resolution);
   const decidedLinks = links.links.filter((link) => link.resolution);
-  const contradictions = openLinks.filter((link) => link.relation === "contradiction").length;
+  // Only disagreements reach the developer: a duplicate or a plain refinement is not a
+  // decision anyone should be asked to make. A value/parameter mismatch arrives as a
+  // refinement too, so `needs_reconcile` is what makes it actionable.
+  const conflictLinks = openLinks.filter(actionable);
+  const decidedConflicts = decidedLinks.filter(actionable);
+  const attentionCount = conflictLinks.length;
   const needsSettings = /settings|api key|llm|ollama/i.test(error || links.error);
   const analyseLabel = analysing ? "Starting…" : `Analyse ${plural(pending.length, "file")}`;
   const [emptyTitle, emptyHint] = emptyState(data.documents, pending.length);
@@ -495,9 +410,8 @@ export function RequirementPanel({
     return RELATION_VERBS[link.relation];
   }
 
-  function worst(requirement: Requirement): RequirementRelation | null {
-    const own = (linksOf.get(requirement.id) ?? []).filter((link) => !link.resolution);
-    return RELATION_ORDER.find((relation) => own.some((link) => link.relation === relation)) ?? null;
+  function actionable(link: RequirementLink) {
+    return link.relation === "contradiction" || Boolean(link.needs_reconcile);
   }
 
   function chipLabel(requirement: Requirement, other: Requirement) {
@@ -562,7 +476,7 @@ export function RequirementPanel({
     const loaded = passages[requirement.id];
     const showing = shown.includes(requirement.id);
     const own = linksOf.get(requirement.id) ?? [];
-    const issues = issuesOf.get(requirement.id) ?? [];
+    const issues = requirement.wording ?? [];
     const chips = chipsOf(requirement);
     return (
       <li
@@ -582,12 +496,6 @@ export function RequirementPanel({
           <span className="req-title">{requirement.title}</span>
           {requirement.status === "superseded" && (
             <span className="req-superseded">superseded by {supersederLabel(requirement, byId.get(requirement.superseded_by ?? -1))}</span>
-          )}
-          {requirement.source === "note" && changes?.pending_note_ids.includes(requirement.id) && <span className="req-uncommitted">uncommitted</span>}
-          {issues.length > 0 && (
-            <span className={`req-flag quality ${issues.some((issue) => issue.severity === "high") ? "high" : "low"}`} title={plural(issues.length, "wording issue")}>
-              {issues.length}
-            </span>
           )}
           <span className={`req-kind ${requirement.kind}`}>{KIND_LABELS[requirement.kind]}</span>
         </button>
@@ -618,10 +526,9 @@ export function RequirementPanel({
         {open && (
           <div className="req-detail">
             <p className="req-text">{requirement.text}</p>
-            {(requirement.feature || requirement.priority) && (
+            {requirement.priority && (
               <div className="req-meta">
-                {requirement.feature && <span>{requirement.feature}</span>}
-                {requirement.priority && <span>{requirement.priority} priority</span>}
+                <span>{requirement.priority} priority</span>
               </div>
             )}
             {requirement.status !== "superseded" && related !== requirement.id && (
@@ -692,10 +599,6 @@ export function RequirementPanel({
     );
   }
 
-  const baseDocs = review?.base ?? [];
-  const baseCount = baseDocs.reduce((sum, doc) => sum + doc.count, 0);
-  const unreviewed = review ? review.documents.reduce((sum, doc) => sum + doc.total - doc.reviewed, 0) : 0;
-
   const centre = related !== null ? byId.get(related) : undefined;
   const focusView = centre
     ? (() => {
@@ -708,11 +611,8 @@ export function RequirementPanel({
             .map((link) => byId.get(link.source_id === centre.id ? link.target_id : link.source_id))
             .filter((entry): entry is Requirement => Boolean(entry)),
         })).filter((group) => group.items.length > 0);
-        const sameFeature = centre.feature
-          ? active.filter((entry) => entry.id !== centre.id && !linkedIds.has(entry.id) && entry.feature === centre.feature)
-          : [];
         const suggestions = similar[centre.id];
-        const shownIds = new Set([centre.id, ...linkedIds, ...sameFeature.map((entry) => entry.id)]);
+        const shownIds = new Set([centre.id, ...linkedIds]);
         const similarRows = Array.isArray(suggestions)
           ? suggestions.map((ref) => byId.get(ref.id)).filter((entry): entry is Requirement => Boolean(entry) && !shownIds.has(entry!.id))
           : [];
@@ -725,7 +625,7 @@ export function RequirementPanel({
               <span>Related to {label(centre)}</span>
             </nav>
             <ul className="req-list focus">{renderRow(centre)}</ul>
-            {groups.length === 0 && sameFeature.length === 0 && (
+            {groups.length === 0 && (
               <p className="study-summary">No recorded relation touches this requirement. Suggestions below come from wording alone.</p>
             )}
             {groups.map((group) => (
@@ -736,14 +636,6 @@ export function RequirementPanel({
                 <ul className="req-list">{group.items.map(renderRow)}</ul>
               </section>
             ))}
-            {sameFeature.length > 0 && (
-              <section className="req-section" aria-label="Same feature">
-                <h3 className="req-section-title">
-                  Same feature · {centre.feature} <b>{sameFeature.length}</b>
-                </h3>
-                <ul className="req-list">{sameFeature.map(renderRow)}</ul>
-              </section>
-            )}
             <section className="req-section" aria-label="Similar wording">
               <h3 className="req-section-title">
                 Similar wording <b>{similarRows.length}</b> <small>suggestions, not checked relations</small>
@@ -769,12 +661,6 @@ export function RequirementPanel({
     focusView
   ) : (
     <>
-      {baseDocs.length > 0 && (
-        <p className="req-base" data-testid="req-base">
-          <b>Base</b> {baseDocs.map((doc) => doc.filename).join(", ")} · {plural(baseCount, "requirement")}
-          {review && review.documents.length > 0 && <span> · {plural(review.documents.length, "update")} under review</span>}
-        </p>
-      )}
       <div className="req-filters" role="tablist" aria-label="Requirement kinds">
         <button type="button" role="tab" aria-selected={kind === "all"} onClick={() => setKind("all")}>
           All <b>{total}</b>
@@ -790,7 +676,7 @@ export function RequirementPanel({
         type="search"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder="Filter by code, wording or feature"
+        placeholder="Filter by code, title or wording"
         aria-label="Filter requirements"
       />
       {composing ? (
@@ -819,21 +705,6 @@ export function RequirementPanel({
                 </option>
               ))}
             </select>
-            <input
-              value={draft.feature}
-              onChange={(event) => setDraft((current) => ({ ...current, feature: event.target.value }))}
-              maxLength={80}
-              placeholder="Feature (optional)"
-              aria-label="Feature"
-              list="req-feature-names"
-            />
-            <datalist id="req-feature-names">
-              {features
-                .filter((feature) => feature.label !== UNASSIGNED)
-                .map((feature) => (
-                  <option key={feature.label} value={feature.label} />
-                ))}
-            </datalist>
           </div>
           <div className="req-compose-actions">
             <button type="button" className="req-check" onClick={() => setComposing(false)} disabled={saving}>
@@ -850,7 +721,7 @@ export function RequirementPanel({
         </button>
       )}
       {groups.length === 0 && <p className="study-summary">No requirements match.</p>}
-      {groups.map(({ id: groupId, name, items }) => {
+      {groups.map(({ id: groupId, name, deleted, items }) => {
         const isCollapsed = collapsed.includes(groupId);
         return (
           <section className={`req-group ${groupId === NOTES_ID ? "notes" : groupId === SUPERSEDED_ID ? "superseded" : ""}`} key={groupId} aria-label={name}>
@@ -862,6 +733,7 @@ export function RequirementPanel({
             >
               <ChevronSvg direction="down" />
               <span className="req-group-name">{name}</span>
+              {deleted && <span className="req-group-hint">file removed · these came from it</span>}
               {groupId === SUPERSEDED_ID && <span className="req-group-hint">set aside by a decision</span>}
               <span className="req-group-count">{items.length}</span>
             </button>
@@ -888,233 +760,12 @@ export function RequirementPanel({
     </>
   );
 
-  const featuresView = loading ? (
-    <p className="study-summary">Loading requirements…</p>
-  ) : total === 0 ? (
-    processing.length === 0 && emptyBlock
-  ) : (
-    <>
-      <p className="study-summary">
-        {plural(features.length, "feature")} named in the files. Open one for its complete set of requirements and what it still lacks.
-      </p>
-      <ul className="req-features" aria-label="Features">
-        {features.map((feature) => {
-          const open = openFeature === feature.label;
-          const gaps = [...featureGaps(feature), ...(feature.conflicts ? [`${feature.conflicts} of its requirements contradict another.`] : [])];
-          const asked = questions[feature.label];
-          return (
-            <li key={feature.label} className={`req-feature ${open ? "open" : ""} ${feature.conflicts ? "conflicted" : ""}`}>
-              <button type="button" className="req-feature-head" aria-expanded={open} onClick={() => setOpenFeature(open ? null : feature.label)}>
-                <span className="req-feature-name">{feature.label}</span>
-                <span className="req-feature-total">{feature.total}</span>
-                <span className="req-feature-counts" aria-label={`${KIND_ORDER.map((entry) => `${feature.counts[entry]} ${KIND_LABELS[entry].toLowerCase()}`).join(", ")}`}>
-                  {KIND_ORDER.filter((entry) => entry !== "other" || feature.counts.other > 0).map((entry) => (
-                    <i key={entry} className={`${entry} ${feature.counts[entry] ? "" : "gap"}`} title={KIND_LABELS[entry]}>
-                      {feature.counts[entry]}
-                    </i>
-                  ))}
-                </span>
-                {feature.conflicts > 0 && (
-                  <span className="req-flag contradiction" title={plural(feature.conflicts, "contradiction")}>
-                    {feature.conflicts}
-                  </span>
-                )}
-              </button>
-              {open && (
-                <div className="req-feature-body">
-                  {gaps.length > 0 && <p className="req-gap">{gaps.join(" ")}</p>}
-                  {KIND_ORDER.filter((entry) => feature.counts[entry] > 0).map((entry) => (
-                    <div className="req-feature-kind" key={entry}>
-                      <span className={`req-kind ${entry}`}>{KIND_LABELS[entry]}</span>
-                      <ul>
-                        {feature.requirements
-                          .filter((requirement) => requirement.kind === entry)
-                          .map((requirement) => (
-                            <li key={requirement.id}>
-                              <button type="button" onClick={() => jumpTo(requirement.id)}>
-                                {requirement.code && <code className="req-code">{requirement.code}</code>} {requirement.title}
-                              </button>
-                              {chipsOf(requirement).length > 0 && (
-                                <span className="req-feature-chips">
-                                  {chipsOf(requirement)
-                                    .slice(0, 2)
-                                    .map(({ link, other }) => (
-                                      <span key={link.id} className={`req-chip static ${link.relation} ${link.resolution ? "decided" : ""}`} title={link.explanation}>
-                                        <span className="req-chip-verb">{relationOf(requirement, link)}</span> {chipLabel(requirement, other)}
-                                      </span>
-                                    ))}
-                                </span>
-                              )}
-                            </li>
-                          ))}
-                      </ul>
-                    </div>
-                  ))}
-                  {asked === "loading" ? (
-                    <p className="study-summary">Preparing questions…</p>
-                  ) : Array.isArray(asked) ? (
-                    <div className="req-questions">
-                      <h4>Questions to ask</h4>
-                      {asked.length === 0 && <p className="study-summary">Nothing seems open for this feature.</p>}
-                      <ol>
-                        {asked.map((entry) => (
-                          <li key={entry.question}>
-                            <p>{entry.question}</p>
-                            {(entry.about || entry.why) && (
-                              <small>
-                                {entry.about && <code className="req-code">{entry.about}</code>} {entry.why}
-                              </small>
-                            )}
-                          </li>
-                        ))}
-                      </ol>
-                    </div>
-                  ) : null}
-                  <div className="req-feature-actions">
-                    {!Array.isArray(asked) && asked !== "loading" && (
-                      <button type="button" className="req-check" onClick={() => askQuestions(feature.label)}>
-                        Questions to ask
-                      </button>
-                    )}
-                    {onAsk && feature.label !== UNASSIGNED && (
-                      <button type="button" className="req-ask" onClick={() => onAsk(`What are the complete requirements for ${feature.label}?`)}>
-                        Ask about {feature.label}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-    </>
-  );
-
-  const reviewView = loading ? (
-    <p className="study-summary">Loading requirements…</p>
-  ) : !review || !review.base.length ? (
-    <div className="studio-empty">
-      <span>
-        <DocumentSvg />
-      </span>
-      <strong>Nothing to review against yet</strong>
-      <p>The first files you add form the base and become version 1. Files added after that are listed here with how their requirements relate to the base.</p>
-    </div>
-  ) : !review.documents.length ? (
-    <div className="studio-empty">
-      <span>
-        <DocumentSvg />
-      </span>
-      <strong>No files added since version 1</strong>
-      <p>Add addenda, SRS drafts or meeting notes in Files. Each one is listed here with how its requirements relate to the base.</p>
-    </div>
-  ) : (
-    review.documents.map((doc) => (
-      <section className="req-review-doc" key={doc.document_id} aria-label={doc.filename}>
-        <header className="req-review-head">
-          <strong>{doc.filename}</strong>
-          <span>{doc.status === "processing" ? "Processing…" : doc.total === 0 ? "No requirements found" : `${doc.reviewed} of ${doc.total} reviewed`}</span>
-        </header>
-        {OUTCOME_ORDER.map((outcome) => {
-          const items = doc.items.filter((item) => item.outcome === outcome);
-          if (!items.length) return null;
-          return (
-            <section className="req-section" key={outcome} aria-label={`${OUTCOME_LABELS[outcome]} · ${doc.filename}`}>
-              <h3 className="req-section-title">
-                {OUTCOME_LABELS[outcome]} <b>{items.length}</b>
-              </h3>
-              {outcome === "new" ? (
-                <ul className="req-review-new">
-                  {items.map((item) => (
-                    <li key={item.requirement.id}>
-                      <button type="button" className="req-ref" onClick={() => jumpTo(item.requirement.id)}>
-                        <span className="req-ref-title">{label(item.requirement)}</span>
-                        <small>accepted</small>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                items.map((item) => (
-                  <article className={`req-pair ${outcome} ${item.reviewed ? "decided" : ""}`} key={item.requirement.id}>
-                    <button type="button" className="req-ref" onClick={() => jumpTo(item.requirement.id)}>
-                      <span className="req-ref-title">{label(item.requirement)}</span>
-                      {item.requirement.status === "superseded" && <span className="req-superseded">superseded</span>}
-                    </button>
-                    <p className="req-text">{item.requirement.text}</p>
-                    {item.links.map(({ link, other }) => {
-                      const otherIsSource = link.source_id === other.id;
-                      const keepOther: Resolution = otherIsSource ? "keep_source" : "keep_target";
-                      const keepThis: Resolution = otherIsSource ? "keep_target" : "keep_source";
-                      const verb = link.relation === "refinement" && link.target_id === item.requirement.id ? "is refined by" : RELATION_VERBS[link.relation];
-                      return (
-                        <div className="req-review-link" key={link.id}>
-                          <button type="button" className="req-ref" onClick={() => jumpTo(other.id)}>
-                            <span className={`req-relation ${link.relation}`}>{verb}</span>
-                            <span className="req-ref-title">{other.code ? `${other.code} ${other.title}` : other.title}</span>
-                            <small>{other.filename}</small>
-                          </button>
-                          {link.explanation && <p className="req-why">{link.explanation}</p>}
-                          {noteForm(link) ??
-                            (link.resolution ? (
-                              <p className="req-decision">
-                                <b>{decisionText(link, byId.get(link.source_id), byId.get(link.target_id))}</b>
-                                {link.resolution_note && <span> — {link.resolution_note}</span>}
-                                <button type="button" className="req-reopen" onClick={() => resolve(link, "", "")}>
-                                  Reopen
-                                </button>
-                              </p>
-                            ) : (
-                              <div className="req-decide" role="group" aria-label="Decide">
-                                {link.relation === "refinement" ? (
-                                  <>
-                                    <button type="button" onClick={() => resolve(link, "both", "")}>
-                                      Keep both
-                                    </button>
-                                    <button type="button" onClick={() => resolve(link, keepThis, "")}>
-                                      Replace {other.code || "the base one"}
-                                    </button>
-                                  </>
-                                ) : (
-                                  <>
-                                    <button type="button" onClick={() => resolve(link, keepOther, "")}>
-                                      Keep {other.code || "the base one"}
-                                    </button>
-                                    <button type="button" onClick={() => resolve(link, keepThis, "")}>
-                                      Keep this one
-                                    </button>
-                                    <button type="button" onClick={() => resolve(link, "both", "")}>
-                                      Both apply
-                                    </button>
-                                    {link.relation === "contradiction" && (
-                                      <button type="button" onClick={() => resolve(link, "dismissed", "")}>
-                                        Dismiss
-                                      </button>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                            ))}
-                        </div>
-                      );
-                    })}
-                  </article>
-                ))
-              )}
-            </section>
-          );
-        })}
-      </section>
-    ))
-  );
-
   const conflictsView = (
     <>
       {links.running ? (
         <div className="req-progress" role="status">
           <span className="req-progress-dot" aria-hidden="true" />
-          Comparing each requirement with the ones most like it…
+          Comparing rules and the requirements they constrain…
         </div>
       ) : links.error ? (
         <div className="study-error" role="alert">
@@ -1130,23 +781,23 @@ export function RequirementPanel({
         </div>
       ) : links.pending > 0 ? (
         <div className="req-notice" role="status">
-          {plural(links.pending, "requirement")} not compared with the others yet.
+          {plural(links.pending, "rule")} not compared with the others yet.
           <button type="button" onClick={() => checkLinks(false)}>
             Check now
           </button>
         </div>
       ) : null}
-      {!loading && openLinks.length === 0 && !links.running ? (
+      {!loading && conflictLinks.length === 0 && !links.running ? (
         total > 0 && links.pending === 0 && !links.error ? (
           <div className="studio-empty">
             <span>
               <DocumentSvg />
             </span>
-            <strong>{decidedLinks.length ? "Everything is decided" : "Nothing conflicts"}</strong>
+            <strong>{decidedConflicts.length ? "Everything is decided" : "Nothing conflicts"}</strong>
             <p>
-              {decidedLinks.length
-                ? "Every relation that was found has a decision. Reopen one below if it needs another look."
-                : "Every requirement was compared with the ones most like it. Duplicates, refinements and contradictions would be listed here."}
+              {decidedConflicts.length
+                ? "Every disagreement that was found has a decision. Reopen one below if it needs another look."
+                : "Only contradictions and genuine mismatches appear here. Duplicates and refinements stay out of the way."}
             </p>
             <button type="button" className="req-check" onClick={() => checkLinks(true)}>
               Compare everything again
@@ -1154,71 +805,77 @@ export function RequirementPanel({
           </div>
         ) : null
       ) : (
-        RELATION_ORDER.map((relation) => {
-          const entries = openLinks.filter((link) => link.relation === relation);
-          if (!entries.length) return null;
-          return (
-            <section className="req-section" key={relation} aria-label={RELATION_LABELS[relation]}>
-              <h3 className="req-section-title">
-                {RELATION_LABELS[relation]} <b>{entries.length}</b>
-              </h3>
-              {entries.map((link) => {
-                const source = byId.get(link.source_id);
-                const target = byId.get(link.target_id);
-                return (
-                  <article className={`req-pair ${relation}`} key={link.id}>
-                    <button type="button" className="req-ref" onClick={() => jumpTo(link.source_id)} disabled={!source}>
-                      <span className="req-ref-title">{label(source)}</span>
-                      {source && <small>{source.filename || "note"}</small>}
-                    </button>
-                    <span className={`req-relation ${relation}`}>{RELATION_VERBS[relation]}</span>
-                    <button type="button" className="req-ref" onClick={() => jumpTo(link.target_id)} disabled={!target}>
-                      <span className="req-ref-title">{label(target)}</span>
-                      {target && <small>{target.filename || "note"}</small>}
-                    </button>
-                    {link.explanation && <p className="req-why">{link.explanation}</p>}
-                    {noteForm(link) ?? (
-                      <div className="req-decide" role="group" aria-label="Decide">
-                        <button type="button" onClick={() => resolve(link, "keep_source", "")}>
-                          Keep {short(source)}
-                        </button>
-                        <button type="button" onClick={() => resolve(link, "keep_target", "")}>
-                          Keep {short(target)}
-                        </button>
-                        <button type="button" onClick={() => resolve(link, "both", "")}>
-                          Both apply
-                        </button>
-                        <button type="button" onClick={() => resolve(link, "dismissed", "")}>
-                          Dismiss
-                        </button>
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-            </section>
-          );
-        })
+        <>
+          {[
+            { key: "contradiction", name: "Contradictions", items: conflictLinks.filter((link) => link.relation === "contradiction") },
+            { key: "reconcile", name: "Needs reconciliation", items: conflictLinks.filter((link) => link.relation !== "contradiction") },
+          ]
+            .filter((group) => group.items.length > 0)
+            .map((group) => (
+              <section className="req-section" key={group.key} aria-label={group.name}>
+                <h3 className="req-section-title">
+                  {group.name} <b>{group.items.length}</b>
+                </h3>
+                {group.items.map((link) => {
+                  const source = byId.get(link.source_id);
+                  const target = byId.get(link.target_id);
+                  return (
+                    <article className={`req-pair ${link.relation}`} key={link.id}>
+                      <button type="button" className="req-ref" onClick={() => jumpTo(link.source_id)} disabled={!source}>
+                        <span className="req-ref-title">{label(source)}</span>
+                        {source && <small>{source.filename || "note"}</small>}
+                      </button>
+                      <span className={`req-relation ${link.relation}`}>
+                        {link.relation === "contradiction" ? "contradicts" : "needs reconciling"}
+                      </span>
+                      <button type="button" className="req-ref" onClick={() => jumpTo(link.target_id)} disabled={!target}>
+                        <span className="req-ref-title">{label(target)}</span>
+                        {target && <small>{target.filename || "note"}</small>}
+                      </button>
+                      {link.explanation && <p className="req-why">{link.explanation}</p>}
+                      {noteForm(link) ?? (
+                        <div className="req-decide" role="group" aria-label="Decide">
+                          <button type="button" onClick={() => resolve(link, "keep_source", "")}>
+                            Keep {short(source)}
+                          </button>
+                          <button type="button" onClick={() => resolve(link, "keep_target", "")}>
+                            Keep {short(target)}
+                          </button>
+                          <button type="button" onClick={() => resolve(link, "both", "")}>
+                            Both apply
+                          </button>
+                          <button type="button" onClick={() => resolve(link, "dismissed", "")}>
+                            Dismiss
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </section>
+            ))}
+        </>
       )}
-      {decidedLinks.length > 0 && (
+      {decidedConflicts.length > 0 && (
         <section className="req-section" aria-label="Decided">
           <h3 className="req-section-title">
-            Decided <b>{decidedLinks.length}</b>
+            Decided <b>{decidedConflicts.length}</b>
           </h3>
-          {decidedLinks.map((link) => {
+          {decidedConflicts.map((link) => {
             const source = byId.get(link.source_id);
             const target = byId.get(link.target_id);
             return (
               <article className="req-pair decided" key={link.id}>
                 <div className="req-decided-head">
-                  <span className={`req-relation ${link.relation}`}>{RELATION_VERBS[link.relation]}</span>
+                  <span className={`req-relation ${link.relation}`}>
+                    {link.relation === "contradiction" ? "contradicts" : "needs reconciling"}
+                  </span>
                   <button type="button" className="req-ref" onClick={() => jumpTo(link.source_id)} disabled={!source}>
                     <span className="req-ref-title">{label(source)}</span>
                   </button>
                   <button type="button" className="req-ref" onClick={() => jumpTo(link.target_id)} disabled={!target}>
                     <span className="req-ref-title">{label(target)}</span>
                   </button>
-                  {changes?.pending_link_ids.includes(link.id) && <span className="req-uncommitted">uncommitted</span>}
                 </div>
                 <p className="req-decision">
                   <b>{decisionText(link, source, target)}</b>
@@ -1239,60 +896,10 @@ export function RequirementPanel({
           })}
         </section>
       )}
-      {!links.running && openLinks.length > 0 && (
+      {!links.running && conflictLinks.length > 0 && (
         <button type="button" className="req-check" onClick={() => checkLinks(true)}>
           Compare everything again
         </button>
-      )}
-    </>
-  );
-
-  const qualityView = loading ? (
-    <p className="study-summary">Loading requirements…</p>
-  ) : total === 0 ? (
-    processing.length === 0 && emptyBlock
-  ) : !quality ? (
-    <p className="study-summary">The wording check isn't available right now.</p>
-  ) : (
-    <>
-      <div className="req-score" role="status">
-        <b>{quality.score}</b>
-        <div>
-          <strong>{quality.flagged === 0 ? "Every statement reads as a testable requirement." : `${plural(quality.flagged, "requirement")} need a closer look.`}</strong>
-          <span>{quality.checked} checked · rules: vague words, measurable targets, obligation, compound statements, actors, features</span>
-        </div>
-      </div>
-      {quality.flagged === 0 ? (
-        <div className="studio-empty">
-          <span>
-            <DocumentSvg />
-          </span>
-          <strong>Nothing to tighten</strong>
-          <p>No vague words, every non-functional requirement has a target and every statement says who must do what.</p>
-        </div>
-      ) : (
-        RULE_ORDER.filter((rule) => quality.by_rule[rule]).map((rule) => {
-          const items = quality.items.filter((item) => item.issues.some((issue) => issue.rule === rule));
-          return (
-            <section className="req-section" key={rule} aria-label={RULE_LABELS[rule]}>
-              <h3 className="req-section-title">
-                {RULE_LABELS[rule]} <b>{items.length}</b>
-              </h3>
-              {items.map((item) => {
-                const issue = item.issues.find((entry) => entry.rule === rule)!;
-                return (
-                  <article className={`req-pair quality ${issue.severity}`} key={item.requirement_id}>
-                    <button type="button" className="req-ref" onClick={() => jumpTo(item.requirement_id)}>
-                      <span className="req-ref-title">{label(byId.get(item.requirement_id))}</span>
-                      {item.feature && <small>{item.feature}</small>}
-                    </button>
-                    <p className="req-why">{issue.detail}</p>
-                  </article>
-                );
-              })}
-            </section>
-          );
-        })
       )}
     </>
   );
@@ -1305,40 +912,24 @@ export function RequirementPanel({
             <button type="button" role="tab" aria-selected={tab === "list"} onClick={() => setTab("list")}>
               List
             </button>
-            <button type="button" role="tab" aria-selected={tab === "review"} onClick={() => setTab("review")}>
-              Review
-              {unreviewed > 0 && <span className="req-tab-badge soft">{unreviewed}</span>}
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "features"} onClick={() => setTab("features")}>
-              Features
-            </button>
             <button type="button" role="tab" aria-selected={tab === "conflicts"} onClick={() => setTab("conflicts")}>
               Conflicts
-              {contradictions > 0 && <span className="req-tab-badge">{contradictions}</span>}
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "quality"} onClick={() => setTab("quality")}>
-              Quality
-              {quality && quality.flagged > 0 && <span className="req-tab-badge soft">{quality.flagged}</span>}
+              {attentionCount > 0 && <span className="req-tab-badge">{attentionCount}</span>}
             </button>
           </div>
+          {onOpenFrs && (
+            <button
+              type="button"
+              className="req-impl-link"
+              onClick={onOpenFrs}
+              title="See what each functional requirement must comply with"
+            >
+              Implementation rules
+            </button>
+          )}
         </div>
       </PanelHeader>
       <div className="req-body">
-        {changes && changes.total > 0 && (
-          <div className="req-pending" role="status">
-            <span>
-              <strong>{plural(changes.total, "uncommitted change")}</strong> · {describeChanges(changes)}
-            </span>
-            <div className="req-pending-actions">
-              <button type="button" onClick={undoChanges} disabled={committing}>
-                Undo
-              </button>
-              <button type="button" className="primary" onClick={commitChanges} disabled={committing}>
-                Commit…
-              </button>
-            </div>
-          </div>
-        )}
         {error && (
           <div className="study-error" role="alert">
             {error}
@@ -1378,7 +969,7 @@ export function RequirementPanel({
               {doc.error_message ?? "Processing failed."} Retry it from the files view.
             </div>
           ))}
-        {tab === "list" ? listView : tab === "review" ? reviewView : tab === "features" ? featuresView : tab === "conflicts" ? conflictsView : qualityView}
+        {tab === "list" ? listView : conflictsView}
       </div>
       {dialog}
     </section>

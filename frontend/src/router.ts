@@ -1,7 +1,7 @@
 import React from "react";
 
 export type AuthMode = "login" | "register" | "reset";
-export type ProjectView = "chat" | "files" | "map" | "history";
+export type ProjectView = "chat" | "files" | "map" | "frs";
 
 export type AppRoute =
   | { type: "landing" }
@@ -33,10 +33,13 @@ export function parseRoute(
   if (cleanPath === "/reset") return { type: "auth", mode: "reset" };
 
   // Match /projects/:id or /projects/:id/chat, /projects/:id/files or /projects/:id/map
-  const projectMatch = cleanPath.match(/^\/projects\/(\d+)(?:\/(chat|files|map|history))?$/);
+  const projectMatch = cleanPath.match(/^\/projects\/(\d+)(?:\/(chat|files|map|frs))?$/);
   if (projectMatch) {
     const projectId = parseInt(projectMatch[1], 10);
-    const view: ProjectView = projectMatch[2] === "files" || projectMatch[2] === "map" || projectMatch[2] === "history" ? projectMatch[2] : "chat";
+    const view: ProjectView =
+      projectMatch[2] === "files" || projectMatch[2] === "map" || projectMatch[2] === "frs"
+        ? projectMatch[2]
+        : "chat";
     return { type: "project", projectId, view };
   }
 

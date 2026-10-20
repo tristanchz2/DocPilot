@@ -8,8 +8,12 @@ from typing import Optional
 
 from ..core.endpoints import openai_compatible_url
 from ..core.security import get_ssl_context
+from . import llm_trace
 
 logger = logging.getLogger(__name__)
+
+# Name every summary call in the log, so it is obvious it is not a requirement call.
+WHAT = "document summary"
 
 
 def _extractive_summary(content: str, filename: str = "") -> str:
@@ -128,6 +132,7 @@ def generate_document_summary(
             "max_tokens": 200,
             "temperature": 0.2,
         }
+        started = llm_trace.log_request("online", model, len(truncated_content), 15, what=WHAT)
         try:
             data_bytes = json.dumps(body).encode("utf-8")
             req = urllib.request.Request(
@@ -145,15 +150,18 @@ def generate_document_summary(
                 if choices and "message" in choices[0] and "content" in choices[0]["message"]:
                     summary = choices[0]["message"]["content"].strip()
                     if summary:
+                        llm_trace.log_reply(started, "online", model, len(summary), what=WHAT)
                         return summary
             raise RuntimeError("LLM returned an empty summary response.")
         except urllib.error.HTTPError as e:
+            llm_trace.log_failure(started, "online", model, f"HTTP {e.code}", what=WHAT)
             try:
                 err_text = e.read().decode("utf-8")
             except Exception:
                 err_text = str(e)
             raise RuntimeError(f"OpenAI API error ({e.code}): {err_text}")
         except Exception as e:
+            llm_trace.log_failure(started, "online", model, e, what=WHAT)
             raise RuntimeError(f"Failed to communicate with LLM endpoint: {str(e)}")
 
     elif provider == "ollama":
@@ -171,6 +179,7 @@ def generate_document_summary(
             "prompt": f"Summarize this document in 2-3 sentences:\n\n{truncated_content}",
             "stream": False,
         }
+        started = llm_trace.log_request("ollama", model, len(truncated_content), 12, what=WHAT)
         try:
             data_bytes = json.dumps(body).encode("utf-8")
             req = urllib.request.Request(
@@ -181,9 +190,12 @@ def generate_document_summary(
             with urllib.request.urlopen(req, timeout=12) as response:
                 res = json.loads(response.read().decode("utf-8"))
                 if "response" in res and res["response"].strip():
-                    return res["response"].strip()
+                    summary = res["response"].strip()
+                    llm_trace.log_reply(started, "ollama", model, len(summary), what=WHAT)
+                    return summary
             raise RuntimeError("Ollama returned an empty summary response.")
         except urllib.error.HTTPError as e:
+            llm_trace.log_failure(started, "ollama", model, f"HTTP {e.code}", what=WHAT)
             try:
                 err_data = json.loads(e.read().decode("utf-8"))
                 err_msg = err_data.get("error", str(e))
@@ -191,9 +203,11 @@ def generate_document_summary(
                 err_msg = str(e)
             raise RuntimeError(f"Ollama error ({e.code}): {err_msg}. Please pull model '{model}' ('ollama pull {model}') or configure an online LLM (OpenAI) in Settings.")
         except urllib.error.URLError as e:
+            llm_trace.log_failure(started, "ollama", model, f"unreachable ({e.reason})", what=WHAT)
             hint = " If running backend inside Docker, try using 'http://host.docker.internal:11434'." if "localhost" in base_url else ""
             raise RuntimeError(f"Cannot connect to local Ollama at {base_url}. Make sure Ollama is running ('ollama serve') or configure an online API Key in Settings.{hint}")
         except Exception as e:
+            llm_trace.log_failure(started, "ollama", model, e, what=WHAT)
             raise RuntimeError(f"Ollama call failed: {str(e)}")
 
     raise RuntimeError(f"Unsupported LLM provider '{provider}'. Please configure a supported provider in Settings.")

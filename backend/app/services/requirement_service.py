@@ -9,6 +9,7 @@ from .concept_service import batch_chunks, build_prompt
 from .embedding_service import generate_embeddings_for_chunks
 from .llm_json import JsonReplyError, ask_json, json_object
 from .llm_service import chat_complete
+from .llm_trace import call_context
 
 logger = logging.getLogger(__name__)
 
@@ -22,15 +23,15 @@ MAX_FEATURE_CHARS = 80
 MAX_PER_BATCH = 80
 CALL_TIMEOUT_SECONDS = 180
 
-SYSTEM_PROMPT = """You extract the individual requirements from software requirement documents such as a URS or an SRS. Reply with one JSON object only, no prose:
-{"requirements": [{"code": "FR-3", "title": "...", "text": "...", "kind": "functional", "priority": "High", "feature": "Login", "chunks": [0]}]}
+SYSTEM_PROMPT = """You extract the requirements a software project must satisfy from documents such as a URS or an SRS. Reply with one JSON object only, no prose:
+{"requirements": [{"code": "FR1", "title": "...", "text": "...", "kind": "functional", "priority": "High", "feature": "Login", "chunks": [0]}]}
 
 Rules:
-- One entry per requirement statement: something the system shall do, a quality it must have, a rule it must follow or a constraint on how it is built. Skip headings, tables of contents, introductions, glossary entries, examples and anything that isn't a requirement.
-- code: the identifier the document gives the requirement (FR-3, NFR2, BR1, R.4.1), or "" if it has none. Never invent one.
+- One entry per requirement statement. Skip headings, tables of contents, introductions, glossary entries, examples and anything that isn't a requirement.
+- kind: functional (behaviour the system provides, i.e. what a user or another system can do), non_functional (a quality such as performance, security, usability or availability), business_rule (a policy of the organisation the system must respect), constraint (a limit on technology, platform, standards, interfaces or the project), other.
+- code: the identifier the document gives the requirement (FR1, NFR2, BR1, C3, R.4.1), or "" if it has none. Never invent one.
 - title: at most 120 characters naming the requirement, taken from the document's heading when it has one.
 - text: the requirement statement as the document writes it, at most 1200 characters. Keep the wording; don't summarise or merge statements.
-- kind: functional (behaviour the system provides), non_functional (a quality such as performance, security, usability or availability), business_rule (a policy of the organisation the system must respect), constraint (a limit on technology, platform, standards, interfaces or the project), other.
 - priority: the priority the document states (High, Medium, Low, Must, Should, Could), or "".
 - feature: the capability or area the requirement concerns, in at most four words (Login, Document upload, Reporting). Use the same wording for the same feature.
 - chunks: the indices of the chunks the statement appears in. Use only the indices given."""
@@ -84,12 +85,59 @@ def clean(text: str, limit: int) -> str:
     return " ".join(text.split())[:limit].strip()
 
 
+KIND_ALIASES = {
+    "fr": "functional",
+    "func": "functional",
+    "functional_requirement": "functional",
+    "functional_requirements": "functional",
+    "feature": "functional",
+    "nfr": "non_functional",
+    "nonfunctional": "non_functional",
+    "non_func": "non_functional",
+    "non_functional_requirement": "non_functional",
+    "non_functional_requirements": "non_functional",
+    "quality": "non_functional",
+    "br": "business_rule",
+    "businessrule": "business_rule",
+    "business_rules": "business_rule",
+    "rule": "business_rule",
+    "c": "constraint",
+    "constraints": "constraint",
+}
+
+
 def normalise_kind(kind: str) -> str:
     value = kind.strip().lower().replace("-", "_").replace(" ", "_")
-    return value if value in KINDS else "other"
+    if value in KINDS:
+        return value
+    return KIND_ALIASES.get(value, "other")
 
 
-def parse_reply(reply: str, allowed: set[int]) -> list[ExtractedRequirement]:
+# A requirement project has two upload channels. A requirements document may state
+# functional requirements; a supporting document (policy, interface, API description) must
+# not. The channel decides the prompt and, for supporting documents, filters FRs out.
+CATEGORIES = ("requirements", "supporting")
+
+REQUIREMENTS_CLAUSE = (
+    "\n\nThis document is a requirements document. It states each functional requirement as its own "
+    "numbered section (for example FR-1, FR-2 or REQ-01) rather than folding them into running prose. "
+    "Extract every such numbered section as one functional requirement and keep its number as the code. "
+    "Do not turn background, examples or loose prose into functional requirements. Also extract the "
+    "non-functional requirements, business rules and constraints the document states."
+)
+
+SUPPORTING_CLAUSE = (
+    "\n\nThis document is a supporting document (a policy, a set of business rules, or an interface or "
+    "API description). It does not define functional requirements: never emit a functional requirement "
+    "for it. Extract only the business rules, non-functional requirements and constraints it states."
+)
+
+
+def category_system_prompt(category: str) -> str:
+    return SYSTEM_PROMPT + (SUPPORTING_CLAUSE if category == "supporting" else REQUIREMENTS_CLAUSE)
+
+
+def parse_reply(reply: str, allowed: set[int], category: str = "requirements") -> list[ExtractedRequirement]:
     try:
         parsed = RequirementReply.model_validate(json_object(reply))
     except (JsonReplyError, ValidationError) as exc:
@@ -101,11 +149,15 @@ def parse_reply(reply: str, allowed: set[int]) -> list[ExtractedRequirement]:
         indices = {index for index in item.chunks if index in allowed}
         if not text or not indices:
             continue
+        kind = normalise_kind(item.kind)
+        if category == "supporting" and kind == "functional":
+            # A supporting document never defines functional requirements.
+            continue
         requirement = ExtractedRequirement(
             code=clean(item.code, MAX_CODE_CHARS),
             title=clean(item.title, MAX_TITLE_CHARS) or text[:MAX_TITLE_CHARS].rstrip(" .,;:"),
             text=text,
-            kind=normalise_kind(item.kind),
+            kind=kind,
             priority=clean(item.priority, MAX_PRIORITY_CHARS),
             feature=clean(item.feature, MAX_FEATURE_CHARS),
             chunk_indices=indices,
@@ -120,18 +172,24 @@ def parse_reply(reply: str, allowed: set[int]) -> list[ExtractedRequirement]:
     return list(found.values())
 
 
-def extract_requirements(texts: list[str], user_settings: dict | None, complete=None) -> list[ExtractedRequirement]:
+def extract_requirements(
+    texts: list[str],
+    user_settings: dict | None,
+    complete=None,
+    category: str = "requirements",
+) -> list[ExtractedRequirement]:
     complete = complete or chat_complete
+    system_prompt = category_system_prompt(category)
     merged: dict[str, ExtractedRequirement] = {}
     batches = batch_chunks(texts, BATCH_CHARS)
     for number, indices in enumerate(batches, start=1):
         allowed = set(indices)
         try:
             requirements = ask_json(
-                SYSTEM_PROMPT,
+                system_prompt,
                 build_prompt(texts, indices),
                 user_settings,
-                lambda reply: parse_reply(reply, allowed),
+                lambda reply: parse_reply(reply, allowed, category),
                 complete=complete,
                 timeout=CALL_TIMEOUT_SECONDS,
                 part=number,
@@ -153,4 +211,5 @@ def extract_requirements(texts: list[str], user_settings: dict | None, complete=
 
 def embed_requirements(requirements: list[ExtractedRequirement], user_settings: dict | None) -> list[list[float] | None]:
     texts = [f"{requirement.title}: {requirement.text}" for requirement in requirements]
-    return generate_embeddings_for_chunks(texts, user_settings)
+    with call_context("requirement embeddings"):
+        return generate_embeddings_for_chunks(texts, user_settings)

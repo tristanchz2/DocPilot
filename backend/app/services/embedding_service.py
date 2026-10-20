@@ -1,11 +1,13 @@
 import json
 import logging
+import time
 import urllib.error
 import urllib.request
 from typing import List, Optional
 
 from ..core.endpoints import openai_compatible_url
 from ..core.security import get_ssl_context
+from . import llm_trace
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +85,7 @@ def generate_embeddings_for_chunks(
     api_key = user_settings.get("embedding_api_key", "")
 
     embeddings: List[Optional[List[float]]] = []
+    started = time.monotonic()
     for text in texts:
         # Avoid embedding overly large chunk text or empty text
         if not text.strip():
@@ -101,6 +104,15 @@ def generate_embeddings_for_chunks(
             logger.warning("Error generating embedding for chunk: %s", e)
             embeddings.append(None)
 
+    logger.info(
+        "Embeddings <- %-26s | %s/%s | %.2fs | %d/%d ok",
+        llm_trace.name_or("embeddings"),
+        provider,
+        model,
+        time.monotonic() - started,
+        sum(1 for vec in embeddings if vec is not None),
+        len(texts),
+    )
     return embeddings
 
 

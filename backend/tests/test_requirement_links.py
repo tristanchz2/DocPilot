@@ -22,13 +22,13 @@ Refunds are allowed only within 14 days of purchase.
 
 SRS_B = b"""# Payments addendum
 
-## FR1 - Card payment
-
-The system shall let a customer pay an order with a credit card.
-
 ## NFR1 - Payment response time
 
 The system shall confirm a payment within five seconds.
+
+## BR1 - Refund window
+
+Refunds are allowed only within 14 days of purchase.
 """
 
 
@@ -72,14 +72,14 @@ def test_relations_are_found_across_files_once_the_project_is_idle(signed_in, li
     by_relation = {(link["relation"]): link for link in found["links"]}
     assert set(by_relation) == {"duplicate", "contradiction"}
     duplicate = by_relation["duplicate"]
-    assert {duplicate["source_id"], duplicate["target_id"]} == {named[("payments.md", "FR1")]["id"], named[("addendum.md", "FR1")]["id"]}
+    assert {duplicate["source_id"], duplicate["target_id"]} == {named[("payments.md", "BR1")]["id"], named[("addendum.md", "BR1")]["id"]}
     contradiction = by_relation["contradiction"]
     assert {contradiction["source_id"], contradiction["target_id"]} == {named[("payments.md", "NFR1")]["id"], named[("addendum.md", "NFR1")]["id"]}
     assert "within two seconds" in contradiction["explanation"] and "within five seconds" in contradiction["explanation"]
     assert len(link_model.calls) == 2
 
 
-def test_relations_can_be_rechecked_and_follow_deleted_files(signed_in, link_model):
+def test_relations_can_be_rechecked_and_go_when_a_document_takes_its_requirements_with_it(signed_in, link_model):
     project_id = create_project(signed_in)
     upload(signed_in, project_id, "payments.md", SRS_A)
     addendum = upload(signed_in, project_id, "addendum.md", SRS_B)
@@ -98,7 +98,10 @@ def test_relations_can_be_rechecked_and_follow_deleted_files(signed_in, link_mod
     assert rechecked["running"] is False
     assert sorted(link["relation"] for link in rechecked["links"]) == ["contradiction", "duplicate"]
 
-    assert signed_in.delete(f"/api/projects/{project_id}/documents/{addendum['id']}").status_code == 204
+    assert signed_in.delete(
+        f"/api/projects/{project_id}/documents/{addendum['id']}",
+        params={"delete_rules": "true", "delete_frs": "true"},
+    ).status_code == 204
     assert links(signed_in, project_id)["links"] == []
 
 
@@ -106,7 +109,6 @@ def test_a_contradiction_can_be_decided_and_the_decision_survives_a_recheck(sign
     project_id = create_project(signed_in)
     upload(signed_in, project_id, "payments.md", SRS_A)
     upload(signed_in, project_id, "addendum.md", SRS_B)
-    named = requirements(signed_in, project_id)
     contradiction = next(link for link in links(signed_in, project_id)["links"] if link["relation"] == "contradiction")
     assert contradiction["resolution"] == "" and contradiction["resolved_at"] is None
 
@@ -119,7 +121,7 @@ def test_a_contradiction_can_be_decided_and_the_decision_survives_a_recheck(sign
     rows = {row["id"]: row for row in signed_in.get(f"/api/projects/{project_id}/requirements").json()["requirements"]}
     assert rows[contradiction["source_id"]]["status"] == "superseded" and rows[contradiction["source_id"]]["superseded_by"] == contradiction["target_id"]
     assert rows[contradiction["target_id"]]["status"] == "active"
-    assert sum(1 for row in rows.values() if row["status"] == "active") == 4
+    assert sum(1 for row in rows.values() if row["status"] == "active") == 3
 
     assert analyse(signed_in, project_id, force=True).status_code == 202
     status = links(signed_in, project_id)
@@ -153,14 +155,10 @@ def test_similar_wording_suggests_requirements_that_are_not_linked_yet(signed_in
     named = requirements(signed_in, project_id)
     note = signed_in.post(f"/api/projects/{project_id}/requirements/notes", json={"text": "Refund requests are allowed only within 14 days of the purchase date.", "kind": "business_rule"}).json()["requirement"]
     refund = named[("payments.md", "BR1")]["id"]
-    card = named[("payments.md", "FR1")]["id"]
 
     similar = signed_in.get(f"/api/projects/{project_id}/requirements/{refund}/similar")
     assert similar.status_code == 200, similar.text
     assert [row["id"] for row in similar.json()] == [note["id"]]
-
-    for_card = signed_in.get(f"/api/projects/{project_id}/requirements/{card}/similar").json()
-    assert named[("addendum.md", "FR1")]["id"] not in [row["id"] for row in for_card]
     assert signed_in.get(f"/api/projects/{project_id}/requirements/999999/similar").status_code == 404
 
     other_user()
@@ -191,7 +189,6 @@ def test_open_relations_of_a_superseded_requirement_are_set_aside_with_it(signed
     assert [link["id"] for link in shown if link["id"] == between["id"]] == [between["id"]]
     assert all(slow not in (link["source_id"], link["target_id"]) or link["id"] == between["id"] for link in shown)
     assert sum(1 for link in shown if note["id"] in (link["source_id"], link["target_id"])) == 1
-    assert signed_in.get(f"/api/projects/{project_id}/requirements/changes").json()["counts"]["decisions"] == 1
 
     assert signed_in.patch(f"/api/projects/{project_id}/requirements/links/{between['id']}", json={"resolution": ""}).status_code == 200
     assert len(links(signed_in, project_id)["links"]) == len(found)
@@ -204,7 +201,7 @@ def test_model_problems_are_reported_and_retried(signed_in, link_model):
     upload(signed_in, project_id, "payments.md", SRS_A)
 
     status = links(signed_in, project_id)
-    assert status["pending"] == 3
+    assert status["pending"] == 2
     assert status["error"] == "model offline"
     assert status["links"] == []
 
@@ -242,8 +239,23 @@ def test_replies_are_cleaned_before_they_reach_the_database():
     ]})
 
     assert parse_reply(reply, allowed) == [
-        {"source_id": 1, "target_id": 2, "relation": "contradiction", "explanation": "Two seconds versus five."},
-        {"source_id": 4, "target_id": 3, "relation": "refinement", "explanation": "4 narrows 3"},
+        {"source_id": 1, "target_id": 2, "relation": "contradiction", "needs_reconcile": False, "explanation": "Two seconds versus five."},
+        {"source_id": 4, "target_id": 3, "relation": "refinement", "needs_reconcile": False, "explanation": "4 narrows 3"},
+    ]
+
+
+def test_reconcile_marks_value_and_parameter_mismatches_even_when_one_is_stricter():
+    allowed = {(1, 2), (3, 4), (5, 6)}
+    reply = json.dumps({"pairs": [
+        {"a": 1, "b": 2, "relation": "refinement", "reconcile": True, "explanation": "30 ms versus 50 ms for the same response."},
+        {"a": 3, "b": 4, "relation": "contradiction", "reconcile": True, "explanation": "Five parameters versus four for the same endpoint."},
+        {"a": 5, "b": 6, "relation": "duplicate", "reconcile": True, "explanation": "Same statement."},
+    ]})
+
+    assert parse_reply(reply, allowed) == [
+        {"source_id": 1, "target_id": 2, "relation": "refinement", "needs_reconcile": True, "explanation": "30 ms versus 50 ms for the same response."},
+        {"source_id": 3, "target_id": 4, "relation": "contradiction", "needs_reconcile": True, "explanation": "Five parameters versus four for the same endpoint."},
+        {"source_id": 5, "target_id": 6, "relation": "duplicate", "needs_reconcile": False, "explanation": "Same statement."},
     ]
 
 
@@ -251,6 +263,81 @@ def test_replies_are_cleaned_before_they_reach_the_database():
 def test_replies_that_are_not_link_json_are_rejected(text):
     with pytest.raises(RequirementLinkError):
         parse_reply(text, {(1, 2)})
+
+
+def test_functional_requirements_are_not_compared_with_each_other(signed_in, fr_factory):
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "payments.md", SRS_A)
+    created = fr_factory(signed_in, project_id, [
+        {"code": "FR1", "text": "The system shall charge the customer's card.", "feature": "Checkout"},
+        {"code": "FR2", "text": "The system shall charge the customer's card.", "feature": "Checkout"},
+    ])
+    fr_ids = {row["id"] for row in created}
+    found = links(signed_in, project_id)["links"]
+    assert all(not ({link["source_id"], link["target_id"]} <= fr_ids) for link in found)
+
+
+def test_confirmed_functional_requirements_are_not_queued_for_relation_analysis(signed_in, fr_factory):
+    from app import database
+
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "payments.md", SRS_A)
+    fr_factory(signed_in, project_id, [{"code": "FR1", "text": "The system shall charge the customer's card.", "feature": "Checkout"}])
+
+    # Even a confirmed FR that has never been through relation analysis is not queued:
+    # relations are a rule-to-rule concern now.
+    with database.connect() as connection:
+        connection.execute(
+            "UPDATE requirements SET analysed_at = NULL WHERE project_id = %s AND kind = 'functional'",
+            (project_id,),
+        )
+    assert database.count_unanalysed_requirements(project_id) == 0
+
+
+def test_deterministic_keys_normalise_features_endpoints_and_metrics():
+    from app.services.requirement_link_service import endpoint_keys, metric_values, normalise_feature
+
+    assert normalise_feature("Payments") == normalise_feature("Payment") == "payment"
+    assert endpoint_keys("**Operation:** `POST /v1/orders/{orderId}/returns`") == {"/v1/orders/{param}/returns"}
+    assert endpoint_keys("Call /v1/auth/login before payment.") == {"/v1/auth/login"}
+    assert metric_values("Checkout shall respond within 30 ms.")["duration"] == 30
+    assert metric_values("Checkout shall respond within two seconds.")["duration"] == 2000
+    assert metric_values("Page size shall be at most 100 MB.")["size"] == 100 * 1024 * 1024
+
+
+def test_fr_rule_conflicts_are_deterministic():
+    from app.services.requirement_link_service import fr_rule_conflict
+
+    assert fr_rule_conflict("The checkout shall respond within 30 ms.", "The checkout shall respond within 50 ms.")
+    assert fr_rule_conflict("POST /v1/orders accepts 5 parameters.", "POST /v1/orders accepts 4 parameters.")
+    assert fr_rule_conflict("The checkout shall respond within 30 ms.", "The checkout shall respond within 30 ms.") is None
+    assert fr_rule_conflict("Cache entries expire after 30 s.", "Page size is at most 30 MB.") is None
+    # A response payload size is not a response time, even though both mention "response".
+    assert fr_rule_conflict("The response payload shall not exceed 5 MB.", "The response shall arrive within 50 ms.") is None
+
+
+def test_forced_pairs_reach_rules_the_neighbour_cap_would_miss():
+    from app.services.requirement_link_service import forced_pairs
+
+    endpoint_rows = [
+        {"id": 1, "kind": "non_functional", "feature": "Orders", "text": "POST /v1/orders must accept 5 parameters."},
+        {"id": 2, "kind": "non_functional", "feature": "Other", "text": "POST /v1/orders must accept 4 parameters."},
+        {"id": 3, "kind": "non_functional", "feature": "Other", "text": "Nothing in common here."},
+    ]
+    assert forced_pairs([endpoint_rows[0]], endpoint_rows) == {(1, 2): (1, 2)}
+
+    metric_rows = [
+        {"id": 4, "kind": "non_functional", "feature": "A", "text": "Checkout shall respond within 30 ms."},
+        {"id": 5, "kind": "non_functional", "feature": "B", "text": "Checkout shall respond within 50 ms."},
+        {"id": 6, "kind": "non_functional", "feature": "C", "text": "Checkout shall respond within 30 ms."},
+    ]
+    assert forced_pairs([metric_rows[0]], metric_rows) == {(4, 5): (4, 5)}
+
+    feature_rows = [
+        {"id": 7, "kind": "non_functional", "feature": "Payments", "text": "The gateway shall be audited."},
+        {"id": 8, "kind": "non_functional", "feature": "Payment", "text": "The gateway shall keep an audit trail."},
+    ]
+    assert forced_pairs([feature_rows[0]], feature_rows) == {(7, 8): (7, 8)}
 
 
 def test_prompts_and_lexical_neighbours():

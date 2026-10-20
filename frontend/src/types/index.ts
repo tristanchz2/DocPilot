@@ -88,13 +88,13 @@ export type Collection = {
   updated_at: string;
 };
 
-export type DocumentRole = "base" | "update";
+export type DocumentCategory = "requirements" | "supporting";
 
 export type ProjectSource = {
   id: number;
   name: string;
   meta: string;
-  role?: DocumentRole;
+  category?: DocumentCategory;
   content?: string;
   file?: File;
   total_chunks?: number;
@@ -117,7 +117,8 @@ export type DocumentResponse = {
   processing_stage?: string;
   error_message?: string | null;
   summary?: string | null;
-  role?: DocumentRole;
+  category?: DocumentCategory;
+  deleted_at?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -170,7 +171,6 @@ export type RequirementRef = {
   code: string;
   title: string;
   kind: "functional" | "non_functional" | "business_rule" | "constraint" | "other";
-  feature: string;
   filename: string;
 };
 
@@ -425,6 +425,8 @@ export type Ripple = {
   size: number;
 };
 
+export type AskCheck = { id: string; label: string; hint?: string; defaultChecked?: boolean };
+
 export type AskOptions = {
   kicker?: string;
   title: string;
@@ -433,17 +435,26 @@ export type AskOptions = {
   cancelLabel?: string;
   danger?: boolean;
   input?: { label: string; defaultValue: string };
+  checks?: AskCheck[];
 };
 
-export type AskRequest = Required<Omit<AskOptions, "input">> & {
+export type AskRequest = Required<Omit<AskOptions, "input" | "checks">> & {
   input: { label: string; defaultValue: string } | null;
-  resolve: (value: string | null) => void;
+  checks: AskCheck[] | null;
+  resolve: (answer: { value: string; checked: string[] } | null) => void;
 };
 
 export type RequirementKind = "functional" | "non_functional" | "business_rule" | "constraint" | "other";
 
-export type RequirementSource = "document" | "note";
+export type RequirementSource = "document" | "note" | "manual" | "import";
 export type RequirementStatus = "active" | "superseded";
+
+export type WordingIssue = {
+  rule: string;
+  severity: "high" | "medium" | "low";
+  detail: string;
+  words: string[];
+};
 
 export type Requirement = {
   id: number;
@@ -458,9 +469,10 @@ export type Requirement = {
   text: string;
   kind: RequirementKind;
   priority: string;
-  feature: string;
   position: number;
   chunk_ids: number[];
+  wording: WordingIssue[];
+  confirmed_at: string | null;
   created_at: string;
 };
 
@@ -470,36 +482,8 @@ export type RequirementDocument = {
   status: string;
   processing_stage: string;
   error_message: string | null;
-  role: DocumentRole;
+  deleted_at: string | null;
   count: number;
-};
-
-export type ReviewOutcome = "new" | "duplicate" | "refinement" | "contradiction";
-
-export type ReviewLink = {
-  link: RequirementLink;
-  other: RequirementRef;
-};
-
-export type ReviewItem = {
-  requirement: Requirement;
-  outcome: ReviewOutcome;
-  reviewed: boolean;
-  links: ReviewLink[];
-};
-
-export type DocumentReview = {
-  document_id: number;
-  filename: string;
-  status: string;
-  total: number;
-  reviewed: number;
-  items: ReviewItem[];
-};
-
-export type ReviewResponse = {
-  base: RequirementDocument[];
-  documents: DocumentReview[];
 };
 
 export type RequirementList = {
@@ -516,41 +500,13 @@ export type RequirementLink = {
   source_id: number;
   target_id: number;
   relation: RequirementRelation;
+  kind?: "rule" | "fr_rule";
   explanation: string;
+  needs_reconcile?: boolean;
   resolution?: Resolution;
   resolution_note?: string;
   resolved_at?: string | null;
   created_at: string;
-};
-
-export type QualityIssue = {
-  rule: string;
-  severity: "high" | "medium" | "low";
-  detail: string;
-  words: string[];
-};
-
-export type QualityItem = {
-  requirement_id: number;
-  code: string;
-  title: string;
-  kind: RequirementKind;
-  feature: string;
-  issues: QualityIssue[];
-};
-
-export type QualityReport = {
-  checked: number;
-  flagged: number;
-  score: number;
-  by_rule: Record<string, number>;
-  items: QualityItem[];
-};
-
-export type StakeholderQuestion = {
-  question: string;
-  about: string;
-  why: string;
 };
 
 export type RequirementLinks = {
@@ -564,6 +520,81 @@ export type RequirementNoteResult = {
   requirement: Requirement;
   links: RequirementLink[];
   checked: boolean;
+  error: string;
+};
+
+export type Fr = {
+  id: number;
+  project_id: number;
+  source: RequirementSource;
+  status: RequirementStatus;
+  code: string;
+  title: string;
+  text: string;
+  kind: RequirementKind;
+  priority: string;
+  document_id: number | null;
+  filename: string;
+  document_removed: boolean;
+  confirmed_at: string | null;
+  created_at: string;
+  rule_count: number;
+  global_rule_count: number;
+  non_functional_count: number;
+  business_rule_count: number;
+  constraint_count: number;
+};
+
+export type FrCounts = {
+  total: number;
+  draft: number;
+  confirmed: number;
+};
+
+export type FrList = {
+  frs: Fr[];
+  counts: FrCounts;
+  pending: number;
+  running: boolean;
+  error: string;
+};
+
+export type RuleRef = {
+  id: number;
+  code: string;
+  title: string;
+  text: string;
+  kind: RequirementKind;
+};
+
+export type FrRuleLink = {
+  edge_id: number;
+  scope: "fr" | "global";
+  strength: "must" | "should" | "related";
+  rationale: string;
+  origin: "auto" | "user";
+  status: "active" | "dismissed";
+  overridden?: boolean;
+  rule: RuleRef;
+};
+
+export type FrRuleConflict = {
+  link_id: number;
+  kind?: "rules" | "fr_rule";
+  relation: RequirementRelation;
+  explanation: string;
+  needs_reconcile: boolean;
+  source: RuleRef;
+  target: RuleRef;
+};
+
+export type FrRules = {
+  fr?: RuleRef | null;
+  global: FrRuleLink[];
+  rules: FrRuleLink[];
+  conflicts: FrRuleConflict[];
+  pending: number;
+  running: boolean;
   error: string;
 };
 
@@ -598,103 +629,4 @@ export type TableSummary = {
   numeric: string[];
   rows: number;
   chunk_index: number;
-};
-
-export type VersionCounts = {
-  requirements: number;
-  superseded: number;
-  added: number;
-  removed: number;
-  changed: number;
-  links_added: number;
-  decided: number;
-};
-
-export type VersionRow = {
-  code: string;
-  title: string;
-  text: string;
-  kind: string;
-  feature: string;
-  filename: string;
-  source: string;
-};
-
-export type VersionChange = {
-  code: string;
-  title: string;
-  filename: string;
-  fields: string[];
-  before: Record<string, string>;
-  after: Record<string, string>;
-};
-
-export type VersionLinkChange = {
-  relation: string;
-  a: string;
-  b: string;
-  explanation: string;
-  resolution: string;
-  note: string;
-};
-
-export type VersionDiff = {
-  added: VersionRow[];
-  removed: VersionRow[];
-  changed: VersionChange[];
-  links_added: VersionLinkChange[];
-  links_removed: VersionLinkChange[];
-  decided: VersionLinkChange[];
-  reopened: VersionLinkChange[];
-  superseded: VersionRow[];
-  reinstated: VersionRow[];
-};
-
-export type RequirementVersion = {
-  id: number;
-  number: number;
-  trigger: string;
-  label: string;
-  created_at: string;
-  counts: VersionCounts;
-};
-
-export type SnapshotRequirement = {
-  id: number;
-  document_id: number | null;
-  filename: string;
-  source: string;
-  status: string;
-  superseded_by: number | null;
-  code: string;
-  title: string;
-  text: string;
-  kind: string;
-  priority: string;
-  feature: string;
-};
-
-export type ChangeCounts = {
-  decisions: number;
-  notes: number;
-  requirements: number;
-  relations: number;
-};
-
-export type PendingChanges = {
-  base: { id: number; number: number; label: string; created_at: string } | null;
-  diff: VersionDiff;
-  counts: ChangeCounts;
-  total: number;
-  pending_link_ids: number[];
-  pending_note_ids: number[];
-  has_file_changes: boolean;
-  requirements: SnapshotRequirement[];
-  warnings: string[];
-};
-
-export type RequirementVersionDetail = RequirementVersion & {
-  diff: VersionDiff;
-  requirements: SnapshotRequirement[];
-  links: { source_id: number; target_id: number; relation: string; explanation: string; resolution: string; resolution_note: string }[];
 };

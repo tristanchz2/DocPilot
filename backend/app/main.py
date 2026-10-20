@@ -4,6 +4,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .core.logging_config import setup_logging
 from .core.security import get_ssl_context, validate_password_strength
 from .core.upload_limit import RequestSizeLimit
 from .database import initialize_database
@@ -18,6 +19,7 @@ from .routers import (
     concepts_router,
     requirements_router,
     documents_router,
+    frs_router,
     health_router,
     preprocessors_router,
     projects_router,
@@ -58,6 +60,7 @@ from .services import (
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    setup_logging()
     initialize_database()
     fail_interrupted_documents()
     yield
@@ -84,6 +87,7 @@ app.include_router(documents_router)
 app.include_router(charts_router)
 app.include_router(concepts_router)
 app.include_router(requirements_router)
+app.include_router(frs_router)
 app.include_router(study_router)
 app.include_router(assessments_router)
 app.include_router(retrieval_router)

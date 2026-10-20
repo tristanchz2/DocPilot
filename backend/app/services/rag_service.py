@@ -13,9 +13,13 @@ from ..schemas.chat import ChatMessageItem, ChatResponse, ChatSourceItem
 from .retrieval_service import retrieve_project_chunks
 from .summary_service import check_llm_configured
 from ..core.document_chat import ModelLimits
+from . import llm_trace
 from .bounded_llm_service import bounded_chat
 
 logger = logging.getLogger(__name__)
+
+# Name every RAG answer call in the log.
+WHAT = "chat answer"
 
 
 def interleave_chunks(preferred, general, top_k: int):
@@ -158,6 +162,7 @@ def execute_rag_chat(
             "max_tokens": 1200,
             "temperature": 0.3,
         }
+        started = llm_trace.log_request("online", model, sum(len(str(m.get("content", ""))) for m in llm_messages), 40, what=WHAT)
         try:
             data_bytes = json.dumps(body).encode("utf-8")
             req = urllib.request.Request(
@@ -174,6 +179,7 @@ def execute_rag_chat(
                 choices = res.get("choices", [])
                 if choices and "message" in choices[0] and "content" in choices[0]["message"]:
                     answer = choices[0]["message"]["content"].strip()
+                    llm_trace.log_reply(started, "online", model, len(answer), what=WHAT)
                     return ChatResponse(
                         answer_path="rag",
                         answer=answer,
@@ -183,12 +189,14 @@ def execute_rag_chat(
                     )
             raise RuntimeError("LLM returned an empty response.")
         except urllib.error.HTTPError as e:
+            llm_trace.log_failure(started, "online", model, f"HTTP {e.code}", what=WHAT)
             try:
                 err_text = e.read().decode("utf-8")
             except Exception:
                 err_text = str(e)
             raise RuntimeError(f"OpenAI API error ({e.code}): {err_text}")
         except Exception as e:
+            llm_trace.log_failure(started, "online", model, e, what=WHAT)
             raise RuntimeError(f"Failed to communicate with LLM: {str(e)}")
 
     elif provider == "ollama":
@@ -198,6 +206,7 @@ def execute_rag_chat(
             "messages": llm_messages,
             "stream": False,
         }
+        started = llm_trace.log_request("ollama", model, sum(len(str(m.get("content", ""))) for m in llm_messages), 45, what=WHAT)
         try:
             data_bytes = json.dumps(body).encode("utf-8")
             req = urllib.request.Request(
@@ -209,6 +218,7 @@ def execute_rag_chat(
                 res = json.loads(response.read().decode("utf-8"))
                 if "message" in res and "content" in res["message"]:
                     answer = res["message"]["content"].strip()
+                    llm_trace.log_reply(started, "ollama", model, len(answer), what=WHAT)
                     return ChatResponse(
                         answer_path="rag",
                         answer=answer,
@@ -218,6 +228,7 @@ def execute_rag_chat(
                     )
             raise RuntimeError("Ollama returned an empty response.")
         except urllib.error.HTTPError as e:
+            llm_trace.log_failure(started, "ollama", model, f"HTTP {e.code}", what=WHAT)
             try:
                 err_data = json.loads(e.read().decode("utf-8"))
                 err_msg = err_data.get("error", str(e))
@@ -225,8 +236,10 @@ def execute_rag_chat(
                 err_msg = str(e)
             raise RuntimeError(f"Ollama error ({e.code}): {err_msg}")
         except urllib.error.URLError as e:
+            llm_trace.log_failure(started, "ollama", model, f"unreachable ({e.reason})", what=WHAT)
             raise RuntimeError(f"Cannot connect to Ollama at {base_url}: {e}")
         except Exception as e:
+            llm_trace.log_failure(started, "ollama", model, e, what=WHAT)
             raise RuntimeError(f"Ollama call failed: {str(e)}")
 
     raise RuntimeError(f"Unsupported LLM provider '{provider}'.")

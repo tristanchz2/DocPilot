@@ -29,8 +29,13 @@ def create_project(client, title: str = "Payments", expert: str = "requirement")
     return client.post("/api/projects", json={"title": title, "expert": expert}).json()["id"]
 
 
-def upload(client, project_id: int, filename: str, body: bytes) -> dict:
-    response = client.post(f"/api/projects/{project_id}/documents", files={"file": (filename, io.BytesIO(body), "text/markdown")})
+def upload(client, project_id: int, filename: str, body: bytes, category: str = "") -> dict:
+    data = {"category": category} if category else None
+    response = client.post(
+        f"/api/projects/{project_id}/documents",
+        files={"file": (filename, io.BytesIO(body), "text/markdown")},
+        data=data,
+    )
     assert response.status_code == 201, response.text
     return response.json()["document"]
 
@@ -49,7 +54,7 @@ def analyse(client, project_id: int, **body):
     return client.post(f"/api/projects/{project_id}/requirements/analyse", json=body or None)
 
 
-def test_requirement_projects_extract_requirements_on_upload(signed_in, requirement_model, concept_model):
+def test_requirement_projects_draft_functional_requirements_and_keep_the_rules(signed_in, requirement_model, concept_model):
     project_id = create_project(signed_in)
 
     doc = upload(signed_in, project_id, "payments.md", SRS)
@@ -57,18 +62,20 @@ def test_requirement_projects_extract_requirements_on_upload(signed_in, requirem
     assert document(signed_in, project_id, doc["id"])["status"] == "ready"
     listed = listing(signed_in, project_id)
     rows = listed["requirements"]
+    # The committed list holds the rules; the FR1 came in as a draft.
     assert [(row["code"], row["kind"], row["priority"]) for row in rows] == [
-        ("FR1", "functional", "High"),
         ("NFR1", "non_functional", "Medium"),
         ("BR1", "business_rule", ""),
     ]
-    assert rows[0]["title"] == "Card payment"
-    assert rows[0]["text"] == "The system shall let a customer pay an order with a credit card."
-    assert rows[0]["feature"] == "Card payment"
-    assert [row["position"] for row in rows] == [0, 1, 2]
+    assert rows[0]["title"] == "Checkout latency"
+    assert rows[0]["text"] == "The system shall confirm a payment within two seconds."
+    assert "feature" not in rows[0]
+    assert [row["position"] for row in rows] == [1, 2]
     assert all(row["chunk_ids"] and row["filename"] == "payments.md" and row["document_id"] == doc["id"] for row in rows)
+    drafts = signed_in.get(f"/api/projects/{project_id}/frs").json()
+    assert [(row["code"], row["confirmed_at"]) for row in drafts["frs"]] == [("FR1", None)]
     assert listed["documents"] == [
-        {"document_id": doc["id"], "filename": "payments.md", "status": "ready", "processing_stage": "completed", "error_message": None, "role": "base", "count": 3}
+        {"document_id": doc["id"], "filename": "payments.md", "status": "ready", "processing_stage": "completed", "error_message": None, "deleted_at": None, "count": 2}
     ]
     assert requirement_model.calls[0].startswith('Chunks:\n\n<chunk index="0">')
     assert concept_model.calls == []
@@ -130,7 +137,7 @@ def test_failed_extraction_marks_the_file_and_retry_recovers(signed_in, requirem
     assert signed_in.post(f"/api/projects/{project_id}/documents/{doc['id']}/retry").status_code == 202
 
     assert document(signed_in, project_id, doc["id"])["status"] == "ready"
-    assert len(listing(signed_in, project_id)["requirements"]) == 3
+    assert len(listing(signed_in, project_id)["requirements"]) == 2
 
 
 def test_analyse_runs_the_files_that_have_no_requirements(signed_in, requirement_model):
@@ -146,7 +153,7 @@ def test_analyse_runs_the_files_that_have_no_requirements(signed_in, requirement
     assert response.json()[0]["processing_stage"] == "requirements"
     assert len(requirement_model.calls) == 2
     listed = listing(signed_in, project_id)
-    assert listed["documents"][0] == {"document_id": doc["id"], "filename": "payments.md", "status": "ready", "processing_stage": "completed", "error_message": None, "role": "base", "count": 3}
+    assert listed["documents"][0] == {"document_id": doc["id"], "filename": "payments.md", "status": "ready", "processing_stage": "completed", "error_message": None, "deleted_at": None, "count": 2}
     first_ids = [row["id"] for row in listed["requirements"]]
 
     again = analyse(signed_in, project_id)
@@ -158,18 +165,54 @@ def test_analyse_runs_the_files_that_have_no_requirements(signed_in, requirement
     assert forced.status_code == 202
     assert len(requirement_model.calls) == 3
     refreshed = listing(signed_in, project_id)["requirements"]
-    assert len(refreshed) == 3
+    assert len(refreshed) == 2
     assert [row["id"] for row in refreshed] != first_ids
 
 
-def test_deleting_a_file_removes_its_requirements(signed_in):
+def test_deleting_a_file_keeps_what_it_extracted_unless_asked(signed_in):
     project_id = create_project(signed_in)
     doc = upload(signed_in, project_id, "payments.md", SRS)
-    assert len(listing(signed_in, project_id)["requirements"]) == 3
+    assert len(listing(signed_in, project_id)["requirements"]) == 2
 
     assert signed_in.delete(f"/api/projects/{project_id}/documents/{doc['id']}").status_code == 204
 
+    # The file is gone, but what it extracted stays, still tagged with where it came from,
+    # so the user can see why a rule is in the pool and remove it on purpose.
+    after = listing(signed_in, project_id)
+    assert [row["code"] for row in after["requirements"]] == ["NFR1", "BR1"]
+    assert all(row["document_id"] == doc["id"] and row["filename"] == "payments.md" for row in after["requirements"])
+    assert [(row["filename"], row["deleted_at"] is not None) for row in after["documents"]] == [("payments.md", True)]
+    assert signed_in.get(f"/api/projects/{project_id}/documents/{doc['id']}").status_code == 404
+
+    # Functional requirements keep their origin too, and say the file is gone.
+    frs = signed_in.get(f"/api/projects/{project_id}/frs").json()["frs"]
+    assert [(row["code"], row["document_id"], row["filename"], row["document_removed"]) for row in frs] == [
+        ("FR1", doc["id"], "payments.md", True)
+    ]
+
+
+def test_deleting_a_file_can_take_its_requirements_with_it(signed_in):
+    project_id = create_project(signed_in)
+    doc = upload(signed_in, project_id, "payments.md", SRS)
+
+    response = signed_in.delete(
+        f"/api/projects/{project_id}/documents/{doc['id']}",
+        params={"delete_rules": "true", "delete_frs": "true"},
+    )
+
+    assert response.status_code == 204
     assert listing(signed_in, project_id) == {"requirements": [], "documents": []}
+    assert signed_in.get(f"/api/projects/{project_id}/frs").json()["frs"] == []
+
+
+def test_deleting_a_file_can_keep_frs_while_taking_the_rules(signed_in):
+    project_id = create_project(signed_in)
+    doc = upload(signed_in, project_id, "payments.md", SRS)
+
+    assert signed_in.delete(f"/api/projects/{project_id}/documents/{doc['id']}", params={"delete_rules": "true"}).status_code == 204
+
+    assert listing(signed_in, project_id)["requirements"] == []
+    assert [(row["code"], row["confirmed_at"]) for row in signed_in.get(f"/api/projects/{project_id}/frs").json()["frs"]] == [("FR1", None)]
 
 
 def test_replies_are_cleaned_before_they_reach_the_database():
@@ -195,3 +238,65 @@ def test_replies_are_cleaned_before_they_reach_the_database():
 def test_replies_that_are_not_requirement_json_are_rejected(text):
     with pytest.raises(RequirementExtractionError):
         parse_reply(text, {0})
+
+
+def test_a_supporting_document_never_yields_functional_requirements():
+    reply = json.dumps({"requirements": [
+        {"code": "FR1", "title": "Pay", "text": "Pay by card.", "kind": "functional", "chunks": [0]},
+        {"code": "NFR1", "title": "Latency", "text": "Confirm within two seconds.", "kind": "non_functional", "chunks": [0]},
+        {"code": "BR1", "title": "Refunds", "text": "Refunds within 14 days.", "kind": "business_rule", "chunks": [0]},
+    ]})
+
+    kept = parse_reply(reply, {0}, "supporting")
+
+    assert [item.kind for item in kept] == ["non_functional", "business_rule"]
+
+
+def test_the_supporting_channel_keeps_functional_requirements_out(signed_in, requirement_model, concept_model):
+    project_id = create_project(signed_in)
+
+    doc = upload(signed_in, project_id, "payments.md", SRS, category="supporting")
+
+    listed = listing(signed_in, project_id)
+    assert [row["kind"] for row in listed["requirements"]] == ["non_functional", "business_rule"]
+    assert signed_in.get(f"/api/projects/{project_id}/frs").json()["frs"] == []
+    assert listed["documents"][0]["count"] == 2
+    assert doc["category"] == "supporting"
+
+
+def test_a_file_moves_between_channels_by_delete_and_re_upload(signed_in, requirement_model, concept_model):
+    project_id = create_project(signed_in)
+    doc = upload(signed_in, project_id, "payments.md", SRS, category="supporting")
+    assert [row["kind"] for row in listing(signed_in, project_id)["requirements"]] == ["non_functional", "business_rule"]
+    assert signed_in.get(f"/api/projects/{project_id}/frs").json()["frs"] == []
+
+    assert signed_in.delete(
+        f"/api/projects/{project_id}/documents/{doc['id']}",
+        params={"delete_rules": "true", "delete_frs": "true"},
+    ).status_code == 204
+
+    upload(signed_in, project_id, "payments.md", SRS, category="requirements")
+
+    drafts = signed_in.get(f"/api/projects/{project_id}/frs").json()
+    assert [(row["code"], row["kind"], row["confirmed_at"]) for row in drafts["frs"]] == [("FR1", "functional", None)]
+    assert [row["kind"] for row in listing(signed_in, project_id)["requirements"]] == ["non_functional", "business_rule"]
+
+
+def test_an_unknown_channel_is_rejected(signed_in):
+    project_id = create_project(signed_in)
+
+    response = signed_in.post(
+        f"/api/projects/{project_id}/documents",
+        files={"file": ("payments.md", io.BytesIO(SRS), "text/markdown")},
+        data={"category": "banana"},
+    )
+
+    assert response.status_code == 422
+
+
+def test_channels_only_apply_to_requirement_projects(signed_in, concept_model):
+    project_id = create_project(signed_in, "Lectures", "academic")
+    doc = upload(signed_in, project_id, "week1.md", b"# Week 1\n\nGraphs.\n", category="supporting")
+
+    # Other experts have no channels: the field is ignored.
+    assert doc["category"] == "requirements"

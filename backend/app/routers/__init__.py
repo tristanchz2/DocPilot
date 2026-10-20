@@ -6,6 +6,7 @@ from .chunking import router as chunking_router
 from .collections import router as collections_router
 from .concepts import router as concepts_router
 from .documents import router as documents_router
+from .frs import router as frs_router
 from .health import router as health_router
 from .preprocessors import router as preprocessors_router
 from .projects import router as projects_router
@@ -23,6 +24,7 @@ __all__ = [
     "collections_router",
     "concepts_router",
     "documents_router",
+    "frs_router",
     "health_router",
     "preprocessors_router",
     "projects_router",

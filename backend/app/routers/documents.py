@@ -1,5 +1,4 @@
 import logging
-import urllib.request
 import uuid
 from typing import List
 from urllib.parse import quote
@@ -14,24 +13,23 @@ from ..database import (
     get_document_chunks,
     get_project_document,
     get_user_settings,
-    latest_requirement_version,
     list_project_documents,
     restart_failed_document,
     save_document_chunks,
-    set_document_role,
     update_project_document_status,
 )
 from ..dependencies import current_user
 from ..schemas.document import (
     DocumentChunkResponse,
     DocumentResponse,
-    DocumentRoleRequest,
     DocumentUploadResponse,
 )
 from ..services.chunking_service import chunk_markdown_with_chonkie
 from ..services.analysis_service import LABELS, after_analysis, analyse_document, analysis_kind
 from ..services.embedding_service import generate_embeddings_for_chunks
 from ..services.preprocessing import PreprocessingError, run_preprocessing
+from ..services.llm_trace import call_context
+from ..services.requirement_service import CATEGORIES
 from ..services.storage_service import StorageUnavailableError, storage_service
 from ..core.document_chat import feature_enabled
 from ..services.fulltext_service import save_fulltext, locate_chunks, save_ranges
@@ -54,6 +52,17 @@ def fail_interrupted_documents() -> None:
 
 def _storage_name(filename: str) -> str:
     return filename.replace("\\", "/").rsplit("/", 1)[-1] or "uploaded_file"
+
+
+def _clean_category(raw: str) -> str:
+    """Validate the upload channel: requirements documents or supporting documents."""
+    value = (raw or "").strip().lower()
+    if value not in CATEGORIES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"category must be one of: {', '.join(CATEGORIES)}",
+        )
+    return value
 
 
 def _storage_unreachable(consequence: str) -> HTTPException:
@@ -95,7 +104,7 @@ def _process_document_in_background(
         fail_unfinished_documents(
             f"Processing stopped unexpectedly ({e}). Retry to process the file again.", document_id
         )
-    after_analysis(project_id, user_id, f"{filename} analysed")
+    after_analysis(project_id, user_id)
 
 
 def _process_document(
@@ -106,6 +115,7 @@ def _process_document(
     filename: str,
     chunk_size: int,
 ):
+    logger.info("Document %s (%s) started for project %s", document_id, filename, project_id)
     # ── Stage 1: Preprocessing ──
     # Unsupported files MUST report their error at this stage, not during upload.
     update_project_document_status(
@@ -219,7 +229,8 @@ def _process_document(
         summary=doc_summary,
     )
     try:
-        embeddings = generate_embeddings_for_chunks(chunk_texts, user_settings)
+        with call_context("chunk embeddings"):
+            embeddings = generate_embeddings_for_chunks(chunk_texts, user_settings)
         chunks_to_insert = []
         for idx, c in enumerate(raw_chunks):
             emb = embeddings[idx] if idx < len(embeddings) else None
@@ -247,6 +258,8 @@ def _process_document(
     project = find_project_by_id(project_id, user_id)
     kind = analysis_kind(project["expert"] if project else None)
     if kind:
+        document = get_project_document(document_id, user_id)
+        category = (document or {}).get("category") or "requirements"
         update_project_document_status(
             document_id,
             total_chunks=len(raw_chunks),
@@ -255,7 +268,7 @@ def _process_document(
             summary=doc_summary,
         )
         try:
-            analyse_document(kind, document_id, project_id, chunk_ids, chunk_texts, user_settings)
+            analyse_document(kind, document_id, project_id, chunk_ids, chunk_texts, user_settings, category=category)
         except Exception as e:
             if isinstance(e, RuntimeError):
                 logger.warning("%s failed for document %s: %s", LABELS[kind], document_id, e)
@@ -279,6 +292,7 @@ def _process_document(
         processing_stage="completed",
         summary=doc_summary,
     )
+    logger.info("Document %s (%s) is ready", document_id, filename)
 
 
 @router.get("", response_model=List[DocumentResponse])
@@ -296,17 +310,16 @@ def upload_document(
     project_id: int,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    role: str = Form("auto"),
+    category: str = Form("requirements"),
     chunk_size: int = 512,
     user: dict = Depends(current_user),
 ) -> DocumentUploadResponse:
     project = _verify_project_access(project_id, user["id"])
-    if role not in ("auto", "base", "update"):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="role must be auto, base or update")
     if analysis_kind(project["expert"]) != "requirements":
-        role = "update"
-    elif role == "auto":
-        role = "update" if latest_requirement_version(project_id) else "base"
+        # Only requirement projects have upload channels; other experts ignore it.
+        document_category = "requirements"
+    else:
+        document_category = _clean_category(category)
 
     filename = file.filename or "uploaded_file"
     file_size = file.size or 0
@@ -337,7 +350,7 @@ def upload_document(
         total_chunks=0,
         status="processing",
         processing_stage="preprocessing",
-        role=role,
+        category=document_category,
     )
 
     # 3. Schedule background processing for preprocessing, chunking, summary & embeddings
@@ -358,22 +371,6 @@ def upload_document(
         total_characters=file_size,
     )
 
-
-
-@router.patch("/{document_id}", response_model=DocumentResponse)
-def change_document_role(
-    project_id: int,
-    document_id: int,
-    payload: DocumentRoleRequest,
-    user: dict = Depends(current_user),
-) -> DocumentResponse:
-    project = _verify_project_access(project_id, user["id"])
-    if analysis_kind(project["expert"]) != "requirements":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Requirement projects keep a base requirement set.")
-    row = set_document_role(document_id, project_id, user["id"], payload.role)
-    if not row:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
-    return DocumentResponse(**row)
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)
@@ -472,11 +469,23 @@ def download_document(
 def remove_document(
     project_id: int,
     document_id: int,
+    delete_rules: bool = False,
+    delete_frs: bool = False,
     user: dict = Depends(current_user),
 ):
+    """Remove a document.
+
+    What it extracted is kept by default: the rules and FRs stay, still tagged with
+    the document they came from. Pass ``delete_rules`` and/or ``delete_frs`` to take
+    them with the document.
+    """
     _verify_project_access(project_id, user["id"])
     doc = get_project_document(document_id, user["id"])
-    deleted = delete_project_document(document_id, user["id"]) if doc and doc["project_id"] == project_id else None
+    deleted = (
+        delete_project_document(document_id, user["id"], delete_rules=delete_rules, delete_frs=delete_frs)
+        if doc and doc["project_id"] == project_id
+        else None
+    )
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

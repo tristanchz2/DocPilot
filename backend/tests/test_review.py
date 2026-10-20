@@ -1,5 +1,4 @@
 import io
-import json
 
 from app.services.review_service import build_prompt
 

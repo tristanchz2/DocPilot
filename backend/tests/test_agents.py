@@ -71,3 +71,30 @@ def test_agent_discards_answer_after_document_status_changes(signed_in, monkeypa
     result = signed_in.post(f"/api/projects/{project_id}/chat", json={"query": "Explain this file"})
     assert result.status_code == 400
     assert "answer" not in result.json()
+
+
+def test_requirement_agent_lists_rules_for_a_functional_requirement(signed_in, monkeypatch, fr_factory):
+    monkeypatch.setenv("AGENTS_ENABLED", "true")
+    project = signed_in.post("/api/projects", json={"title": "Requirement agent", "expert": "requirement"}).json()
+    result = signed_in.post(f"/api/projects/{project['id']}/documents", files={"file": (
+        "srs.md", io.BytesIO(b"# Payments SRS\n\n## NFR1 - Checkout latency\n\nThe checkout shall complete within two seconds.\n"), "text/markdown")})
+    assert result.status_code == 201, result.text
+    fr = fr_factory(signed_in, project["id"], [{
+        "code": "FR1",
+        "text": "The system shall charge the customer's card when the checkout completes.",
+        "feature": "Checkout",
+    }])[0]
+    observed = []
+
+    def model(ctx, messages, schemas):
+        if messages[-1].get("name") != "rules_for_requirement":
+            return tool_call("rules_for_requirement", {"requirement_id": fr["id"]})
+        observed.append(json.loads(messages[-1]["content"]))
+        return {"role": "assistant", "content": "Card payment must respect checkout latency [FR1] [NFR1]."}
+
+    monkeypatch.setattr("app.agents.graph.invoke_model", model)
+    response = signed_in.post(f"/api/projects/{project['id']}/chat", json={"query": "What rules apply to FR1?"})
+    assert response.status_code == 200, response.text
+    assert response.json()["expert"] == "requirement"
+    assert response.json()["answer_path"] == "agent"
+    assert "NFR1" in [rule["code"] for rule in observed[0]["rules"]]

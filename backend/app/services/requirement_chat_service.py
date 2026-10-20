@@ -125,7 +125,10 @@ def answer_question(
     complete = complete or chat_complete
     fallback = fallback or execute_project_chat
     all_rows = list_project_requirement_rows(project_id)
-    rows = [row for row in all_rows if row.get("status", "active") == "active"]
+    rows = [
+        row for row in all_rows
+        if row.get("status", "active") == "active" and (row.get("kind") != "functional" or row.get("confirmed_at"))
+    ]
     embedded_ids: list[int] = []
     if any(row["embedded"] for row in rows):
         vector = generate_query_embedding(question, user_settings)

@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS project_documents (
     processing_stage VARCHAR(50) NOT NULL DEFAULT 'completed',
     error_message TEXT,
     summary TEXT,
-    role VARCHAR(20) NOT NULL DEFAULT 'update' CHECK (role IN ('base', 'update')),
+    category VARCHAR(20) NOT NULL DEFAULT 'requirements' CHECK (category IN ('requirements', 'supporting')),
+    deleted_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -210,7 +211,7 @@ CREATE TABLE IF NOT EXISTS requirements (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     document_id BIGINT REFERENCES project_documents(id) ON DELETE CASCADE,
-    source VARCHAR(20) NOT NULL DEFAULT 'document' CHECK (source IN ('document', 'note')),
+    source VARCHAR(20) NOT NULL DEFAULT 'document' CHECK (source IN ('document', 'note', 'manual', 'import')),
     status VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded')),
     superseded_by BIGINT REFERENCES requirements(id) ON DELETE SET NULL,
     code VARCHAR(40) NOT NULL DEFAULT '',
@@ -222,6 +223,8 @@ CREATE TABLE IF NOT EXISTS requirements (
     position INT NOT NULL DEFAULT 0,
     embedding vector,
     analysed_at TIMESTAMPTZ,
+    confirmed_at TIMESTAMPTZ,
+    rule_checked_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -244,7 +247,10 @@ CREATE TABLE IF NOT EXISTS requirement_links (
     source_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
     target_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
     relation VARCHAR(20) NOT NULL CHECK (relation IN ('duplicate', 'refinement', 'contradiction')),
+    kind VARCHAR(20) NOT NULL DEFAULT 'rule' CHECK (kind IN ('rule', 'fr_rule')),
+    origin VARCHAR(20) NOT NULL DEFAULT 'model' CHECK (origin IN ('model', 'deterministic')),
     explanation TEXT NOT NULL DEFAULT '',
+    needs_reconcile BOOLEAN NOT NULL DEFAULT FALSE,
     resolution VARCHAR(20) NOT NULL DEFAULT '',
     resolution_note TEXT NOT NULL DEFAULT '',
     resolved_at TIMESTAMPTZ,
@@ -258,20 +264,43 @@ CREATE INDEX IF NOT EXISTS requirement_links_project_idx
 CREATE INDEX IF NOT EXISTS requirement_links_target_idx
     ON requirement_links (target_id);
 
-CREATE TABLE IF NOT EXISTS requirement_versions (
+CREATE TABLE IF NOT EXISTS requirement_rules (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    number INT NOT NULL,
-    trigger VARCHAR(40) NOT NULL,
-    label TEXT NOT NULL DEFAULT '',
-    summary JSONB NOT NULL DEFAULT '{}'::jsonb,
-    snapshot JSONB NOT NULL,
+    fr_id BIGINT REFERENCES requirements(id) ON DELETE CASCADE,
+    rule_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    scope VARCHAR(10) NOT NULL DEFAULT 'fr' CHECK (scope IN ('fr', 'global')),
+    strength VARCHAR(10) NOT NULL DEFAULT 'related' CHECK (strength IN ('must', 'should', 'related')),
+    rationale TEXT NOT NULL DEFAULT '',
+    origin VARCHAR(10) NOT NULL DEFAULT 'auto' CHECK (origin IN ('auto', 'user')),
+    status VARCHAR(10) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'dismissed')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (project_id, number)
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (fr_id, rule_id)
 );
 
-CREATE INDEX IF NOT EXISTS requirement_versions_project_idx
-    ON requirement_versions (project_id, number DESC);
+CREATE INDEX IF NOT EXISTS requirement_rules_fr_idx
+    ON requirement_rules (project_id, fr_id);
+
+CREATE INDEX IF NOT EXISTS requirement_rules_rule_idx
+    ON requirement_rules (project_id, rule_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS requirement_rules_global_unique
+    ON requirement_rules (project_id, rule_id) WHERE scope = 'global';
+
+CREATE TABLE IF NOT EXISTS requirement_rule_overrides (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    fr_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    rule_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    status VARCHAR(10) NOT NULL DEFAULT 'dismissed' CHECK (status IN ('active', 'dismissed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (fr_id, rule_id)
+);
+
+CREATE INDEX IF NOT EXISTS requirement_rule_overrides_fr_idx
+    ON requirement_rule_overrides (project_id, fr_id);
 
 CREATE TABLE IF NOT EXISTS assessments (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

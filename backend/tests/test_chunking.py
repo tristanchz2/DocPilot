@@ -1,5 +1,4 @@
 import io
-import pytest
 
 
 def test_chunking_requires_authentication(client):

@@ -8,10 +8,9 @@ import { mockApi } from "./helpers";
 afterEach(() => vi.unstubAllGlobals());
 
 const documents: RequirementDocument[] = [
-  { document_id: 1, filename: "payments-srs.md", status: "ready", processing_stage: "completed", error_message: null, role: "base", count: 3 },
-  { document_id: 2, filename: "refunds-urs.md", status: "ready", processing_stage: "completed", error_message: null, role: "update", count: 1 },
+  { document_id: 1, filename: "payments-srs.md", status: "ready", processing_stage: "completed", error_message: null, deleted_at: null, count: 3 },
+  { document_id: 2, filename: "refunds-urs.md", status: "ready", processing_stage: "completed", error_message: null, deleted_at: null, count: 1 },
 ];
-const noReview = { base: [documents[0]], documents: [] };
 
 function requirement(id: number, document_id: number, code: string, title: string, kind: RequirementKind, extra: Partial<Requirement> = {}): Requirement {
   return {
@@ -27,9 +26,9 @@ function requirement(id: number, document_id: number, code: string, title: strin
     text: `${title} statement.`,
     kind,
     priority: "",
-    feature: "",
     position: id,
     chunk_ids: [10 + id],
+    wording: [],
     created_at: "2026-10-13T08:00:00Z",
     ...extra,
   };
@@ -38,7 +37,6 @@ function requirement(id: number, document_id: number, code: string, title: strin
 const requirements = [
   requirement(1, 1, "FR1", "Card payment", "functional", {
     priority: "High",
-    feature: "Payments",
     text: "The system shall let a customer pay an order with a credit card.",
   }),
   requirement(2, 1, "NFR1", "Checkout latency", "non_functional"),
@@ -47,8 +45,6 @@ const requirements = [
 ];
 
 const noLinks = { links: [] as RequirementLink[], pending: 0, running: false, error: "" };
-const emptyDiff = { added: [], removed: [], changed: [], links_added: [], links_removed: [], decided: [], reopened: [], superseded: [], reinstated: [] };
-const noChanges = { base: { id: 11, number: 2, label: "Sprint 1", created_at: "2026-10-14T08:00:00Z" }, diff: emptyDiff, counts: { decisions: 0, notes: 0, requirements: 0, relations: 0 }, total: 0, pending_link_ids: [], pending_note_ids: [], has_file_changes: false, requirements: [], warnings: [] };
 
 function renderPanel(
   extra: NonNullable<Parameters<typeof mockApi>[0]["extra"]> = [],
@@ -60,9 +56,6 @@ function renderPanel(
       ...extra,
       { method: "GET", path: "/api/projects/1/requirements", body },
       { method: "GET", path: "/api/projects/1/requirements/links", body: links },
-      { method: "GET", path: "/api/projects/1/requirements/quality", body: { checked: 4, flagged: 0, score: 100, by_rule: {}, items: [] } },
-      { method: "GET", path: "/api/projects/1/requirements/changes", body: noChanges },
-      { method: "GET", path: "/api/projects/1/requirements/review", body: noReview },
     ],
   });
   render(<RequirementPanel projectId={1} />);
@@ -102,7 +95,6 @@ describe("requirement panel", () => {
 
     expect(screen.getByText("The system shall let a customer pay an order with a credit card.")).toBeInTheDocument();
     expect(screen.getByText("High priority")).toBeInTheDocument();
-    expect(screen.getByText("Payments")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Show passage" }));
     expect(await screen.findByText(/chunk #2/)).toBeInTheDocument();
     expect(screen.getAllByText(/credit card/)).toHaveLength(2);
@@ -145,7 +137,8 @@ describe("requirement panel", () => {
     const contradictions = screen.getByRole("region", { name: "Contradictions" });
     expect(within(contradictions).getByText("contradicts")).toBeInTheDocument();
     expect(within(contradictions).getByText("Two seconds versus five.")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Duplicates" })).toHaveTextContent("FR1 Card payment");
+    // A duplicate is not a decision a developer should be asked to make, so it stays out.
+    expect(screen.queryByRole("region", { name: "Duplicates" })).not.toBeInTheDocument();
     await userEvent.click(within(contradictions).getByRole("button", { name: /^Refund approval/ }));
 
     expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
@@ -164,7 +157,7 @@ describe("requirement panel", () => {
       error: "",
     };
     const api = renderPanel(
-      [{ method: "GET", path: "/api/projects/1/requirements/2/similar", body: [{ id: 3, code: "BR1", title: "Refund window", kind: "business_rule", feature: "", filename: "payments-srs.md" }] }],
+      [{ method: "GET", path: "/api/projects/1/requirements/2/similar", body: [{ id: 3, code: "BR1", title: "Refund window", kind: "business_rule", filename: "payments-srs.md" }] }],
       undefined,
       links
     );
@@ -231,94 +224,6 @@ describe("requirement panel", () => {
     expect(await screen.findByRole("region", { name: "Contradictions" })).toBeInTheDocument();
   });
 
-  it("reviews an update against the base and records the decision", async () => {
-    const extra = requirement(6, 2, "BR2", "Refund limit", "business_rule");
-    const link = { id: 9, source_id: 4, target_id: 2, relation: "contradiction" as const, explanation: "Two seconds versus five.", resolution: "" as const, resolution_note: "", resolved_at: null, created_at: "2026-10-13T08:00:00Z" };
-    const other = { id: 2, code: "NFR1", title: "Checkout latency", kind: "non_functional", feature: "", filename: "payments-srs.md" };
-    let reviewBody = {
-      base: [documents[0]],
-      documents: [
-        {
-          document_id: 2,
-          filename: "refunds-urs.md",
-          status: "ready",
-          total: 2,
-          reviewed: 1,
-          items: [
-            { requirement: requirements[3], outcome: "contradiction", reviewed: false, links: [{ link, other }] },
-            { requirement: extra, outcome: "new", reviewed: true, links: [] },
-          ],
-        },
-      ],
-    };
-    const api = renderPanel(
-      [
-        { method: "GET", path: "/api/projects/1/requirements/review", body: () => reviewBody },
-        { method: "PATCH", path: "/api/projects/1/requirements/links/9", body: { ...link, resolution: "keep_target", resolved_at: "2026-10-14T08:00:00Z" } },
-      ],
-      { requirements: [...requirements, extra], documents },
-      { links: [link], pending: 0, running: false, error: "" }
-    );
-
-    expect(await screen.findByTestId("req-base")).toHaveTextContent("Base payments-srs.md · 3 requirements · 1 update under review");
-    const tab = screen.getByRole("tab", { name: /Review/ });
-    expect(tab).toHaveTextContent("1");
-    await userEvent.click(tab);
-
-    const doc = screen.getByRole("region", { name: "refunds-urs.md" });
-    expect(within(doc).getByText("1 of 2 reviewed")).toBeInTheDocument();
-    const contradicts = within(doc).getByRole("region", { name: "Contradicts the base · refunds-urs.md" });
-    expect(within(contradicts).getByText("Refund approval statement.")).toBeInTheDocument();
-    expect(within(contradicts).getByRole("button", { name: /contradicts.*NFR1 Checkout latency/ })).toBeInTheDocument();
-    expect(within(within(doc).getByRole("region", { name: "New · refunds-urs.md" })).getByText("accepted")).toBeInTheDocument();
-
-    reviewBody = { ...reviewBody, documents: [{ ...reviewBody.documents[0], reviewed: 2, items: [{ ...reviewBody.documents[0].items[0], reviewed: true, links: [{ link: { ...link, resolution: "keep_target" }, other }] }, reviewBody.documents[0].items[1]] }] };
-    await userEvent.click(within(contradicts).getByRole("button", { name: "Keep NFR1" }));
-
-    expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/requirements/links/9", body: { resolution: "keep_target", note: "" } });
-    expect(await within(doc).findByText("2 of 2 reviewed")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Review/ })).not.toHaveTextContent("1");
-  });
-
-  it("commits uncommitted changes as one version after confirming, or undoes them", async () => {
-    const decided = { id: 9, source_id: 2, target_id: 4, relation: "contradiction" as const, explanation: "Two seconds versus five.", resolution: "keep_source" as const, resolution_note: "", resolved_at: "2026-10-15T08:00:00Z", created_at: "2026-10-13T08:00:00Z" };
-    const note = requirement(5, 1, "", "Receipts are emailed", "business_rule", { document_id: null, source: "note", filename: "" });
-    let changes = { ...noChanges, counts: { decisions: 1, notes: 1, requirements: 0, relations: 0 }, total: 2, pending_link_ids: [9], pending_note_ids: [5], has_file_changes: false };
-    const api = renderPanel(
-      [
-        { method: "GET", path: "/api/projects/1/requirements/changes", body: () => changes },
-        { method: "POST", path: "/api/projects/1/requirements/changes/commit", body: { id: 12, number: 3, trigger: "commit", label: "Sprint 2", created_at: "2026-10-15T09:00:00Z", counts: { requirements: 4, superseded: 1, added: 1, removed: 0, changed: 0, links_added: 0, decided: 1 } }, status: 201 },
-        { method: "POST", path: "/api/projects/1/requirements/changes/discard", body: () => changes },
-      ],
-      { requirements: [...requirements, note], documents },
-      { links: [decided], pending: 0, running: false, error: "" }
-    );
-
-    const bar = await screen.findByRole("status", { name: "" });
-    expect(bar).toHaveTextContent("2 uncommitted changes · 1 decision · 1 note");
-    expect(within(screen.getByRole("region", { name: "Your notes" })).getByText("uncommitted")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("tab", { name: /Conflicts/ }));
-    expect(within(screen.getByRole("region", { name: "Decided" })).getByText("uncommitted")).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
-    const undo = await screen.findByRole("alertdialog");
-    expect(undo).toHaveTextContent("Undo 2 uncommitted changes?");
-    expect(undo).toHaveTextContent("Decisions and notes go back to version 2.");
-    await userEvent.click(within(undo).getByRole("button", { name: "Cancel" }));
-    expect(api.calls.some((call) => call.path.endsWith("/changes/discard"))).toBe(false);
-
-    await userEvent.click(screen.getByRole("button", { name: "Commit…" }));
-    const dialog = await screen.findByRole("alertdialog");
-    expect(dialog).toHaveTextContent("Save 2 changes as version 3?");
-    await userEvent.type(within(dialog).getByLabelText("Label (optional)"), "Sprint 2");
-    changes = { ...noChanges, base: { id: 12, number: 3, label: "Sprint 2", created_at: "2026-10-15T09:00:00Z" } };
-    await userEvent.click(within(dialog).getByRole("button", { name: "Commit" }));
-
-    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/requirements/changes/commit", body: { label: "Sprint 2" } });
-    expect(await screen.findByText("Saved as version 3.")).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByText(/uncommitted change/)).not.toBeInTheDocument());
-  });
-
   it("sets a superseded requirement aside under its own group", async () => {
     const link = { id: 9, source_id: 2, target_id: 4, relation: "contradiction" as const, explanation: "Two seconds versus five.", resolution: "keep_target" as const, resolution_note: "Finance agreed.", resolved_at: "2026-10-14T08:00:00Z", created_at: "2026-10-13T08:00:00Z" };
     const body = {
@@ -338,54 +243,22 @@ describe("requirement panel", () => {
     expect(row).toHaveTextContent("superseded by Refund approval");
     await userEvent.click(row);
     expect(within(group).getByText(/Kept Refund approval · NFR1 superseded · Finance agreed\./)).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("tab", { name: /Features/ }));
-    expect(screen.queryByText("Checkout latency")).not.toBeInTheDocument();
   });
 
-  it("lists wording issues and jumps to the requirement", async () => {
-    renderPanel([
-      {
-        method: "GET",
-        path: "/api/projects/1/requirements/quality",
-        body: {
-          checked: 4,
-          flagged: 1,
-          score: 75,
-          by_rule: { vague: 1 },
-          items: [{ requirement_id: 2, code: "NFR1", title: "Checkout latency", kind: "non_functional", feature: "", issues: [{ rule: "vague", severity: "high", detail: "Uses words that can't be tested: fast", words: ["fast"] }] }],
-        },
-      },
-    ]);
+  it("shows wording hints inline", async () => {
+    const hinted = requirement(2, 1, "NFR1", "Checkout latency", "non_functional", {
+      wording: [{ rule: "vague", severity: "high", detail: "Uses words that can't be tested: fast", words: ["fast"] }],
+    });
+    renderPanel([], { requirements: [hinted], documents });
 
-    const tab = await screen.findByRole("tab", { name: /Quality/ });
-    expect(tab).toHaveTextContent("1");
-    await userEvent.click(tab);
+    await userEvent.click(await screen.findByRole("button", { name: /^NFR1/ }));
 
-    expect(screen.getByRole("status")).toHaveTextContent("75");
-    const section = screen.getByRole("region", { name: "Vague wording" });
-    expect(within(section).getByText("Uses words that can't be tested: fast")).toBeInTheDocument();
-    await userEvent.click(within(section).getByRole("button", { name: /NFR1 Checkout latency/ }));
-
-    expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
-    expect(within(screen.getByRole("list", { name: "Wording issues" })).getByText(/Vague wording/)).toBeInTheDocument();
+    const issues = screen.getByRole("list", { name: "Wording issues" });
+    expect(within(issues).getByText(/Vague wording/)).toBeInTheDocument();
+    expect(within(issues).getByText("Uses words that can't be tested: fast")).toBeInTheDocument();
   });
 
-  it("prepares stakeholder questions for a feature", async () => {
-    const api = renderPanel([
-      { method: "POST", path: "/api/projects/1/requirements/questions", body: { feature: "Payments", questions: [{ question: "Which cards are accepted?", about: "FR1", why: "Scopes the payment provider." }] } },
-    ]);
-
-    await userEvent.click(await screen.findByRole("tab", { name: "Features" }));
-    await userEvent.click(screen.getByRole("button", { name: /^Payments/ }));
-    await userEvent.click(screen.getByRole("button", { name: "Questions to ask" }));
-
-    expect(await screen.findByText("Which cards are accepted?")).toBeInTheDocument();
-    expect(screen.getByText("Scopes the payment provider.")).toBeInTheDocument();
-    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/requirements/questions", body: { feature: "Payments" } });
-  });
-
-  it("offers to compare requirements that haven't been checked", async () => {
+  it("offers to compare rules that haven't been checked", async () => {
     const api = renderPanel(
       [{ method: "POST", path: "/api/projects/1/requirements/links/analyse", body: { ...noLinks, pending: 0, running: true } }],
       undefined,
@@ -393,11 +266,11 @@ describe("requirement panel", () => {
     );
 
     await userEvent.click(await screen.findByRole("tab", { name: /Conflicts/ }));
-    expect(screen.getByRole("status")).toHaveTextContent("4 requirements not compared with the others yet.");
+    expect(screen.getByRole("status")).toHaveTextContent("4 rules not compared with the others yet.");
     await userEvent.click(screen.getByRole("button", { name: "Check now" }));
 
     expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/requirements/links/analyse", body: { force: false } });
-    expect(await screen.findByRole("status")).toHaveTextContent("Comparing each requirement");
+    expect(await screen.findByRole("status")).toHaveTextContent("Comparing rules and the requirements they constrain");
   });
 
   it("adds a clarification and offers to roll it back when it contradicts", async () => {
@@ -430,7 +303,7 @@ describe("requirement panel", () => {
     expect(api.calls).toContainEqual({
       method: "POST",
       path: "/api/projects/1/requirements/notes",
-      body: { text: "The system shall confirm a payment within five seconds.", kind: "non_functional", feature: "" },
+      body: { text: "The system shall confirm a payment within five seconds.", kind: "non_functional" },
     });
     const alert = await screen.findByRole("alertdialog");
     expect(alert).toHaveTextContent("This note contradicts NFR1 Checkout latency");

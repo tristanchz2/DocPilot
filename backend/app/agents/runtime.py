@@ -55,7 +55,9 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=4, mode="
                               {"recursion_limit": ctx.config.max_rounds * 2 + 2})
         with progress_step("validate-sources", "validation"):
             ctx.validate_sources()
-        return ChatResponse(answer=result["messages"][-1]["content"], sources=list(ctx.sources.values()),
+        answer = result["messages"][-1]["content"]
+        return ChatResponse(answer=answer, sources=list(ctx.sources.values()),
+                            requirements=ctx.cited_requirements(answer),
                             model=settings["chat_model"], provider=settings["chat_provider"],
                             answer_path="agent", expert=expert.name)
     finally:

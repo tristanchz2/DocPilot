@@ -13,7 +13,6 @@ def add_note(
     user_id: int,
     text: str,
     kind: str,
-    feature: str,
     code: str,
     title: str,
     user_settings: dict | None,
@@ -26,7 +25,6 @@ def add_note(
         title=title,
         text=text,
         kind=normalise_kind(kind),
-        feature=clean(feature, 80),
         code=clean(code, 40),
         embedding=embedding[0] if embedding else None,
     )
@@ -36,5 +34,9 @@ def add_note(
     except Exception as exc:
         logger.warning("Couldn't check note %s against the other requirements: %s", row["id"], exc)
         checked, error = False, str(exc)
-    links = [link for link in list_requirement_links(project_id, user_id) if row["id"] in (link["source_id"], link["target_id"])]
+    links = [
+        link
+        for link in list_requirement_links(project_id, user_id, include_fr_rule=False)
+        if row["id"] in (link["source_id"], link["target_id"])
+    ]
     return {"requirement": get_project_requirement(row["id"], project_id, user_id), "links": links, "checked": checked, "error": error}

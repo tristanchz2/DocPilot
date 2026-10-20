@@ -35,9 +35,10 @@ def ask(client, project_id: int, question: str, **body):
     return client.post(f"/api/projects/{project_id}/requirements/ask", json={"question": question, **body})
 
 
-def test_questions_are_answered_from_the_matching_requirements(signed_in, ask_model):
+def test_questions_are_answered_from_the_matching_requirements(signed_in, ask_model, fr_factory):
     project_id = create_project(signed_in)
     upload(signed_in, project_id, "payments.md", SRS)
+    fr_factory(signed_in, project_id, [{"code": "FR1", "text": "The system shall let a customer pay an order with a credit card.", "feature": "Card payment"}])
 
     response = ask(signed_in, project_id, "How fast must a card payment be confirmed?", history=[{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello"}])
 
@@ -46,7 +47,8 @@ def test_questions_are_answered_from_the_matching_requirements(signed_in, ask_mo
     assert body["answer_path"] == "requirements"
     assert body["sources"] == []
     assert {row["code"] for row in body["requirements"]} == {"FR1", "NFR1"}
-    assert all(row["filename"] == "payments.md" and row["title"] for row in body["requirements"])
+    assert all(row["title"] for row in body["requirements"])
+    assert {row["code"]: row["filename"] for row in body["requirements"]} == {"FR1": "Note", "NFR1": "payments.md"}
     assert body["answer"].startswith("Relevant requirements:")
     prompt = ask_model.calls[0]
     assert "Earlier conversation:\nuser: Hi\nassistant: Hello" in prompt

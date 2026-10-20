@@ -46,12 +46,12 @@ def test_requirements_and_relations_can_be_exported(signed_in):
     assert body["project"]["title"] == "Payments, v2"
     assert body["exported_at"]
     assert [(row["code"], row["kind"], row["source"], row["filename"]) for row in body["requirements"]] == [
-        ("FR1", "functional", "document", "payments.md"),
         ("NFR1", "non_functional", "document", "payments.md"),
         ("NFR1", "non_functional", "document", "addendum.md"),
         ("", "business_rule", "note", ""),
     ]
-    assert all({"id", "title", "text", "priority", "feature", "chunk_ids"} <= set(row) for row in body["requirements"])
+    assert all({"id", "title", "text", "priority", "chunk_ids"} <= set(row) for row in body["requirements"])
+    assert all("feature" not in row for row in body["requirements"])
     assert [link["relation"] for link in body["links"]] == ["contradiction"]
     assert {"source_id", "target_id", "explanation"} <= set(body["links"][0])
 
@@ -59,9 +59,9 @@ def test_requirements_and_relations_can_be_exported(signed_in):
     assert sheet.headers["content-type"].startswith("text/csv")
     assert sheet.headers["content-disposition"] == 'attachment; filename="payments-v2-requirements.csv"'
     rows = list(csv.DictReader(io.StringIO(sheet.text)))
-    assert [row["code"] for row in rows] == ["FR1", "NFR1", "NFR1", ""]
-    assert rows[0]["text"] == "The system shall let a customer pay an order with a credit card."
-    assert rows[1]["chunk_ids"] and rows[3]["chunk_ids"] == ""
+    assert [row["code"] for row in rows] == ["NFR1", "NFR1", ""]
+    assert rows[0]["text"] == "The system shall confirm a payment within two seconds."
+    assert rows[0]["chunk_ids"] and rows[2]["chunk_ids"] == ""
 
     links = signed_in.get(f"/api/projects/{project_id}/requirements/export?format=links-csv")
     assert links.headers["content-disposition"] == 'attachment; filename="payments-v2-relations.csv"'

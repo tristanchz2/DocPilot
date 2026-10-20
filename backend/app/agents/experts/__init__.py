@@ -2,7 +2,8 @@
 from .academic import ACADEMIC
 from .base import Expert
 from .basic import BASIC
+from .requirement import REQUIREMENT
 
-EXPERTS = {expert.name: expert for expert in (BASIC, ACADEMIC)}
+EXPERTS = {expert.name: expert for expert in (BASIC, ACADEMIC, REQUIREMENT)}
 
-__all__ = ["EXPERTS", "Expert", "BASIC", "ACADEMIC"]
+__all__ = ["EXPERTS", "Expert", "BASIC", "ACADEMIC", "REQUIREMENT"]

@@ -5,7 +5,7 @@ import type {
   Project,
   ProjectView,
   ProjectSource,
-  DocumentRole,
+  DocumentCategory,
   DocumentResponse,
   ChatMessage,
   ChatAnswerPath,
@@ -18,17 +18,16 @@ import type {
 } from "../../types";
 import { API_URL, apiRequest, apiError } from "../../api/client";
 import { PanelHeader } from "../../components/common/PanelHeader";
-import { ChatSvg, ClockSvg, FolderSvg, GearSvg, GraphSvg, MapSvg, ArrowLeftSvg, CloseSvg } from "../../components/common/Icons";
+import { ChatSvg, FolderSvg, GearSvg, MapSvg, ArrowLeftSvg, CloseSvg, SparkSvg } from "../../components/common/Icons";
 import { MindMapPanel } from "../../components/map/MindMapPanel";
 import { ExpertPlaceholder } from "../../components/experts/ExpertPlaceholder";
-import { EXPERTS, EXPERT_ORDER } from "../../experts";
+import { EXPERTS } from "../../experts";
 import { useAskDialog } from "../../hooks/useAskDialog";
 import { SettingsDialog } from "../../components/dialogs/SettingsDialog";
 import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
 import { StudyPanel } from "../../components/study/StudyPanel";
 import { RequirementPanel } from "../../components/requirements/RequirementPanel";
-import { RequirementMapPanel } from "../../components/requirements/RequirementMapPanel";
-import { RequirementHistoryPanel } from "../../components/requirements/RequirementHistoryPanel";
+import { FrPanel } from "../../components/requirements/FrPanel";
 import { ChartCard } from "../../components/charts/ChartCard";
 import { SourcesAccordion } from "./SourcesAccordion";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -47,6 +46,14 @@ const STAGE_LABELS: Record<string, string> = {
   concepts: "Extracting concepts...",
   requirements: "Extracting requirements...",
   completed: "Ready",
+};
+
+// A requirement project has two upload channels: a requirements document (a URS/SRS that
+// may state functional requirements) and a supporting document (policy, interface, API
+// description) that must not.
+const CATEGORY_LABELS: Record<DocumentCategory, string> = {
+  requirements: "Requirement documents",
+  supporting: "Supporting documents",
 };
 
 function mapDocumentToSource(d: DocumentResponse, existing?: ProjectSource): ProjectSource {
@@ -69,7 +76,7 @@ function mapDocumentToSource(d: DocumentResponse, existing?: ProjectSource): Pro
     processing_stage: d.processing_stage,
     error_message: d.error_message,
     summary: d.summary,
-    role: d.role ?? "update",
+    category: d.category ?? "requirements",
     content: existing?.content,
     file: existing?.file,
   };
@@ -93,7 +100,6 @@ export function ProjectPage({
   const [title, setTitle] = React.useState(project.title);
   const [activeView, setActiveView] = React.useState<ProjectView>(initialView);
   const [expert, setExpert] = React.useState<Expert>(project.expert);
-  const [expertError, setExpertError] = React.useState("");
   const [focusRequirement, setFocusRequirement] = React.useState<{ id: number; nonce: number } | null>(null);
   const [tables, setTables] = React.useState<TableSummary[]>([]);
   const [sources, setSources] = React.useState<ProjectSource[]>([]);
@@ -105,12 +111,12 @@ export function ProjectPage({
   const [isChatGenerating, setIsChatGenerating] = React.useState(false);
   const [agentSteps, setAgentSteps] = React.useState<AgentProgress[]>([]);
   const [showSettings, setShowSettings] = React.useState(false);
-  const { confirm, dialog: askDialog } = useAskDialog();
-  const [sourceUrl, setSourceUrl] = React.useState("");
+  const { askChoices, dialog: askDialog } = useAskDialog();
   const [panelWidths, setPanelWidths] = React.useState({ right: 420 });
   const [activeChunkFile, setActiveChunkFile] = React.useState<ProjectSource | null>(null);
   const [retryingIds, setRetryingIds] = React.useState<number[]>([]);
   const fileInput = React.useRef<HTMLInputElement>(null);
+  const supportingInput = React.useRef<HTMLInputElement>(null);
   const projectGrid = React.useRef<HTMLDivElement>(null);
   const chatContentRef = React.useRef<HTMLDivElement>(null);
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
@@ -142,8 +148,6 @@ export function ProjectPage({
     source.name.toLowerCase().includes(sourceQuery.toLowerCase())
   );
   const isRequirement = expert === "requirement";
-  const hasBase = sources.some((source) => source.role === "base");
-  const laterCount = isRequirement ? sources.filter((source) => source.role !== "base").length : 0;
 
   const loadDocuments = React.useCallback(async () => {
     if (project.id === 0) return;
@@ -250,11 +254,11 @@ export function ProjectPage({
     onBack();
   }
 
-  async function addFiles(files: FileList | null) {
+  async function addFiles(files: FileList | null, category: DocumentCategory = "requirements") {
     if (!files?.length) return;
     const fileList = Array.from(files);
     if (fileInput.current) fileInput.current.value = "";
-    const role: DocumentRole = isRequirement && hasBase ? "update" : "base";
+    if (supportingInput.current) supportingInput.current.value = "";
     const tooLarge = fileList.filter((file) => file.size > MAX_UPLOAD_BYTES);
     const accepted = fileList.filter((file) => file.size <= MAX_UPLOAD_BYTES);
     setSourceError(
@@ -279,6 +283,7 @@ export function ProjectPage({
           id: Date.now() + i,
           name: file.name,
           meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Local file`,
+          category,
           content,
           file,
         });
@@ -301,7 +306,7 @@ export function ProjectPage({
         meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Uploading...`,
         status: "processing",
         total_chunks: 0,
-        role,
+        category,
         file,
       })),
     ]);
@@ -310,6 +315,7 @@ export function ProjectPage({
     for (const { tempId, file } of optimisticList) {
       const formData = new FormData();
       formData.append("file", file);
+      if (isRequirement) formData.append("category", category);
       fetch(`${API_URL}/api/projects/${project.id}/documents`, {
         method: "POST",
         credentials: "include",
@@ -330,7 +336,7 @@ export function ProjectPage({
                     meta: `${Math.max(1, Math.round(data.document.file_size / 1024))} KB · Processing...`,
                     status: data.document.status,
                     total_chunks: data.document.total_chunks,
-                    role: data.document.role ?? role,
+                    category: data.document.category ?? category,
                   }
                 : s
             )
@@ -362,36 +368,33 @@ export function ProjectPage({
   }
 
   async function removeSource(source: ProjectSource) {
-    const confirmed = await confirm({
+    const answer = await askChoices({
       kicker: "REMOVE SOURCE",
       title: `Remove “${source.name}”?`,
-      message: "This file and its vectors will be permanently removed from this knowledge base.",
+      message: "The file and its vectors are permanently removed. Tick what should go with it — anything left unticked stays in the project, still marked with the file it came from.",
       confirmLabel: "Remove",
       danger: true,
+      checks: isRequirement
+        ? [
+            { id: "rules", label: "Also delete the rules it produced", hint: "NFRs, business rules and constraints leave the rule pool." },
+            { id: "frs", label: "Also delete the FRs it produced", hint: "Confirm or keep the FRs first if you still want them." },
+          ]
+        : [],
     });
-    if (!confirmed) return;
+    if (answer === null) return;
     if (project.id !== 0 && source.id > 0) {
       try {
-        await apiRequest<void>(`/api/projects/${project.id}/documents/${source.id}`, { method: "DELETE" });
+        const query = new URLSearchParams();
+        if (answer.includes("rules")) query.set("delete_rules", "true");
+        if (answer.includes("frs")) query.set("delete_frs", "true");
+        const suffix = query.toString();
+        await apiRequest<void>(`/api/projects/${project.id}/documents/${source.id}${suffix ? `?${suffix}` : ""}`, { method: "DELETE" });
       } catch (err) {
         setSourceError(err instanceof Error ? err.message : "Failed to remove document.");
         return;
       }
     }
     setSources((current) => current.filter((item) => item.id !== source.id));
-  }
-
-  function addWebsite() {
-    const value = sourceUrl.trim();
-    if (!value) return;
-    let label = value;
-    try {
-      label = new URL(value.startsWith("http") ? value : `https://${value}`).hostname;
-    } catch {
-      // Keep entered label
-    }
-    setSources((current) => [...current, { id: Date.now(), name: label, meta: "Website · Added now" }]);
-    setSourceUrl("");
   }
 
   async function sendMessage() {
@@ -445,27 +448,20 @@ export function ProjectPage({
         model: string;
         provider: string;
       };
-      const res =
-        expert === "requirement"
-          ? await apiRequest<Reply>(`/api/projects/${project.id}/requirements/ask`, {
-              method: "POST",
-              signal: controller.signal,
-              body: JSON.stringify({ question: prompt, history: historyPayload }),
-            })
-          : await apiRequest<Reply>(`/api/projects/${project.id}/chat`, {
-              method: "POST",
-              signal: controller.signal,
-              body: JSON.stringify({
-                query: prompt,
-                history: historyPayload,
-                top_k: 4,
-                mode: "hybrid",
-              }),
-            }, (event) => {
-              if (controller.signal.aborted || chatAbort.current !== controller) return;
-              steps = [...steps.filter((step) => step.id !== event.id), event];
-              setAgentSteps(steps);
-            });
+      const res = await apiRequest<Reply>(`/api/projects/${project.id}/chat`, {
+        method: "POST",
+        signal: controller.signal,
+        body: JSON.stringify({
+          query: prompt,
+          history: historyPayload,
+          top_k: 4,
+          mode: "hybrid",
+        }),
+      }, (event) => {
+        if (controller.signal.aborted || chatAbort.current !== controller) return;
+        steps = [...steps.filter((step) => step.id !== event.id), event];
+        setAgentSteps(steps);
+      });
 
       if (controller.signal.aborted) return;
       const assistantMsg: ChatMessage = {
@@ -498,7 +494,7 @@ export function ProjectPage({
     }
   }
 
-  function clampPanelWidth(proposed: number, widths = panelWidths) {
+  function clampPanelWidth(proposed: number) {
     const minimum = 420;
     const availableWidth = projectGrid.current?.clientWidth ?? 1200;
     // Left navigation is 56px, panel-resizer is 12px, grid padding is 24px, minimum chat panel is 360px
@@ -506,7 +502,7 @@ export function ProjectPage({
     return Math.min(maximum, Math.max(minimum, proposed));
   }
 
-  function startResize(side: "right", event: React.PointerEvent<HTMLDivElement>) {
+  function startResize(event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
     event.preventDefault();
     const startX = event.clientX;
@@ -516,7 +512,7 @@ export function ProjectPage({
     function movePanel(moveEvent: PointerEvent) {
       const distance = moveEvent.clientX - startX;
       const proposed = startingWidths.right - distance;
-      setPanelWidths({ right: clampPanelWidth(proposed, startingWidths) });
+      setPanelWidths({ right: clampPanelWidth(proposed) });
     }
 
     function finishResize() {
@@ -531,18 +527,18 @@ export function ProjectPage({
     window.addEventListener("pointercancel", finishResize);
   }
 
-  function resizeWithKeyboard(side: "right", event: React.KeyboardEvent<HTMLDivElement>) {
+  function resizeWithKeyboard(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
     const direction = event.key === "ArrowRight" ? 1 : -1;
     const delta = direction * -20;
-    setPanelWidths((current) => ({ right: clampPanelWidth(current.right + delta, current) }));
+    setPanelWidths((current) => ({ right: clampPanelWidth(current.right + delta) }));
   }
 
   function renderCard(source: ProjectSource) {
     return (
       <div
-        className={`fs-card clickable ${source.role === "base" ? "base" : ""}`}
+        className="fs-card clickable"
         key={source.id}
         role="button"
         tabIndex={0}
@@ -560,7 +556,6 @@ export function ProjectPage({
           <span className="fs-card-ext">
             {source.name.includes(".") ? source.name.split(".").pop()?.toUpperCase() : "FILE"}
           </span>
-          {isRequirement && source.role === "base" && <span className="fs-card-role">Base</span>}
           <button
             type="button"
             className="fs-card-del"
@@ -617,6 +612,36 @@ export function ProjectPage({
           )}
         </div>
       </div>
+    );
+  }
+
+  function renderGroup(category: DocumentCategory) {
+    const group = filteredSources.filter((source) => (source.category ?? "requirements") === category);
+    return (
+      <section
+        className="fs-list"
+        aria-label={CATEGORY_LABELS[category]}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          addFiles(e.dataTransfer.files, category);
+        }}
+      >
+        <h3 className="fs-list-title">
+          {CATEGORY_LABELS[category]} <b>{group.length}</b>
+        </h3>
+        {category === "supporting" && (
+          <p className="fs-list-note">
+            Policies, business rules and API descriptions. They feed matching, but a supporting document never defines functional requirements.
+          </p>
+        )}
+        {group.length ? (
+          <div className="fs-grid">{group.map(renderCard)}</div>
+        ) : (
+          <p className="fs-list-note">{`No ${CATEGORY_LABELS[category].toLowerCase()} yet.`}</p>
+        )}
+      </section>
     );
   }
 
@@ -694,43 +719,39 @@ export function ProjectPage({
             >
               <FolderSvg className="kb-btn-svg" />
             </button>
-            {(expert === "academic" || expert === "requirement") && (
+            {expert === "academic" && (
               <button
                 type="button"
                 role="tab"
-                aria-label={expert === "academic" ? "Mind Map" : "Requirement map"}
+                aria-label="Mind Map"
                 aria-selected={activeView === "map"}
                 className={`kb-btn ${activeView === "map" ? "active" : ""}`}
                 onClick={() => switchView("map")}
-                title={expert === "academic" ? "Mind Map" : "Requirement map"}
+                title="Mind Map"
               >
-                {expert === "academic" ? <MapSvg className="kb-btn-svg" /> : <GraphSvg className="kb-btn-svg" />}
+                <MapSvg className="kb-btn-svg" />
               </button>
             )}
             {expert === "requirement" && (
               <button
                 type="button"
                 role="tab"
-                aria-label="History"
-                aria-selected={activeView === "history"}
-                className={`kb-btn ${activeView === "history" ? "active" : ""}`}
-                onClick={() => switchView("history")}
-                title="History"
+                aria-label="Functional requirements"
+                aria-selected={activeView === "frs"}
+                className={`kb-btn ${activeView === "frs" ? "active" : ""}`}
+                onClick={() => switchView("frs")}
+                title="Functional requirements"
               >
-                <ClockSvg className="kb-btn-svg" />
+                <SparkSvg className="kb-btn-svg" />
               </button>
             )}
           </div>
         </section>
 
-        {activeView === "history" ? (
-          <RequirementHistoryPanel projectId={project.id} title={title} />
-        ) : activeView === "map" ? (
-          expert === "requirement" ? (
-            <RequirementMapPanel projectId={project.id} title={title} onOpenSettings={() => setShowSettings(true)} />
-          ) : (
-            <MindMapPanel projectId={project.id} title={title} onOpenSettings={() => setShowSettings(true)} />
-          )
+        {activeView === "frs" ? (
+          <FrPanel projectId={project.id} title={title} />
+        ) : activeView === "map" && expert === "academic" ? (
+          <MindMapPanel projectId={project.id} title={title} onOpenSettings={() => setShowSettings(true)} />
         ) : activeView === "chat" ? (
           <>
             <section className="project-panel chat-panel">
@@ -740,11 +761,6 @@ export function ProjectPage({
                   {EXPERTS[expert]?.label} Mode
                 </span>
               </PanelHeader>
-              {expertError && (
-                <div className="study-error chat-banner" role="alert">
-                  {expertError}
-                </div>
-              )}
               <div
                 ref={chatContentRef}
                 className={`chat-content ${messages.length ? "has-messages" : ""}`}
@@ -785,7 +801,7 @@ export function ProjectPage({
                                   <button
                                     type="button"
                                     className={`chat-req ${ref.kind}`}
-                                    title={`${ref.feature ? `${ref.feature} · ` : ""}${ref.filename}`}
+                                    title={ref.filename}
                                     onClick={() => setFocusRequirement({ id: ref.id, nonce: Date.now() })}
                                   >
                                     <code>{ref.code || `#${ref.id}`}</code> {ref.title}
@@ -886,8 +902,8 @@ export function ProjectPage({
                   aria-valuemin={420}
                   aria-valuenow={panelWidths.right}
                   tabIndex={0}
-                  onPointerDown={(event) => startResize("right", event)}
-                  onKeyDown={(event) => resizeWithKeyboard("right", event)}
+                  onPointerDown={(event) => startResize(event)}
+                  onKeyDown={(event) => resizeWithKeyboard(event)}
                 >
                   <span />
                 </div>
@@ -899,11 +915,8 @@ export function ProjectPage({
                     projectId={project.id}
                     refreshKey={sources.filter((source) => source.status === "ready").length}
                     focus={focusRequirement}
-                    onAsk={(question) => {
-                      setMessage(question);
-                      textareaRef.current?.focus();
-                    }}
                     onOpenSettings={() => setShowSettings(true)}
+                    onOpenFrs={() => switchView("frs")}
                   />
                 ) : (
                   <ExpertPlaceholder expert={expert} />
@@ -920,13 +933,20 @@ export function ProjectPage({
                   className="fs-add-btn"
                   onClick={() => fileInput.current?.click()}
                 >
-                  Add files
+                  {isRequirement ? "Add requirement files" : "Add files"}
                 </button>
                 {isRequirement && (
+                  <button
+                    type="button"
+                    className="fs-add-btn fs-add-btn-alt"
+                    onClick={() => supportingInput.current?.click()}
+                  >
+                    Add supporting files
+                  </button>
+                )}
+                {isRequirement && (
                   <span className="fs-toolbar-hint">
-                    {hasBase
-                      ? `Files added now are reviewed against the base${laterCount ? ` · ${laterCount} added since version 1` : ""}.`
-                      : "Files added now form the base requirement set."}
+                    Remove a file when you are done with it. Its FRs and rules stay until you ask for them to go.
                   </span>
                 )}
               </div>
@@ -972,13 +992,34 @@ export function ProjectPage({
               }}
               onDrop={(e) => {
                 e.preventDefault();
-                addFiles(e.dataTransfer.files);
+                addFiles(e.dataTransfer.files, "requirements");
               }}
             >
               {sourcesLoading ? (
                 <div className="fs-empty">
                   <p>Loading files from storage...</p>
                 </div>
+              ) : isRequirement ? (
+                sources.length ? (
+                  filteredSources.length ? (
+                    <>
+                      {renderGroup("requirements")}
+                      {renderGroup("supporting")}
+                    </>
+                  ) : (
+                    <div className="fs-empty">
+                      <p>No files match “{sourceQuery}”</p>
+                    </div>
+                  )
+                ) : (
+                  <div className="fs-empty">
+                    <p>No activated documents yet. Add files to start.</p>
+                    <p className="fs-empty-hint">
+                      Upload the user requirement document (URS/SRS) as a requirement document — its requirements become
+                      version 1. Supporting documents (policy, interface, API) feed matching without defining requirements.
+                    </p>
+                  </div>
+                )
               ) : filteredSources.length ? (
                 <section className="fs-list" aria-label="Activated documents">
                   <h3 className="fs-list-title">
@@ -991,14 +1032,7 @@ export function ProjectPage({
                   {sources.length ? (
                     <p>No files match “{sourceQuery}”</p>
                   ) : (
-                    <>
-                      <p>No activated documents yet. Add files to start.</p>
-                      {isRequirement && (
-                        <p className="fs-empty-hint">
-                          For a requirement project, start with the user requirement document (URS). Its requirements become version 1; files added later are reviewed against it.
-                        </p>
-                      )}
-                    </>
+                    <p>No activated documents yet. Add files to start.</p>
                   )}
                 </div>
               )}
@@ -1025,7 +1059,15 @@ export function ProjectPage({
         type="file"
         multiple
         accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.md,.markdown,.txt"
-        onChange={(event) => addFiles(event.target.files)}
+        onChange={(event) => addFiles(event.target.files, "requirements")}
+      />
+      <input
+        ref={supportingInput}
+        className="hidden-file"
+        type="file"
+        multiple
+        accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.md,.markdown,.txt"
+        onChange={(event) => addFiles(event.target.files, "supporting")}
       />
     </main>
   );

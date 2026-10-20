@@ -1,7 +1,6 @@
 import io
-import pytest
 
-from app.services.summary_service import generate_document_summary, _extractive_summary
+from app.services.summary_service import _extractive_summary
 
 
 def test_extractive_summary():

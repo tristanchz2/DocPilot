@@ -242,6 +242,61 @@ def link_model(monkeypatch):
     return model
 
 
+class FakeRuleModel:
+    """Fake triage + FR<->rule judgement model used by the matching LangGraph workflow."""
+
+    GLOBAL_TERMS = ("encrypt", "gdpr", "personally identifiable", "audit trail")
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        if "applies to every functional requirement" in system:
+            return self.triage(user)
+        return self.judge(user)
+
+    def triage(self, prompt: str) -> str:
+        verdicts = []
+        for match in re.finditer(r'<rule id="(\d+)"[^>]*>\n(.*?)\n</rule>', prompt, re.S):
+            rule_id, text = int(match.group(1)), match.group(2)
+            if any(term in text.casefold() for term in self.GLOBAL_TERMS):
+                verdicts.append({"id": rule_id, "scope": "global", "why": "Applies across the project."})
+            else:
+                verdicts.append({"id": rule_id, "scope": "scoped", "why": "Concerns one capability."})
+        return json.dumps({"rules": verdicts})
+
+    def judge(self, prompt: str) -> str:
+        fr_text = re.search(r"<functional_requirement[^>]*>\n(.*?)\n</functional_requirement>", prompt, re.S).group(1)
+        fr_terms = set(re.findall(r"[a-z]{5,}", fr_text.casefold()))
+        rules = []
+        for match in re.finditer(r'<rule id="(\d+)"[^>]*>(.*?)</rule>', prompt, re.S):
+            rule_id, text = int(match.group(1)), match.group(2)
+            terms = set(re.findall(r"[a-z]{5,}", text.casefold()))
+            relevant = bool(fr_terms & terms)
+            strength = "must" if ("shall" in text.casefold() or "must" in text.casefold()) else "should"
+            rules.append({"id": rule_id, "relevant": relevant, "strength": strength,
+                          "why": "Shares a key term with the requirement." if relevant else ""})
+        return json.dumps({"rules": rules})
+
+
+@pytest.fixture(autouse=True)
+def rule_model(monkeypatch):
+    model = FakeRuleModel()
+    monkeypatch.setattr("app.services.requirement_rule_service.chat_complete", model)
+    from app.services import analysis_service
+
+    analysis_service.RULE_MATCHING.clear()
+    analysis_service.RULE_ERRORS.clear()
+    return model
+
+
 class FakeAskModel:
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -289,36 +344,6 @@ class FakeChartModel:
 def chart_model(monkeypatch):
     model = FakeChartModel()
     monkeypatch.setattr("app.services.chart_service.chat_complete", model)
-    return model
-
-
-def questions_from_prompt(prompt: str) -> str:
-    match = re.search(r"^- (\S+) \[[^\]]+\]: .*\n  issue: Uses words that can't be tested: ([^,\n]+)", prompt, re.M)
-    if match:
-        code, word = match.group(1), match.group(2).strip()
-        return json.dumps({"questions": [{"question": f"What does {word} mean for {code}?", "about": code, "why": "Sets a measurable target."}]})
-    return json.dumps({"questions": [{"question": "What is missing?", "about": "", "why": ""}]})
-
-
-class FakeQuestionModel:
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-        self.replies: list[str] = []
-        self.error: str | None = None
-
-    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
-        self.calls.append(user)
-        if self.error:
-            raise RuntimeError(self.error)
-        if self.replies:
-            return self.replies.pop(0)
-        return questions_from_prompt(user)
-
-
-@pytest.fixture(autouse=True)
-def question_model(monkeypatch):
-    model = FakeQuestionModel()
-    monkeypatch.setattr("app.services.requirement_quality_service.chat_complete", model)
     return model
 
 
@@ -478,6 +503,62 @@ def review_model(monkeypatch):
 @pytest.fixture()
 def mailbox():
     return []
+
+
+@pytest.fixture()
+def fr_factory():
+    """Insert confirmed functional requirements straight into the database.
+
+    Documents now yield FR drafts that a human confirms; tests that need a *confirmed*
+    FR without exercising extraction use this helper, which then runs relation and rule
+    analysis the way the confirm endpoint would. Pass ``confirm=False`` to keep a draft.
+    """
+    import app.database as db
+    from app.services.requirement_link_service import analyse_links, sync_fr_rule_conflicts
+    from app.services.requirement_rule_service import match_rules
+
+    def make(client, project_id, items, confirm=True):
+        with db.connect() as connection:
+            user_id = connection.execute(
+                "SELECT user_id FROM projects WHERE id = %s", (project_id,)
+            ).fetchone()["user_id"]
+        settings = db.get_user_settings(user_id)
+        created = []
+        ids = []
+        with db.connect() as connection:
+            position = connection.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 AS next FROM requirements WHERE project_id = %s",
+                (project_id,),
+            ).fetchone()["next"]
+            for offset, item in enumerate(items):
+                payload = {"text": item} if isinstance(item, str) else item
+                text = payload["text"]
+                record = connection.execute(
+                    """INSERT INTO requirements
+                         (project_id, document_id, source, code, title, text, kind, priority, feature, position, confirmed_at)
+                       VALUES (%s, NULL, 'manual', %s, %s, %s, 'functional', %s, %s, %s,
+                               CASE WHEN %s THEN CURRENT_TIMESTAMP ELSE NULL END)
+                       RETURNING id, code, title, text, kind, priority, feature, confirmed_at, created_at""",
+                    (
+                        project_id,
+                        payload.get("code", ""),
+                        payload.get("title") or text[:120].rstrip(" .,;:"),
+                        text,
+                        payload.get("priority", ""),
+                        payload.get("feature", ""),
+                        position + offset,
+                        confirm,
+                    ),
+                ).fetchone()
+                ids.append(record["id"])
+                created.append({**record, "project_id": project_id, "source": "manual", "status": "active", "rule_count": 0})
+        if confirm and ids:
+            analyse_links(project_id, user_id, settings, only_ids=ids)
+            match_rules(project_id, user_id, settings)
+            sync_fr_rule_conflicts(project_id)
+        return created
+
+    return make
 
 
 @pytest.fixture()
