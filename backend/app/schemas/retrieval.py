@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 
 class RetrievalQueryRequest(BaseModel):
     query: str = Field(..., description="User query text")
-    top_k: int = Field(5, ge=1, le=50, description="Number of top chunks to retrieve")
+    top_k: int = Field(5, ge=3, le=50, description="Number of top chunks to retrieve")
     rrf_k: int = Field(60, ge=1, le=200, description="RRF rank constant k (default 60)")
     dense_weight: float = Field(1.0, ge=0.0, description="Weight factor for vector search")
     sparse_weight: float = Field(1.0, ge=0.0, description="Weight factor for keyword FTS search")

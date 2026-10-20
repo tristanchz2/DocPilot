@@ -1,8 +1,19 @@
 """Real database integration; run only with the isolated tests/conftest.py DB."""
 import io
 import json
+import pytest
+
+import pytest
 
 from app import database as db
+
+
+@pytest.fixture(autouse=True)
+def offline_verification_model(monkeypatch):
+    monkeypatch.setattr("app.agents.verification.invoke_model", lambda *args: {
+        "role": "assistant", "content": json.dumps({
+            "classification": "supported", "explanation": "The sources support the answer.",
+        })})
 
 
 def tool_call(name, args):
@@ -97,4 +108,5 @@ def test_requirement_agent_lists_rules_for_a_functional_requirement(signed_in, m
     assert response.status_code == 200, response.text
     assert response.json()["expert"] == "requirement"
     assert response.json()["answer_path"] == "agent"
+    assert "verification" in response.json()
     assert "NFR1" in [rule["code"] for rule in observed[0]["rules"]]

@@ -89,7 +89,7 @@ Leader election occurs when heartbeats time out. Log replication guarantees cons
     # 5. Test Dense Retrieval mode
     res_dense = signed_in.post(
         f"/api/projects/{project_id}/retrieval",
-        json={"query": "atomic particles physics", "top_k": 2, "mode": "dense"},
+        json={"query": "atomic particles physics", "top_k": 3, "mode": "dense"},
     )
     assert res_dense.status_code == 200
     assert res_dense.json()["success"] is True

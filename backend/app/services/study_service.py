@@ -1,11 +1,14 @@
 import logging
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from pydantic import BaseModel, Field, ValidationError
 
 from ..database import (
+    list_project_documents,
+    get_document_chunks,
+    save_document_concepts,
     create_study_items,
     get_concept_passages,
     list_study_texts,
@@ -37,6 +40,7 @@ FLASHCARD_SYSTEM = """You write flashcards that help a student learn course mate
 {"items": [{"concept_id": 12, "front": "...", "back": "...", "sources": [345]}]}
 
 Rules:
+- Write all questions and answers in English only, regardless of the source language.
 - Make exactly the requested number of cards for every concept.
 - front: a question or prompt of at most 300 characters. back: the answer in at most 600 characters, using only what the passages say.
 - sources: the ids of the passages the back is taken from. Use only the passage ids given for that concept. Every card needs at least one source.
@@ -46,6 +50,7 @@ QUIZ_SYSTEM = """You write multiple-choice quiz questions that test a student on
 {"items": [{"concept_id": 12, "question": "...", "options": ["...", "...", "...", "..."], "answer": 0, "explanation": "...", "sources": [345]}]}
 
 Rules:
+- Write all questions, options and explanations in English only, regardless of the source language.
 - Make exactly the requested number of questions for every concept.
 - question: at most 300 characters. options: exactly 4 distinct options of at most 200 characters each; one is correct and the others are plausible but wrong according to the passages.
 - answer: the index of the correct option, starting at 0. explanation: at most 600 characters saying why, using only what the passages say.
@@ -56,6 +61,8 @@ VERIFY_SYSTEM = """You check study material against the passages it was made fro
 {"items": [{"index": 0, "supported": true, "reason": "..."}]}
 
 Rules:
+- Write reasons in English only, translating source information when necessary.
+- Evaluate meaning across languages: a faithful English translation or paraphrase of a non-English passage is supported. Do not reject an answer merely because its wording or language differs from the passage.
 - An item is supported only if the passages state or directly imply its answer. For a quiz question the marked answer must be correct according to the passages and every other option must be wrong according to them. For a flashcard the back must be correct according to the passages.
 - reason: one sentence of at most 240 characters that quotes or paraphrases the passage. For an unsupported item, say what the passages actually say.
 - Judge every item by its index. Use only the passages given, never outside knowledge."""
@@ -322,7 +329,7 @@ def verify_items(
         else:
             dropped += 1
             logger.info("Dropped unsupported %s for concept %s: %s", kind, item["concept_id"], verdict[1])
-    return kept, dropped, True
+    return kept, dropped, len(verdicts) == len(items)
 
 
 def prepare_study_items(
@@ -365,26 +372,55 @@ def prepare_study_items(
     dropped = 0
     checked = verification_enabled()
     for number, batch in enumerate(batches, start=1):
+        target = min(per_concept * len(batch), count - sum(len(rows) for rows in produced.values()))
+        if target <= 0:
+            break
         by_id = {brief.id: brief for brief in batch}
-        try:
-            items = ask_json(
-                system,
-                build_prompt(kind, per_concept, batch),
-                user_settings,
-                lambda reply: parse_reply(kind, reply, by_id, taken),
-                complete=complete,
-                timeout=CALL_TIMEOUT_SECONDS,
-                part=number,
-                total=len(batches),
-                what=kind,
-            )
-        except JsonReplyError as exc:
-            raise StudyGenerationError(str(exc)) from None
-        if items and verification_enabled():
-            items, dropped_here, batch_checked = verify_items(kind, items, by_id, user_settings, complete, number, len(batches))
-            dropped += dropped_here
-            checked = checked and batch_checked
-        for item in items:
+        prompt = build_prompt(kind, per_concept, batch)
+        accepted = []
+        for attempt in range(2):
+            # Rejected drafts must not prevent a corrected answer to the same
+            # question from being considered on the recovery attempt.
+            attempt_taken = {key: set(values) for key, values in taken.items()}
+            try:
+                items = ask_json(
+                    system, prompt, user_settings,
+                    lambda reply: parse_reply(kind, reply, by_id, attempt_taken),
+                    complete=complete, timeout=CALL_TIMEOUT_SECONDS,
+                    part=number, total=len(batches), what=kind,
+                )
+            except RuntimeError as exc:
+                if accepted:
+                    logger.warning("Study refill failed; retaining %d accepted items: %s", len(accepted), exc)
+                    break
+                raise StudyGenerationError(str(exc)) from None
+            if items and verification_enabled():
+                items, dropped_here, batch_checked = verify_items(kind, items, by_id, user_settings, complete, number, len(batches))
+                dropped += dropped_here
+                checked = checked and batch_checked
+            if items:
+                for item in items:
+                    payload = item["payload"]
+                    taken[item["concept_id"]].add(text_key(payload.get("front") or payload.get("question") or ""))
+                accepted.extend(items)
+            if len(accepted) >= target:
+                break
+            if attempt == 0:
+                remaining = target - len(accepted)
+                refill_briefs = [replace(brief, existing=[*brief.existing, *[
+                    item["payload"].get("front") or item["payload"].get("question") or ""
+                    for item in accepted if item["concept_id"] == brief.id
+                ]]) for brief in batch]
+                prompt = build_prompt(kind, math.ceil(remaining / len(batch)), refill_briefs) + (
+                    f"\n\nThe previous attempt left {remaining} slots unfilled. "
+                    f"Generate {remaining} additional {noun(kind, remaining)} in total across these concepts. "
+                    "Do not repeat the existing or already accepted questions listed above. "
+                    "Use simple facts explicitly stated in the passages. Translate them faithfully into English "
+                    "without adding claims. Cite the exact passage IDs, not chunk indices or concept IDs. "
+                    "For quizzes, ensure exactly one option is supported and the others are clearly incorrect. "
+                    "Return the additional items in the required JSON shape."
+                )
+        for item in accepted[:target]:
             produced[item["concept_id"]].append(item)
 
     chosen = []
@@ -395,8 +431,8 @@ def prepare_study_items(
     if not chosen:
         if dropped:
             raise StudyGenerationError(
-                f"All {dropped} generated {noun(kind, dropped)} were dropped because the passages didn't support their answers. "
-                "Try again, or choose a stronger chat model in Settings."
+                f"No supported {noun(kind, 2)} could be generated after two attempts. "
+                f"Verification rejected {dropped} drafts. Try another concept or add more detailed source material."
             )
         raise StudyGenerationError(
             f"The chat model didn't produce any usable {noun(kind, 2)} for these concepts. "
@@ -407,7 +443,33 @@ def prepare_study_items(
     return Prepared(items=chosen, dropped=dropped, checked=checked, passages=list(source_passages.values()))
 
 
+def recover_study_concepts(project_id, user_id, user_settings):
+    """Repair legacy ready documents with missing concepts, using existing chunks."""
+    from .concept_service import extract_concepts
+    configured, problem = check_llm_configured(user_settings)
+    if not configured:
+        raise StudyGenerationError(problem)
+    for document in list_project_documents(project_id, user_id):
+        if document["status"] != "ready" or document["processing_stage"] != "completed":
+            continue
+        chunks = get_document_chunks(document["id"], user_id)
+        if not chunks:
+            continue
+        extracted = extract_concepts([chunk["content"] for chunk in chunks], user_settings)
+        if not extracted:
+            raise StudyGenerationError("The model did not return usable study concepts from the completed file. Retry generation or choose a stronger chat model in Settings.")
+        save_document_concepts(project_id, document["id"], [
+            {"name": concept.name, "name_key": concept.key, "description": concept.description,
+             "chunk_ids": [chunks[index]["id"] for index in sorted(concept.chunk_indices)]}
+            for concept in extracted
+        ], expected_version=document["updated_at"])
+        if extracted:
+            return
+
+
 def generate_study_items(project_id, user_id, kind, concept_ids, count, user_settings, complete=None) -> Generated:
+    if not concept_ids and not study_progress(project_id, user_id):
+        recover_study_concepts(project_id, user_id, user_settings)
     prepared = prepare_study_items(project_id, user_id, kind, concept_ids, count, user_settings, complete)
     return Generated(item_ids=create_study_items(project_id, kind, prepared.items),
                      dropped=prepared.dropped, checked=prepared.checked)

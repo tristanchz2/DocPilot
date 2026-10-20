@@ -22,13 +22,15 @@ const KINDS: { kind: StudyKind; label: string; singular: string; plural: string 
   { kind: "quiz", label: "Quiz", singular: "question", plural: "questions" },
 ];
 
-function describeGeneration(result: StudyGenerateResult, entry: (typeof KINDS)[number]) {
+function describeGeneration(result: StudyGenerateResult, entry: (typeof KINDS)[number], requested: number) {
   const made = `${result.items.length} ${result.items.length === 1 ? entry.singular : entry.plural} added`;
-  if (!result.checked) return `${made}. They couldn't be checked against the source passages this time.`;
+  const shortfall = result.items.length < requested
+    ? ` Requested ${requested}; ${requested - result.items.length} could not be produced after retrying. Try another concept or add more source material.` : "";
+  if (!result.checked) return `${made}. They couldn't be checked against the source passages this time.${shortfall}`;
   if (result.dropped) {
-    return `${made}. ${result.dropped} ${result.dropped === 1 ? "was" : "were"} dropped because the source passages didn't support the answer.`;
+    return `${made}. ${result.dropped} ${result.dropped === 1 ? "was" : "were"} dropped because the source passages didn't support the answer.${shortfall}`;
   }
-  return `${made}, each checked against its source passages.`;
+  return `${made}, each checked against its source passages.${shortfall}`;
 }
 
 
@@ -107,12 +109,14 @@ export function StudyPanel({
   embedded = false,
   onOpenSettings,
   onActivity,
+  sourceRevision,
 }: {
   projectId: number;
   conceptId?: number;
   embedded?: boolean;
   onOpenSettings?: () => void;
   onActivity?: () => void;
+  sourceRevision?: string;
 }) {
   const [viewMode, setViewMode] = React.useState<ViewMode>("hub");
   const [kind, setKind] = React.useState<StudyKind>("flashcard");
@@ -123,8 +127,16 @@ export function StudyPanel({
   const [generating, setGenerating] = React.useState(false);
   const [count, setCount] = React.useState(5);
   const [error, setError] = React.useState("");
+  const [loadError, setLoadError] = React.useState("");
   const [notice, setNotice] = React.useState<{ text: string; warn: boolean } | null>(null);
   const { confirm, dialog } = useAskDialog();
+  const generationView = React.useRef({ kind, viewMode, projectId, conceptId });
+  generationView.current = { kind, viewMode, projectId, conceptId };
+
+  React.useEffect(() => {
+    setError("");
+    setNotice(null);
+  }, [kind, viewMode, conceptId]);
 
   const loadProgress = React.useCallback(async () => {
     try {
@@ -143,6 +155,7 @@ export function StudyPanel({
     if (!projectId) return;
     let cancelled = false;
     setLoading(true);
+    setLoadError("");
     setError("");
     Promise.all([
       apiRequest<StudyItem[]>(`/api/projects/${projectId}/study/items`),
@@ -154,7 +167,7 @@ export function StudyPanel({
         setProgress(loadedProgress);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Couldn't load your study material.");
+        if (!cancelled) setLoadError(err instanceof Error ? err.message : "Couldn't load your study material.");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -162,9 +175,15 @@ export function StudyPanel({
     return () => {
       cancelled = true;
     };
-  }, [projectId]);
+  }, [projectId, sourceRevision]);
 
-  async function generate(conceptIds?: number[]) {
+  async function generate(conceptIds?: number[], requestedKind: StudyKind = kind) {
+    const origin = { ...generationView.current, kind: requestedKind, viewMode: "detail" };
+    const isCurrentView = () => {
+      const current = generationView.current;
+      return current.kind === origin.kind && current.viewMode === origin.viewMode
+        && current.projectId === origin.projectId && current.conceptId === origin.conceptId;
+    };
     setGenerating(true);
     setError("");
     setNotice(null);
@@ -172,10 +191,12 @@ export function StudyPanel({
     try {
       const result = await apiRequest<StudyGenerateResult>(`/api/projects/${projectId}/study/generate`, {
         method: "POST",
-        body: JSON.stringify(scope ? { kind, count, concept_ids: scope } : { kind, count }),
+        body: JSON.stringify(scope ? { kind: requestedKind, count, concept_ids: scope } : { kind: requestedKind, count }),
       });
+      if (generationView.current.projectId !== origin.projectId) return;
       setItems((current) => [...result.items, ...current]);
-      setNotice({ text: describeGeneration(result, active), warn: !result.checked || result.dropped > 0 });
+      if (!isCurrentView()) return;
+      setNotice({ text: describeGeneration(result, KINDS.find((entry) => entry.kind === requestedKind)!, count), warn: !result.checked || result.dropped > 0 || result.items.length < count });
       if (result.items.length > 0) {
         setActiveSet({
           id: `new-${Date.now()}`,
@@ -185,7 +206,7 @@ export function StudyPanel({
       }
       changed();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't generate study material.");
+      if (isCurrentView()) setError(err instanceof Error ? err.message : "Couldn't generate study material.");
     } finally {
       setGenerating(false);
     }
@@ -279,6 +300,7 @@ export function StudyPanel({
 
   const hubContent = (
     <div className="study-hub-body">
+      {loadError && <div className="study-error" role="alert">{loadError}</div>}
       <div className="study-hub-concept-info">
         <div className="study-hub-concept-badge">
           <span>{scopedProgress.length} {scopedProgress.length === 1 ? "Concept" : "Concepts"}</span>
@@ -303,7 +325,7 @@ export function StudyPanel({
                 setKind("flashcard");
                 setActiveSet(null);
                 setViewMode("detail");
-                generate([row.concept_id]);
+                generate([row.concept_id], "flashcard");
               }}
             >
               {row.name}
@@ -392,9 +414,9 @@ export function StudyPanel({
         </div>
       )}
 
-      {error && (
+      {(error || loadError) && (
         <div className="study-error" role="alert">
-          {error}
+          {error || loadError}
           {needsSettings && onOpenSettings && (
             <button type="button" className="chat-fix-btn" onClick={onOpenSettings}>
               <GearSvg /> Configure LLM in Settings
@@ -449,13 +471,17 @@ export function StudyPanel({
               type="button"
               className={`study-generate ${generating ? "is-busy" : ""}`}
               onClick={() => generate()}
-              disabled={generating || !scopedProgress.length}
+              disabled={generating || loading}
               aria-busy={generating}
             >
               {generating ? "Generating…" : `Generate ${count} ${active.plural}`}
             </button>
             <CountPicker value={count} onChange={setCount} disabled={generating} />
           </div>
+
+          {!scopedProgress.length && <p className="study-summary" role="status">
+            No study concepts are available yet. Generate will try to extract them from completed files first. If a file failed processing, retry it in Files.
+          </p>}
 
           {batches.length === 0 && starredItems.length === 0 ? (
             <div className="studio-empty">

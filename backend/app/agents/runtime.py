@@ -13,11 +13,12 @@ from .experts import EXPERTS
 from .graph import build_agent
 from .nodes import execute_tools
 from .tools import make_tools
+from .verification import verify_answer
 
 logger = logging.getLogger(__name__)
 
 
-def execute_agent_chat(project_id, user_id, query, history=None, top_k=4, mode="hybrid"):
+def execute_agent_chat(project_id, user_id, query, history=None, top_k=3, mode="hybrid"):
     project = db.find_project_by_id(project_id, user_id)
     if not project:
         raise RuntimeError("Project not found.")
@@ -28,6 +29,7 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=4, mode="
     ready, problem = check_llm_configured(settings)
     if not ready:
         raise RuntimeError(f"LLM not configured: {problem}")
+    top_k = max(3, min(20, top_k))
     ctx = AgentContext(project_id, user_id, expert.name, settings, AgentConfig.load(), top_k, mode)
     # Client system messages never become trusted instructions.
     messages = [{"role": "system", "content": expert.instruction}]
@@ -53,11 +55,11 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=4, mode="
         graph = build_agent(ctx, tools)
         result = graph.invoke({"messages": messages, "rounds": 0},
                               {"recursion_limit": ctx.config.max_rounds * 2 + 2})
+        answer, verification = verify_answer(ctx, tools, query, result)
         with progress_step("validate-sources", "validation"):
             ctx.validate_sources()
-        answer = result["messages"][-1]["content"]
         return ChatResponse(answer=answer, sources=list(ctx.sources.values()),
-                            requirements=ctx.cited_requirements(answer),
+                            requirements=ctx.cited_requirements(answer), verification=verification,
                             model=settings["chat_model"], provider=settings["chat_provider"],
                             answer_path="agent", expert=expert.name)
     finally:

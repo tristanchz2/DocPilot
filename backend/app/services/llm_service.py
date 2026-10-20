@@ -322,7 +322,7 @@ def test_chat_connection(payload: TestChatRequest) -> dict:
     return {"success": False, "status": "failed", "message": f"Unsupported provider: {provider}", "raw_output": f"Unsupported provider: {provider}"}
 
 
-def chat_complete(system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+def chat_complete(system: str, user: str, user_settings: dict | None, timeout: float = 180, *, context_tokens: int | None = None, max_output_tokens: int | None = None) -> str:
     settings = user_settings or {}
     provider = (settings.get("chat_provider") or "ollama").strip().lower()
     base_url = (settings.get("chat_base_url") or "http://localhost:11434").strip().rstrip("/")
@@ -333,6 +333,10 @@ def chat_complete(system: str, user: str, user_settings: dict | None, timeout: f
     if provider == "ollama":
         url = f"{base_url}/api/chat"
         body = {"model": model, "messages": messages, "stream": False, "options": {"temperature": 0}}
+        if context_tokens is not None:
+            body["options"]["num_ctx"] = context_tokens
+        if max_output_tokens is not None:
+            body["options"]["num_predict"] = max_output_tokens
         context = None
     elif provider in ("openai", "custom", "online"):
         api_key = (settings.get("chat_api_key") or os.environ.get("OPENAI_API_KEY", "")).strip()
@@ -340,6 +344,8 @@ def chat_complete(system: str, user: str, user_settings: dict | None, timeout: f
             raise RuntimeError("The online chat model has no API key. Add one in Settings.")
         url = openai_compatible_url(base_url, "chat/completions")
         body = {"model": model, "messages": messages, "temperature": 0}
+        if max_output_tokens is not None:
+            body["max_tokens"] = max_output_tokens
         headers["Authorization"] = f"Bearer {api_key}"
         context = get_ssl_context()
     else:
@@ -373,9 +379,13 @@ def chat_complete(system: str, user: str, user_settings: dict | None, timeout: f
         raise RuntimeError(f"The chat model at {base_url} sent a reply that isn't JSON.") from None
 
     if provider == "ollama":
+        if max_output_tokens is not None and payload.get("done_reason") == "length":
+            raise RuntimeError("The chat model output was truncated. Retry with less source material.")
         text = (payload.get("message") or {}).get("content", "")
     else:
         choices = payload.get("choices") or [{}]
+        if max_output_tokens is not None and choices[0].get("finish_reason") == "length":
+            raise RuntimeError("The chat model output was truncated. Retry with less source material.")
         text = (choices[0].get("message") or {}).get("content", "")
     if not text.strip():
         llm_trace.log_failure(started, provider, model, "empty reply")

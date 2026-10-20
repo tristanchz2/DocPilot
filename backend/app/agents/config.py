@@ -21,6 +21,9 @@ class AgentConfig:
     max_output_tokens: int = 16000
     tool_result_bytes: int = 18000
     total_seconds: int = 180
+    verification_rounds: int = 4
+    verification_tools: int = 6
+    verification_revisions: int = 3
     limits: ModelLimits = field(default_factory=lambda: ModelLimits(32768, 2048, 45))
 
     @classmethod
@@ -38,6 +41,9 @@ class AgentConfig:
         if output + 512 >= context:
             raise RuntimeError("AGENT_CONTEXT_UNITS must exceed output and safety reserves.")
         return cls(
+            verification_rounds=number("VERIFICATION_MAX_ROUNDS", 4, 1, 6),
+            verification_tools=number("VERIFICATION_MAX_TOOL_CALLS", 6, 0, 12),
+            verification_revisions=number("VERIFICATION_MAX_REVISIONS", 3, 0, 3),
             max_rounds=number("AGENT_MAX_ROUNDS", 6, 1, 12),
             max_tools=number("AGENT_MAX_TOOL_CALLS", 8, 1, 24),
             total_seconds=number("AGENT_TIMEOUT_SECONDS", 180, 10, 180),

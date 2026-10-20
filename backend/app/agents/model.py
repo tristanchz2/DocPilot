@@ -1,18 +1,36 @@
 """Native OpenAI-compatible / Ollama tool calling over existing cancellable HTTP."""
 import json
+import logging
 import uuid
+import logging
 
 from ..services.cancellable_chat_service import CURRENT_TRANSPORT
+
+logger = logging.getLogger(__name__)
+
+
+class AgentResponseError(RuntimeError):
+    """Invalid model output, distinct from transport/access/cancellation failures."""
+
+
+class AgentResponseTruncated(AgentResponseError):
+    pass
 
 
 def parse_completion(payload, provider):
     try:
         if provider == "ollama":
+            if payload.get("done_reason") == "length":
+                logger.warning("Agent output truncated (provider=%s, reason=length)", provider)
+                raise AgentResponseTruncated("Model output reached its token limit. Please request a shorter response.")
             if payload.get("done") is not True or payload.get("done_reason") != "stop":
                 raise ValueError()
             message = payload["message"]
         else:
             choice = payload["choices"][0]
+            if choice.get("finish_reason") == "length":
+                logger.warning("Agent output truncated (provider=%s, reason=length)", provider)
+                raise AgentResponseTruncated("Model output reached its token limit. Please request a shorter response.")
             message = choice["message"]
             reason = "tool_calls" if message.get("tool_calls") else "stop"
             if choice.get("finish_reason") != reason:
@@ -46,7 +64,17 @@ def parse_completion(payload, provider):
             result["tool_calls"] = calls
         return result
     except (KeyError, IndexError, TypeError, ValueError, AttributeError):
-        raise RuntimeError("Invalid or truncated agent response. Use a model supporting native tool calling.") from None
+        # Metadata only: never log answer/document content or model reasoning.
+        envelope = payload if isinstance(payload, dict) else {}
+        raw_message = envelope.get("message") if provider == "ollama" else None
+        raw_message = raw_message if isinstance(raw_message, dict) else {}
+        logger.warning(
+            "Agent returned invalid response structure (provider=%s, done=%s, done_reason=%s, "
+            "content_chars=%s, has_tools=%s)",
+            provider, envelope.get("done"), envelope.get("done_reason"),
+            len(str(raw_message.get("content") or "")), bool(raw_message.get("tool_calls")),
+        )
+        raise AgentResponseError("The model returned an empty or malformed response. Please retry.") from None
 
 
 def wire_messages(messages, provider):

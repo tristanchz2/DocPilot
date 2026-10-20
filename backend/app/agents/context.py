@@ -11,6 +11,10 @@ from ..services.cancellable_chat_service import CURRENT_TRANSPORT
 from .config import AgentConfig
 
 
+class AgentBudgetExceeded(RuntimeError):
+    """Recoverable admission exhaustion; access and cancellation still fail closed."""
+
+
 @dataclass
 class AgentContext:
     project_id: int
@@ -18,7 +22,7 @@ class AgentContext:
     expert: str
     settings: dict
     config: AgentConfig
-    top_k: int = 4
+    top_k: int = 3
     mode: str = "hybrid"
     started: float = field(default_factory=time.monotonic)
     model_calls: int = 0
@@ -108,12 +112,12 @@ class AgentContext:
         encoded = json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False)
         admitted = [{"role": "user", "content": encoded}]
         if not fits_budget(admitted, limits):
-            raise RuntimeError("Agent context budget exceeded. Narrow the question or history.")
+            raise AgentBudgetExceeded("Agent context budget exceeded. Narrow the question or history.")
         size = len(encoded.encode("utf-8")) + 64
         if (self.model_calls >= self.config.max_model_calls
                 or self.input_units + size > self.config.max_input_units
                 or self.output_reserved + limits.max_output_tokens > self.config.max_output_tokens):
-            raise RuntimeError("Agent cumulative model budget exhausted.")
+            raise AgentBudgetExceeded("Agent cumulative model budget exhausted.")
         self.model_calls += 1
         self.input_units += size
         self.output_reserved += limits.max_output_tokens

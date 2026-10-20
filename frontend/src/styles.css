@@ -1134,22 +1134,22 @@ button.fs-card-retry{padding:2px 9px;border:1px solid #fca5a5;border-radius:999p
   font: inherit;
   white-space: normal;
 }
-.chat-markdown :is(h1,h2,h3,h4,h5,h6){ margin: 1em 0 .45em; line-height: 1.35; }
-.chat-markdown h1{ font-size: 1.4em; }
-.chat-markdown h2{ font-size: 1.25em; }
-.chat-markdown :is(h3,h4,h5,h6){ font-size: 1.1em; }
-.chat-markdown :is(ul,ol){ margin: .5em 0 .8em; padding-left: 1.6em; }
-.chat-markdown li + li{ margin-top: .3em; }
-.chat-markdown pre{ max-width: 100%; overflow-x: auto; padding: .8em; background: #e5e8ef; border-radius: 6px; white-space: pre; }
-.chat-markdown code{ font-size: .9em; background: #e5e8ef; border-radius: 3px; padding: .1em .25em; }
-.chat-markdown pre code{ padding: 0; background: transparent; }
-.chat-markdown blockquote{ margin: .8em 0; padding-left: 1em; border-left: 3px solid #b8b2de; }
-.chat-markdown table{ display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: .8em 0; }
-.chat-markdown :is(th,td){ padding: .4em .65em; border: 1px solid #cdd2df; }
-.chat-markdown img{ max-width: 100%; }
-.chat-markdown > :first-child{ margin-top: 0; }
-.chat-markdown > :last-child{ margin-bottom: 0; }
-.chat-message.error p{
+.chat-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 1em 0 .45em; line-height: 1.35; }
+.chat-markdown h1 { font-size: 1.4em; }
+.chat-markdown h2 { font-size: 1.25em; }
+.chat-markdown :is(h3, h4, h5, h6) { font-size: 1.1em; }
+.chat-markdown :is(ul, ol) { margin: .5em 0 .8em; padding-left: 1.6em; }
+.chat-markdown li + li { margin-top: .3em; }
+.chat-markdown pre { max-width: 100%; overflow-x: auto; padding: .8em; background: #e5e8ef; border-radius: 6px; white-space: pre; }
+.chat-markdown code { font-size: .9em; background: #e5e8ef; border-radius: 3px; padding: .1em .25em; }
+.chat-markdown pre code { padding: 0; background: transparent; }
+.chat-markdown blockquote { margin: .8em 0; padding-left: 1em; border-left: 3px solid #b8b2de; }
+.chat-markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: .8em 0; }
+.chat-markdown :is(th, td) { padding: .4em .65em; border: 1px solid #cdd2df; }
+.chat-markdown img { max-width: 100%; }
+.chat-markdown > :first-child { margin-top: 0; }
+.chat-markdown > :last-child { margin-bottom: 0; }
+.chat-message.error > .chat-message-body > p {
   background: #fdf2f2 !important;
   color: #991b1b !important;
   border: 1px solid #fecaca;
@@ -1169,15 +1169,38 @@ button.fs-card-retry{padding:2px 9px;border:1px solid #fca5a5;border-radius:999p
 .chat-fix-btn:hover{
   background: #e0e7ff;
 }
-.agent-steps{ font-size: .75rem; color: #596174; }
-.agent-steps summary{ cursor: pointer; padding: 4px 0; }
-.agent-steps-list{ list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 6px; }
-.agent-steps-list li{ display: flex; justify-content: space-between; gap: 16px; padding: 7px 10px; background: #f5f6fa; border-radius: 6px; overflow-wrap: anywhere; }
-.agent-steps-list small{ white-space: nowrap; }
-.agent-steps-list [data-status="running"] small{ color: #655cc9; }
-.agent-steps-list [data-status="completed"] small{ color: #167346; }
-.agent-steps-list [data-status="failed"] small{ color: #b42318; }
-.chat-generating-indicator{
+.agent-steps { font-size: .75rem; color: #596174; padding: 12px; background: #f7f5ff; border: 1px solid #ddd6fe; border-left: 3px solid #8b7bd8; border-radius: 10px; }
+.chat-section-label { font-size: .8rem; font-weight: 700; line-height: 1.5; }
+.thinking-label { color: #5b479f; font-weight: 700; }
+.thinking-count { font-weight: 400; color: #71628e; }
+.chat-answer { min-width: 0; margin-top: 8px; padding: 14px 16px; background: #f2faf7; border: 1px solid #cce7db; border-left: 3px solid #409879; border-radius: 10px; }
+.answer-label { color: #21694f; margin-bottom: 8px; }
+.chat-answer > .chat-markdown { padding: 0; background: transparent; border-radius: 0; }
+.agent-steps summary { cursor: pointer; padding: 4px 0; }
+.agent-steps-list { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 6px; }
+.agent-steps-list > li { display: flex; justify-content: space-between; gap: 16px; padding: 12px; background: #efecf8; border-radius: 8px; overflow-wrap: anywhere; }
+.agent-steps-list small { white-space: nowrap; }
+.agent-step-content { min-width: 0; flex: 1; }
+.agent-step-content h4 { margin: 12px 0 6px; font-size: .75rem; }
+.agent-payload { padding: 12px; background: #fff; border: 1px solid #e5e7ef; border-radius: 6px; line-height: 1.6; }
+.agent-fields { margin: 0; display: grid; gap: 10px; }
+.agent-fields > div { min-width: 0; }
+.agent-fields dt { font-weight: 600; color: #475569; }
+.agent-fields dd { margin: 2px 0 0; }
+.agent-value-list { display: grid; gap: 10px; }
+.agent-source { border: 1px solid #e5e7ef; border-radius: 6px; overflow: hidden; }
+.agent-source summary { padding: 8px 10px; background: #f8fafc; }
+.agent-source summary span { margin-right: 12px; }
+.agent-source-passage { padding: 10px 12px; max-height: 280px; overflow: auto; }
+.agent-payload .chat-markdown { padding: 0; background: transparent; border-radius: 0; font-size: inherit; line-height: 1.6; }
+.chat-message .chat-markdown :is(h1, h2, h3, h4, h5, h6) { color: #353d4f; }
+.agent-payload .chat-markdown > :first-child { margin-top: 0; }
+.agent-payload .chat-markdown > :last-child { margin-bottom: 0; }
+.agent-payload pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-steps-list [data-status="running"] small { color: #655cc9; }
+.agent-steps-list [data-status="completed"] small { color: #167346; }
+.agent-steps-list [data-status="failed"] small { color: #b42318; }
+.chat-generating-indicator {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1829,3 +1852,21 @@ button.req-add{display:inline-flex;align-items:center;gap:6px;align-self:flex-st
 .req-decision b{color:#0f766e}
 .req-relations li.decided span:last-child{color:#0f766e}
 .project-grid.view-frs{grid-template-columns:56px minmax(400px,1fr)}
+
+/* Evidence report stays collapsed until requested, with status always visible. */
+.chat-verification { margin: 14px 0; border: 1px solid #d6dce4; border-radius: 10px; background: #f8fafc; color: #243247; }
+.chat-verification > summary { cursor: pointer; padding: 12px 14px; }
+.chat-verification > summary span { margin-left: 12px; font-size: .82rem; }
+.verification-pass > summary { color: #17633e; }
+.verification-unverifiable > summary, .verification-disputed > summary { color: #87550c; }
+.verification-failed > summary { color: #a52b31; }
+.verification-body { padding: 0 16px 14px; font-size: .88rem; line-height: 1.6; overflow-wrap: anywhere; }
+.verification-body h4 { margin: 18px 0 6px; }
+.verification-claims { padding-left: 22px; }
+.verification-claims > li { padding: 8px 0; border-bottom: 1px solid #e0e5ec; }
+.verification-tag { display: inline-block; padding: 2px 8px; margin-right: 6px; border-radius: 6px; background: #e8edf4; font-size: .78rem; }
+.verification-evidence, .verification-history { margin: 8px 0; }
+.verification-evidence summary, .verification-history summary { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.verification-body blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid #7793b3; }
+.verification-passage, .verification-body pre { white-space: pre-wrap; max-height: 280px; overflow: auto; }
+.chat-verification summary:focus-visible { outline: 2px solid #3577c8; outline-offset: 3px; }

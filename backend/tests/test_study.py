@@ -92,15 +92,16 @@ def test_unsupported_items_are_dropped_and_reported(signed_in, study_model):
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["dropped"] == 1 and body["checked"] is True
-    assert [item["payload"]["question"].endswith(("-1", "-3")) for item in body["items"]] == [True, True]
+    assert len(body["items"]) == 3
+    assert len({item["payload"]["question"] for item in body["items"]}) == 3
     assert all(item["verified"] for item in body["items"])
     assert "Marked answer: A" in study_model.calls[1]
-    assert len(items(signed_in, project_id)) == 2
+    assert len(items(signed_in, project_id)) == 3
 
     study_model.unsupported = {0, 1, 2}
     rejected = generate(signed_in, project_id, "quiz", count=3)
     assert rejected.status_code == 400
-    assert "All 3 generated quiz questions were dropped" in rejected.json()["detail"]
+    assert "No supported quiz questions could be generated after two attempts" in rejected.json()["detail"]
 
 
 def test_items_stay_unverified_when_the_check_cannot_run(signed_in, study_model, monkeypatch):
@@ -271,7 +272,8 @@ def test_model_problems_are_reported_not_hidden(signed_in, study_model):
     assert "usable flashcard JSON for part 1 of 1" in unusable.json()["detail"]
     assert study_model.generation_calls == study_model.calls
 
-    study_model.replies = [json.dumps({"items": [{"concept_id": 1, "front": "Q", "back": "A", "sources": [999999]}]})]
+    # Both bounded attempts must fail; otherwise the fake model supplies a valid refill.
+    study_model.replies = [json.dumps({"items": [{"concept_id": 1, "front": "Q", "back": "A", "sources": [999999]}]})] * 2
     empty = generate(signed_in, project_id, "flashcard")
     assert empty.status_code == 400
     assert "didn't produce any usable flashcards" in empty.json()["detail"]

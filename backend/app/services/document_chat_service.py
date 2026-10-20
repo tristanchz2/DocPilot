@@ -96,7 +96,7 @@ def _execute_project_chat(project_id: int, user_id: int, query: str, history=Non
     ]
     router_limits = replace(limits, max_output_tokens=router_output, timeout_seconds=router_timeout)
     if not fits_budget(route_messages, router_limits):
-        return _response('文件目录或对话历史超出意图识别预算，请明确文件名并缩短问题或历史范围。', settings)
+        return _response('The document list or conversation history exceeds the routing budget. Specify a filename and shorten the question or history.', settings)
     route = parse_route(bounded_chat(route_messages, settings, router_limits))
     ids = route['document_ids']
     if any(document_id not in {d['id'] for d in catalog} for document_id in ids):
@@ -120,10 +120,10 @@ def _execute_project_chat(project_id: int, user_id: int, query: str, history=Non
                            'Name one file for a complete read.\n\n' + response.answer)
         return response
     if not feature_enabled('DOCUMENT_FULLTEXT_CHAT_ENABLED'):
-        return _response('全文回答功能尚未启用；局部问题仍可使用现有检索。', settings)
+        return _response('Full-document answers are not enabled. Focused questions can still use retrieval.', settings)
     record = get_fulltext(ids[0], project_id, user_id)
     if record is None:
-        return _response('该文件没有已保存的规范化全文。本次不会自动重新预处理；请使用局部问答，或在启用全文保存后重新上传。', settings)
+        return _response('This file has no saved normalized full text. Use focused questions or upload it again after enabling full-text storage.', settings)
     chunks = get_document_chunks(ids[0], user_id)
     validate_fulltext(record, chunks)
     messages = [{'role': 'system', 'content': (
@@ -133,10 +133,9 @@ def _execute_project_chat(project_id: int, user_id: int, query: str, history=Non
         'A source location does not itself prove a claim is supported. '
         'For an exhaustive request, do not replace enumeration with a summary; '
         'if the requested enumeration cannot fit the output limit, explicitly ask to narrow scope. '
-        'Do not claim perfect coverage. Answer in the language of the current question, '
-        'unless it explicitly requests another output language. Use that language for '
-        'headings and explanations regardless of the document or history language. '
-        'Keep original filenames, citation identifiers, code, and direct quotations unchanged.')}]
+        'Do not claim perfect coverage. Always respond in English only, even if asked to use another language. '
+        'Translate source information into English; use English for all headings and explanations. '
+        'Preserve exact filenames, citation identifiers and code.')}]
     # Keep all supplied history as quoted data. Do not silently cut text or accept client system roles.
     messages.append({'role': 'user', 'content': json.dumps({
         'question': query, 'task': route['intent'], 'history': history_data,
@@ -144,7 +143,7 @@ def _execute_project_chat(project_id: int, user_id: int, query: str, history=Non
     }, ensure_ascii=False)})
     if not fits_budget(messages, limits):
         if route['intent'] not in ('overview', 'analysis') or not feature_enabled('DOCUMENT_HIERARCHY_ENABLED'):
-            return _response('完整规范化全文、问题与历史超出当前输入预算，请收窄范围。本次不会截掉文件末尾；穷举问题不经过摘要压缩。', settings)
+            return _response('The complete document, question and history exceed the input budget. Please narrow the scope. Exhaustive requests require the full text without summary compression.', settings)
         def validate_version():
             latest = get_fulltext(ids[0], project_id, user_id)
             if latest is None or latest['version'] != record['version'] or latest['sha256'] != record['sha256']:

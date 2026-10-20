@@ -1145,9 +1145,16 @@ def _prune_ungrounded_study_data(connection, project_id: int) -> None:
     )
 
 
-def save_document_concepts(project_id: int, document_id: int, concepts: list[dict]) -> None:
+def save_document_concepts(project_id: int, document_id: int, concepts: list[dict], *, expected_version=None) -> None:
     with connect() as connection:
         _lock_project(connection, project_id)
+        if expected_version is not None:
+            document = connection.execute(
+                "SELECT updated_at, status FROM project_documents WHERE id = %s AND project_id = %s FOR UPDATE",
+                (document_id, project_id),
+            ).fetchone()
+            if not document or document["status"] != "ready" or document["updated_at"] != expected_version:
+                raise RuntimeError("Document changed while preparing study concepts. Please retry.")
         for concept in concepts:
             concept_id = connection.execute(
                 """INSERT INTO concepts (project_id, name, name_key, description, embedding)

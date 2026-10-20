@@ -1,5 +1,6 @@
 from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
+from .verification import VerificationReport
 
 
 class ChatMessageItem(BaseModel):
@@ -10,8 +11,19 @@ class ChatMessageItem(BaseModel):
 class ChatRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=4000)
     history: Optional[List[ChatMessageItem]] = []
-    top_k: int = Field(default=4, ge=1, le=20)
+    top_k: int = Field(default=3, ge=3, le=20)
     mode: Literal["hybrid", "dense", "sparse"] = "hybrid"
+
+
+class KnowledgeExpansionRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=4000)
+    answer: str = Field(min_length=1, max_length=24000)
+
+
+class KnowledgeExpansionResponse(BaseModel):
+    content: str
+    basis: Literal["model_general_knowledge"] = "model_general_knowledge"
+    web_verified: Literal[False] = False
 
 
 class ChatSourceItem(BaseModel):
@@ -38,3 +50,4 @@ class ChatResponse(BaseModel):
     provider: str
     answer_path: Optional[Literal["rag", "fulltext_direct", "fulltext_hierarchical", "agent"]] = None
     expert: Optional[Literal["basic", "academic", "requirement"]] = None
+    verification: Optional[VerificationReport] = None

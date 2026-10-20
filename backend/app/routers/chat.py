@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from ..database import find_project_by_id
 from ..dependencies import current_user
-from ..schemas.chat import ChatRequest, ChatResponse
+from ..schemas.chat import ChatRequest, ChatResponse, KnowledgeExpansionRequest, KnowledgeExpansionResponse
 from ..services.document_chat_service import execute_project_chat
 from ..services.cancellable_chat_service import execute_cancellable
 from ..core.document_chat import feature_enabled
@@ -14,6 +14,24 @@ from ..agents.config import AgentConfig, enabled as agents_enabled
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects/{project_id}/chat", tags=["chat"])
+
+
+@router.post("/expand", response_model=KnowledgeExpansionResponse)
+async def expand_chat_answer(project_id: int, request: Request, payload: KnowledgeExpansionRequest,
+                             user: dict = Depends(current_user)):
+    await run_in_threadpool(_verify_project_access, project_id, user["id"])
+    from ..services.knowledge_expansion_service import generate_knowledge_expansion
+    try:
+        content = await execute_cancellable(
+            lambda: generate_knowledge_expansion(project_id, user["id"], payload.query, payload.answer),
+            request.is_disconnected, 65,
+        )
+        return KnowledgeExpansionResponse(content=content)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except Exception:
+        logger.exception("Knowledge expansion failed for project %s", project_id)
+        raise HTTPException(status_code=500, detail="Could not generate related knowledge. Please retry.") from None
 
 
 def _verify_project_access(project_id: int, user_id: int):

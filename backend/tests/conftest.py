@@ -111,7 +111,7 @@ class FakeConceptModel:
         self.extract = concepts_from_prompt
         self.error: str | None = None
 
-    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180, **kwargs) -> str:
         self.calls.append(user)
         if self.error:
             raise RuntimeError(self.error)

@@ -15,6 +15,7 @@ import type {
   RequirementRef,
   ChartSpec,
   TableSummary,
+  VerificationReport,
 } from "../../types";
 import { API_URL, apiRequest, apiError } from "../../api/client";
 import { PanelHeader } from "../../components/common/PanelHeader";
@@ -30,7 +31,9 @@ import { RequirementPanel } from "../../components/requirements/RequirementPanel
 import { FrPanel } from "../../components/requirements/FrPanel";
 import { ChartCard } from "../../components/charts/ChartCard";
 import { SourcesAccordion } from "./SourcesAccordion";
+import { VerificationAccordion } from "./VerificationAccordion";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { KnowledgeExpansion } from "./KnowledgeExpansion";
 import { AgentSteps } from "./AgentSteps";
 
 const MAX_UPLOAD_MB = 50;
@@ -445,6 +448,7 @@ export function ProjectPage({
         sources: ChatSource[];
         requirements?: RequirementRef[];
         answer_path?: ChatAnswerPath | null;
+        verification?: VerificationReport | null;
         model: string;
         provider: string;
       };
@@ -454,7 +458,7 @@ export function ProjectPage({
         body: JSON.stringify({
           query: prompt,
           history: historyPayload,
-          top_k: 4,
+          top_k: 3,
           mode: "hybrid",
         }),
       }, (event) => {
@@ -468,9 +472,11 @@ export function ProjectPage({
         id: assistantMsgId,
         role: "assistant",
         text: res.answer,
+        query: prompt,
         sources: res.sources,
         requirements: res.requirements,
         answer_path: res.answer_path,
+        verification: res.verification,
         steps,
       };
 
@@ -780,7 +786,10 @@ export function ProjectPage({
                           {item.chart
                             ? <ChartCard chart={item.chart} />
                             : item.role === "assistant" && !item.isError
-                              ? <ChatMarkdown text={item.text} />
+                              ? <section className="chat-answer" aria-label="Answer">
+                                  <div className="chat-section-label answer-label">Answer</div>
+                                  <ChatMarkdown text={item.text} />
+                                </section>
                               : <p>{item.text}</p>}
                           {item.isError && (
                             <button
@@ -790,6 +799,9 @@ export function ProjectPage({
                             >
                               <GearSvg /> Configure LLM in Settings
                             </button>
+                          )}
+                          {!item.isError && item.role === "assistant" && (
+                            <VerificationAccordion report={item.verification} sources={item.sources ?? []} />
                           )}
                           {!item.isError && (
                             <SourcesAccordion sources={item.sources ?? []} answerPath={item.answer_path} />
@@ -809,6 +821,9 @@ export function ProjectPage({
                                 </li>
                               ))}
                             </ul>
+                          )}
+                          {item.role === "assistant" && !item.isError && item.query && (
+                            <KnowledgeExpansion projectId={project.id} query={item.query} answer={item.text} />
                           )}
                         </div>
                       </article>
@@ -909,7 +924,7 @@ export function ProjectPage({
                 </div>
 
                 {expert === "academic" ? (
-                  <StudyPanel projectId={project.id} onOpenSettings={() => setShowSettings(true)} />
+                  <StudyPanel projectId={project.id} sourceRevision={sources.map(source => `${source.id}:${source.status}:${source.processing_stage}`).join("|")} onOpenSettings={() => setShowSettings(true)} />
                 ) : expert === "requirement" ? (
                   <RequirementPanel
                     projectId={project.id}

@@ -58,7 +58,7 @@ describe("requirement chat", () => {
 
     await waitFor(() => expect(screen.getByText("Card payment is covered by [FR1].")).toBeInTheDocument());
     const call = api.calls.find((entry) => entry.path === "/api/projects/2/chat");
-    expect(call?.body).toMatchObject({ query: "How do customers pay?", top_k: 4, mode: "hybrid" });
+    expect(call?.body).toMatchObject({ query: "How do customers pay?", top_k: 3, mode: "hybrid" });
     const refs = screen.getByRole("list", { name: "Requirements used" });
     expect(within(refs).getByRole("button", { name: "FR1 Card payment" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /sources?$/ })).not.toBeInTheDocument();

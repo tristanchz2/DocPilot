@@ -91,6 +91,32 @@ async function openQuiz(setIndex?: number) {
 }
 
 describe("study panel", () => {
+  it.each(["flashcard", "quiz"])("allows %s generation to recover missing concepts", async (kind) => {
+    const api = renderStudy([], [], [
+      { method: "POST", path: "/api/projects/1/study/generate", status: 201,
+        body: { items: [kind === "quiz" ? question() : card()], dropped: 0, checked: true } },
+    ]);
+    if (kind === "quiz") await openQuiz(); else await openFlashcards();
+    const button = screen.getByRole("button", { name: kind === "quiz" ? "Generate 5 questions" : "Generate 5 flashcards" });
+    expect(button).toBeEnabled();
+    expect(screen.getByText(/Generate will try to extract/)).toBeVisible();
+    await userEvent.click(button);
+    expect(await screen.findByText(kind === "quiz" ? "Which direction does gradient descent step?" : "What does gradient descent minimise?")).toBeVisible();
+    expect(api.calls).toContainEqual({ method: "POST", path: "/api/projects/1/study/generate", body: { kind, count: 5 } });
+  });
+  it("clears a flashcard generation error when switching to Quiz", async () => {
+    renderStudy([], PROGRESS, [
+      { method: "POST", path: "/api/projects/1/study/generate", status: 400,
+        body: { detail: "No supported flashcards could be generated after two attempts." } },
+    ]);
+    await openFlashcards();
+    await userEvent.click(screen.getByRole("button", { name: "Generate 5 flashcards" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("No supported flashcards");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await openQuiz();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Generate 5 questions" })).toBeVisible();
+  });
   it("summarises progress and generates flashcards with the chosen count", async () => {
     const api = renderStudy([], PROGRESS, [
       { method: "POST", path: "/api/projects/1/study/generate", status: 201, body: { items: [card()], dropped: 0, checked: true } },
@@ -117,6 +143,7 @@ describe("study panel", () => {
 
     const notice = await screen.findByRole("status");
     expect(notice).toHaveTextContent("1 flashcard added. 2 were dropped because the source passages didn't support the answer.");
+    expect(notice).toHaveTextContent("Requested 5; 4 could not be produced after retrying.");
     expect(notice).toHaveClass("warn");
 
     await userEvent.click(within(notice).getByRole("button", { name: "Dismiss" }));
@@ -338,7 +365,8 @@ describe("study panel", () => {
 
     expect(await screen.findByText(/Upload a file and wait for it to finish processing/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Flashcards/ }));
-    expect(screen.getByRole("button", { name: "Generate 5 flashcards" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Generate 5 flashcards" })).toBeEnabled();
+    expect(screen.getByText(/Generate will try to extract/)).toBeVisible();
   });
 
   it("displays accuracy on batch entry when practiced", async () => {
