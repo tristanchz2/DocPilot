@@ -1,5 +1,5 @@
 """Request-local graph state. Credentials and service handles live outside state."""
-from typing import TypedDict, NotRequired
+from typing import NotRequired, TypedDict
 
 
 class AgentState(TypedDict):

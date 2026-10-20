@@ -464,7 +464,7 @@ class AgentHttpTests(OfflineCase):
                 self.assertEqual(len(requests), 4)
 
     def test_explicit_rollback_and_other_experts(self):
-        for flag, expert in (("false", "basic"), ("true", "requirement")):
+        for flag, expert in (("false", "basic"), ("false", "requirement")):
             self.project.return_value = {"id": 3, "expert": expert}
             with patch.dict(os.environ, {"AGENTS_ENABLED": flag, "DOCUMENT_CHAT_ROUTING_ENABLED": "false"}), \
                  patch("app.routers.chat.execute_project_chat", return_value=ChatResponse(answer="legacy", sources=[], model="m", provider="p")) as legacy:

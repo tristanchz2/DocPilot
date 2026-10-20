@@ -11,6 +11,8 @@ function object(value?: string): Record<string, unknown> {
   } catch { return {}; }
 }
 function label(step: AgentProgress) {
+  const verification = /^verification-(\d+)/.exec(step.id);
+  if (verification) return `Verifying answer · round ${verification[1]}`;
   const revision = /^revision-(\d+)/.exec(step.id);
   if (revision) return `Improving the answer · Revision ${revision[1]}`;
   if (step.stage === "retrieval") return "Finding relevant sources";

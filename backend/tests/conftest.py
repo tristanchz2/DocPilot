@@ -155,6 +155,198 @@ def tree_model(monkeypatch):
     return model
 
 
+def requirements_from_prompt(prompt: str) -> str:
+    kinds = {"FR": "functional", "NFR": "non_functional", "BR": "business_rule", "C": "constraint"}
+    requirements = []
+    for match in re.finditer(r'<chunk index="(\d+)">\n(.*?)\n</chunk>', prompt, re.S):
+        index, text = int(match.group(1)), match.group(2)
+        for section in re.finditer(r"^#+\s*([A-Z]+-?\d+)\s*-\s*(.+?)\s*$\n(.*?)(?=^#+\s|\Z)", text, re.S | re.M):
+            code, title, body = section.group(1), section.group(2), section.group(3)
+            priority = re.search(r"Priority:\s*(\w+)", body)
+            statement = next((line.strip() for line in body.splitlines() if line.strip() and not line.startswith("Priority")), "")
+            if not statement:
+                continue
+            prefix = re.match(r"[A-Z]+", code).group(0)
+            requirements.append({
+                "code": code, "title": title, "text": statement, "kind": kinds.get(prefix, "other"),
+                "priority": priority.group(1) if priority else "", "feature": title, "chunks": [index],
+            })
+    return json.dumps({"requirements": requirements})
+
+
+class FakeRequirementModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.extract = requirements_from_prompt
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        return self.extract(user)
+
+
+@pytest.fixture(autouse=True)
+def requirement_model(monkeypatch):
+    model = FakeRequirementModel()
+    monkeypatch.setattr("app.services.requirement_service.chat_complete", model)
+    return model
+
+
+def links_from_prompt(prompt: str) -> str:
+    pairs = []
+    for match in re.finditer(r'<pair a="(\d+)" b="(\d+)">(.*?)</pair>', prompt, re.S):
+        first, second = re.findall(r"<requirement[^>]*>\n(.*?)\n</requirement>", match.group(3), re.S)
+        seconds = [re.search(r"within (\w+) seconds", text) for text in (first, second)]
+        if first.strip() == second.strip():
+            relation, explanation = "duplicate", "Same statement in both files."
+        elif all(seconds) and seconds[0].group(1) != seconds[1].group(1):
+            relation = "contradiction"
+            explanation = f"One says within {seconds[0].group(1)} seconds, the other within {seconds[1].group(1)} seconds."
+        elif first.strip().startswith(second.strip().rstrip(".")):
+            relation, explanation = "refinement", "The first adds detail to the second."
+        else:
+            relation, explanation = "consistent", ""
+        pairs.append({"a": int(match.group(1)), "b": int(match.group(2)), "relation": relation, "explanation": explanation})
+    return json.dumps({"pairs": pairs})
+
+
+class FakeLinkModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.extract = links_from_prompt
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        return self.extract(user)
+
+
+@pytest.fixture(autouse=True)
+def link_model(monkeypatch):
+    model = FakeLinkModel()
+    monkeypatch.setattr("app.services.requirement_link_service.chat_complete", model)
+    from app.services import analysis_service
+
+    analysis_service.LINKING.clear()
+    analysis_service.LINK_ERRORS.clear()
+    return model
+
+
+class FakeRuleModel:
+    """Fake triage + FR<->rule judgement model used by the matching LangGraph workflow."""
+
+    GLOBAL_TERMS = ("encrypt", "gdpr", "personally identifiable", "audit trail")
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        if "applies to every functional requirement" in system:
+            return self.triage(user)
+        return self.judge(user)
+
+    def triage(self, prompt: str) -> str:
+        verdicts = []
+        for match in re.finditer(r'<rule id="(\d+)"[^>]*>\n(.*?)\n</rule>', prompt, re.S):
+            rule_id, text = int(match.group(1)), match.group(2)
+            if any(term in text.casefold() for term in self.GLOBAL_TERMS):
+                verdicts.append({"id": rule_id, "scope": "global", "why": "Applies across the project."})
+            else:
+                verdicts.append({"id": rule_id, "scope": "scoped", "why": "Concerns one capability."})
+        return json.dumps({"rules": verdicts})
+
+    def judge(self, prompt: str) -> str:
+        fr_text = re.search(r"<functional_requirement[^>]*>\n(.*?)\n</functional_requirement>", prompt, re.S).group(1)
+        fr_terms = set(re.findall(r"[a-z]{5,}", fr_text.casefold()))
+        rules = []
+        for match in re.finditer(r'<rule id="(\d+)"[^>]*>(.*?)</rule>', prompt, re.S):
+            rule_id, text = int(match.group(1)), match.group(2)
+            terms = set(re.findall(r"[a-z]{5,}", text.casefold()))
+            relevant = bool(fr_terms & terms)
+            strength = "must" if ("shall" in text.casefold() or "must" in text.casefold()) else "should"
+            rules.append({"id": rule_id, "relevant": relevant, "strength": strength,
+                          "why": "Shares a key term with the requirement." if relevant else ""})
+        return json.dumps({"rules": rules})
+
+
+@pytest.fixture(autouse=True)
+def rule_model(monkeypatch):
+    model = FakeRuleModel()
+    monkeypatch.setattr("app.services.requirement_rule_service.chat_complete", model)
+    from app.services import analysis_service
+
+    analysis_service.RULE_MATCHING.clear()
+    analysis_service.RULE_ERRORS.clear()
+    return model
+
+
+class FakeAskModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        refs = [f"[{code}]" if code else f"[#{rid}]" for rid, code in re.findall(r'<requirement id="(\d+)"(?: code="([^"]*)")?', user)]
+        return "Relevant requirements: " + ", ".join(refs) + "."
+
+
+@pytest.fixture(autouse=True)
+def ask_model(monkeypatch):
+    model = FakeAskModel()
+    monkeypatch.setattr("app.services.requirement_chat_service.chat_complete", model)
+    return model
+
+
+class FakeChartModel:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.replies: list[str] = []
+        self.error: str | None = None
+
+    def __call__(self, system: str, user: str, user_settings: dict | None, timeout: float = 180) -> str:
+        self.calls.append(user)
+        if self.error:
+            raise RuntimeError(self.error)
+        if self.replies:
+            return self.replies.pop(0)
+        numeric = re.search(r"^Numeric columns: (.*)$", user, re.M).group(1)
+        series = [name.strip() for name in numeric.split(",") if name.strip() and name.strip() != "none"][:2]
+        header = user.split("\n\n", 2)[2].splitlines()[0].split("\t")
+        x = next((name for name in header if name not in series), header[0])
+        title = re.search(r"^Table from [^:\n]*(?:: (.*?))? \(\d+ rows\)$", user, re.M).group(1) or "Table"
+        return json.dumps({"title": f"{title} chart", "form": "bar", "x": x, "series": series, "note": "Values from the table."})
+
+
+@pytest.fixture(autouse=True)
+def chart_model(monkeypatch):
+    model = FakeChartModel()
+    monkeypatch.setattr("app.services.chart_service.chat_complete", model)
+    return model
+
+
 class FakeStudyModel:
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -311,6 +503,62 @@ def review_model(monkeypatch):
 @pytest.fixture()
 def mailbox():
     return []
+
+
+@pytest.fixture()
+def fr_factory():
+    """Insert confirmed functional requirements straight into the database.
+
+    Documents now yield FR drafts that a human confirms; tests that need a *confirmed*
+    FR without exercising extraction use this helper, which then runs relation and rule
+    analysis the way the confirm endpoint would. Pass ``confirm=False`` to keep a draft.
+    """
+    import app.database as db
+    from app.services.requirement_link_service import analyse_links, sync_fr_rule_conflicts
+    from app.services.requirement_rule_service import match_rules
+
+    def make(client, project_id, items, confirm=True):
+        with db.connect() as connection:
+            user_id = connection.execute(
+                "SELECT user_id FROM projects WHERE id = %s", (project_id,)
+            ).fetchone()["user_id"]
+        settings = db.get_user_settings(user_id)
+        created = []
+        ids = []
+        with db.connect() as connection:
+            position = connection.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 AS next FROM requirements WHERE project_id = %s",
+                (project_id,),
+            ).fetchone()["next"]
+            for offset, item in enumerate(items):
+                payload = {"text": item} if isinstance(item, str) else item
+                text = payload["text"]
+                record = connection.execute(
+                    """INSERT INTO requirements
+                         (project_id, document_id, source, code, title, text, kind, priority, feature, position, confirmed_at)
+                       VALUES (%s, NULL, 'manual', %s, %s, %s, 'functional', %s, %s, %s,
+                               CASE WHEN %s THEN CURRENT_TIMESTAMP ELSE NULL END)
+                       RETURNING id, code, title, text, kind, priority, feature, confirmed_at, created_at""",
+                    (
+                        project_id,
+                        payload.get("code", ""),
+                        payload.get("title") or text[:120].rstrip(" .,;:"),
+                        text,
+                        payload.get("priority", ""),
+                        payload.get("feature", ""),
+                        position + offset,
+                        confirm,
+                    ),
+                ).fetchone()
+                ids.append(record["id"])
+                created.append({**record, "project_id": project_id, "source": "manual", "status": "active", "rule_count": 0})
+        if confirm and ids:
+            analyse_links(project_id, user_id, settings, only_ids=ids)
+            match_rules(project_id, user_id, settings)
+            sync_fr_rule_conflicts(project_id)
+        return created
+
+    return make
 
 
 @pytest.fixture()

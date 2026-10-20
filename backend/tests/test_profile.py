@@ -1,4 +1,4 @@
-from conftest import register_and_verify, sign_in
+from conftest import sign_in
 
 
 def test_profile_starts_empty(signed_in):

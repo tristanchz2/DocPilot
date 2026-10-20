@@ -5,26 +5,30 @@ import { useEscapeKey } from "./useEscapeKey";
 export function useAskDialog() {
   const [request, setRequest] = React.useState<AskRequest | null>(null);
   const [inputValue, setInputValue] = React.useState("");
+  const [checked, setChecked] = React.useState<string[]>([]);
   const acceptButton = React.useRef<HTMLButtonElement>(null);
   const inputField = React.useRef<HTMLInputElement>(null);
 
   function ask(options: AskOptions) {
     setInputValue(options.input?.defaultValue ?? "");
-    return new Promise<string | null>((resolve) =>
+    setChecked((options.checks ?? []).filter((check) => check.defaultChecked).map((check) => check.id));
+    return new Promise<{ value: string; checked: string[] } | null>((resolve) =>
       setRequest({
         kicker: options.kicker ?? "CONFIRM",
         title: options.title,
         message: options.message ?? "",
         confirmLabel: options.confirmLabel ?? "Confirm",
+        cancelLabel: options.cancelLabel ?? "Cancel",
         danger: options.danger ?? false,
         input: options.input ?? null,
+        checks: options.checks ?? null,
         resolve,
       })
     );
   }
 
-  function settle(value: string | null) {
-    request?.resolve(value);
+  function settle(answer: { value: string; checked: string[] } | null) {
+    request?.resolve(answer);
     setRequest(null);
   }
 
@@ -50,7 +54,7 @@ export function useAskDialog() {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            settle(request.input ? inputValue : "");
+            settle({ value: request.input ? inputValue : "", checked });
           }}
         >
           {request.input && (
@@ -67,9 +71,32 @@ export function useAskDialog() {
               />
             </>
           )}
+          {!!request.checks?.length && (
+            <ul className="ask-checks">
+              {request.checks.map((check) => (
+                <li key={check.id}>
+                  <label className="ask-check">
+                    <input
+                      type="checkbox"
+                      checked={checked.includes(check.id)}
+                      onChange={(event) =>
+                        setChecked((current) =>
+                          event.target.checked ? [...current, check.id] : current.filter((id) => id !== check.id)
+                        )
+                      }
+                    />
+                    <span>
+                      <b>{check.label}</b>
+                      {check.hint && <small>{check.hint}</small>}
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
           <div className="ask-actions">
             <button type="button" className="ask-cancel" onClick={() => settle(null)}>
-              Cancel
+              {request.cancelLabel}
             </button>
             <button
               type="submit"
@@ -85,8 +112,11 @@ export function useAskDialog() {
   ) : null;
 
   return {
-    confirm: (options: AskOptions) => ask(options).then((value) => value !== null),
-    promptFor: (options: AskOptions & { input: { label: string; defaultValue: string } }) => ask(options),
+    confirm: (options: AskOptions) => ask(options).then((answer) => answer !== null),
+    promptFor: (options: AskOptions & { input: { label: string; defaultValue: string } }) =>
+      ask(options).then((answer) => (answer ? answer.value : null)),
+    askChoices: (options: AskOptions & { checks: AskOptions["checks"] }) =>
+      ask(options).then((answer) => (answer ? answer.checked : null)),
     dialog,
   };
 }

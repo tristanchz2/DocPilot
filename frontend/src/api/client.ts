@@ -60,7 +60,9 @@ export async function apiRequest<T>(path: string, options?: RequestInit, onProgr
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
-      throw new Error(apiError(payload, "Unable to complete the request."));
+      const error = new Error(apiError(payload, "Unable to complete the request.")) as Error & { status?: number };
+      error.status = response.status;
+      throw error;
     }
     if (response.status === 204) return undefined as T;
     if (onProgress && response.headers?.get("content-type")?.includes("application/x-ndjson")) {
@@ -74,4 +76,21 @@ export async function apiRequest<T>(path: string, options?: RequestInit, onProgr
     if (timer !== undefined) clearTimeout(timer);
     options?.signal?.removeEventListener("abort", abort);
   }
+}
+
+export async function downloadFile(path: string, filename: string): Promise<void> {
+  const response = await fetch(`${API_URL}${path}`, { credentials: "include" });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(apiError(payload, "Unable to download the file."));
+  }
+  const blob = typeof response.blob === "function" ? await response.blob() : new Blob([JSON.stringify(await response.json())]);
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

@@ -88,10 +88,13 @@ export type Collection = {
   updated_at: string;
 };
 
+export type DocumentCategory = "requirements" | "supporting";
+
 export type ProjectSource = {
   id: number;
   name: string;
   meta: string;
+  category?: DocumentCategory;
   content?: string;
   file?: File;
   total_chunks?: number;
@@ -114,6 +117,8 @@ export type DocumentResponse = {
   processing_stage?: string;
   error_message?: string | null;
   summary?: string | null;
+  category?: DocumentCategory;
+  deleted_at?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -159,18 +164,14 @@ export type ChatSource = {
   score: number | null;
 };
 
-export type ChatAnswerPath = "rag" | "fulltext_direct" | "fulltext_hierarchical" | "agent";
+export type ChatAnswerPath = "rag" | "fulltext_direct" | "fulltext_hierarchical" | "requirements" | "agent";
 
-export type ChatMessage = {
-  query?: string;
+export type RequirementRef = {
   id: number;
-  role: "user" | "assistant";
-  text: string;
-  sources?: ChatSource[];
-  answer_path?: ChatAnswerPath | null;
-  isError?: boolean;
-  steps?: AgentProgress[];
-  verification?: VerificationReport | null;
+  code: string;
+  title: string;
+  kind: "functional" | "non_functional" | "business_rule" | "constraint" | "other";
+  filename: string;
 };
 
 export type VerificationClaim = {
@@ -201,6 +202,20 @@ export type VerificationReport = VerificationDecision & {
   termination_reason: string;
   rounds: { version: number; origin_agent: string; answer: string; decision: VerificationDecision; response: string }[];
   actions: { version: number; tool: string; arguments: Record<string, unknown>; outcome: string }[];
+};
+
+export type ChatMessage = {
+  query?: string;
+  id: number;
+  role: "user" | "assistant";
+  text: string;
+  sources?: ChatSource[];
+  requirements?: RequirementRef[];
+  chart?: ChartSpec;
+  answer_path?: ChatAnswerPath | null;
+  isError?: boolean;
+  steps?: AgentProgress[];
+  verification?: VerificationReport | null;
 };
 
 export type AgentProgress = {
@@ -444,16 +459,208 @@ export type Ripple = {
   size: number;
 };
 
+export type AskCheck = { id: string; label: string; hint?: string; defaultChecked?: boolean };
+
 export type AskOptions = {
   kicker?: string;
   title: string;
   message?: string;
   confirmLabel?: string;
+  cancelLabel?: string;
   danger?: boolean;
   input?: { label: string; defaultValue: string };
+  checks?: AskCheck[];
 };
 
-export type AskRequest = Required<Omit<AskOptions, "input">> & {
+export type AskRequest = Required<Omit<AskOptions, "input" | "checks">> & {
   input: { label: string; defaultValue: string } | null;
-  resolve: (value: string | null) => void;
+  checks: AskCheck[] | null;
+  resolve: (answer: { value: string; checked: string[] } | null) => void;
+};
+
+export type RequirementKind = "functional" | "non_functional" | "business_rule" | "constraint" | "other";
+
+export type RequirementSource = "document" | "note" | "manual" | "import";
+export type RequirementStatus = "active" | "superseded";
+
+export type WordingIssue = {
+  rule: string;
+  severity: "high" | "medium" | "low";
+  detail: string;
+  words: string[];
+};
+
+export type Requirement = {
+  id: number;
+  project_id: number;
+  document_id: number | null;
+  source: RequirementSource;
+  status: RequirementStatus;
+  superseded_by: number | null;
+  filename: string;
+  code: string;
+  title: string;
+  text: string;
+  kind: RequirementKind;
+  priority: string;
+  position: number;
+  chunk_ids: number[];
+  wording: WordingIssue[];
+  confirmed_at: string | null;
+  created_at: string;
+};
+
+export type RequirementDocument = {
+  document_id: number;
+  filename: string;
+  status: string;
+  processing_stage: string;
+  error_message: string | null;
+  deleted_at: string | null;
+  count: number;
+};
+
+export type RequirementList = {
+  requirements: Requirement[];
+  documents: RequirementDocument[];
+};
+
+export type RequirementRelation = "duplicate" | "refinement" | "contradiction";
+
+export type Resolution = "" | "keep_source" | "keep_target" | "both" | "dismissed";
+
+export type RequirementLink = {
+  id: number;
+  source_id: number;
+  target_id: number;
+  relation: RequirementRelation;
+  kind?: "rule" | "fr_rule";
+  explanation: string;
+  needs_reconcile?: boolean;
+  resolution?: Resolution;
+  resolution_note?: string;
+  resolved_at?: string | null;
+  created_at: string;
+};
+
+export type RequirementLinks = {
+  links: RequirementLink[];
+  pending: number;
+  running: boolean;
+  error: string;
+};
+
+export type RequirementNoteResult = {
+  requirement: Requirement;
+  links: RequirementLink[];
+  checked: boolean;
+  error: string;
+};
+
+export type Fr = {
+  id: number;
+  project_id: number;
+  source: RequirementSource;
+  status: RequirementStatus;
+  code: string;
+  title: string;
+  text: string;
+  kind: RequirementKind;
+  priority: string;
+  document_id: number | null;
+  filename: string;
+  document_removed: boolean;
+  confirmed_at: string | null;
+  created_at: string;
+  rule_count: number;
+  global_rule_count: number;
+  non_functional_count: number;
+  business_rule_count: number;
+  constraint_count: number;
+};
+
+export type FrCounts = {
+  total: number;
+  draft: number;
+  confirmed: number;
+};
+
+export type FrList = {
+  frs: Fr[];
+  counts: FrCounts;
+  pending: number;
+  running: boolean;
+  error: string;
+};
+
+export type RuleRef = {
+  id: number;
+  code: string;
+  title: string;
+  text: string;
+  kind: RequirementKind;
+};
+
+export type FrRuleLink = {
+  edge_id: number;
+  scope: "fr" | "global";
+  strength: "must" | "should" | "related";
+  rationale: string;
+  origin: "auto" | "user";
+  status: "active" | "dismissed";
+  overridden?: boolean;
+  rule: RuleRef;
+};
+
+export type FrRuleConflict = {
+  link_id: number;
+  kind?: "rules" | "fr_rule";
+  relation: RequirementRelation;
+  explanation: string;
+  needs_reconcile: boolean;
+  source: RuleRef;
+  target: RuleRef;
+};
+
+export type FrRules = {
+  fr?: RuleRef | null;
+  global: FrRuleLink[];
+  rules: FrRuleLink[];
+  conflicts: FrRuleConflict[];
+  pending: number;
+  running: boolean;
+  error: string;
+};
+
+export type ChartForm = "bar" | "grouped_bar" | "line" | "stat";
+
+export type ChartSource = {
+  document_id: number;
+  filename: string;
+  table_index: number;
+  table_title: string;
+  chunk_index: number;
+  rows: number;
+  header: string[];
+  table: string[][];
+};
+
+export type ChartSpec = {
+  title: string;
+  form: ChartForm;
+  x: { name: string; values: string[] };
+  series: { name: string; values: (number | null)[] }[];
+  note: string;
+  source: ChartSource;
+};
+
+export type TableSummary = {
+  document_id: number;
+  filename: string;
+  index: number;
+  title: string;
+  header: string[];
+  numeric: string[];
+  rows: number;
+  chunk_index: number;
 };

@@ -5,7 +5,7 @@ import logging
 from langgraph.graph import END
 from pydantic import ValidationError
 
-from .context import AgentContext, AgentBudgetExceeded
+from .context import AgentBudgetExceeded, AgentContext
 from .state import AgentState
 from .tools.base import Tool
 from ..services.agent_progress import progress_step
@@ -20,7 +20,9 @@ def call_model(state: AgentState, *, ctx: AgentContext, schemas: list[dict], mod
     with progress_step(f"{state.get('phase', 'model')}-{state['rounds'] + 1}", "model") as outcome:
         reply = model(ctx, state["messages"], schemas)
         if reply.get("tool_calls"):
-            outcome["response"] = "Requested tools: " + ", ".join(call["function"]["name"] for call in reply["tool_calls"])
+            outcome["response"] = "Requested tools: " + ", ".join(
+                call["function"]["name"] for call in reply["tool_calls"]
+            )
         else:
             outcome["response"] = "Answer ready. Checking source access before displaying it."
     return {"messages": [*state["messages"], reply], "rounds": state["rounds"] + 1}

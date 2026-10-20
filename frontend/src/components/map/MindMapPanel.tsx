@@ -3,10 +3,9 @@ import type { Concept, ConceptProgress, ConceptTopic, ConceptTree, DocumentRespo
 import { apiRequest } from "../../api/client";
 import { GearSvg, MinusSvg, PlusSvg, SparkSvg } from "../common/Icons";
 import { ConceptDrawer } from "./ConceptDrawer";
+import { usePanZoom } from "./usePanZoom";
 import { MASTERY_BANDS, MapMode, MapNode, buildMindMap, linkPath, masteryLabel } from "./layout";
 
-const MIN_ZOOM = 0.3;
-const MAX_ZOOM = 2.5;
 const STAGGER_CAP_MS = 600;
 
 type Tooltip = { node: MapNode; left: number; top: number };
@@ -36,9 +35,8 @@ export function MindMapPanel({
   const [collapsed, setCollapsed] = React.useState<Set<string>>(new Set());
   const [selected, setSelected] = React.useState<number | null>(null);
   const [tooltip, setTooltip] = React.useState<Tooltip | null>(null);
-  const [transform, setTransform] = React.useState({ x: 0, y: 0, k: 1 });
   const canvas = React.useRef<HTMLDivElement>(null);
-  const drag = React.useRef<{ x: number; y: number; startX: number; startY: number; moved: boolean } | null>(null);
+  const { transform, setTransform, zoomBy, fitTo, dragging, handlers } = usePanZoom(canvas);
   const fitted = React.useRef(false);
 
   const load = React.useCallback(async () => {
@@ -85,71 +83,13 @@ export function MindMapPanel({
     [title, activeMode, concepts, documents, topics, progress, collapsed]
   );
 
-  const fit = React.useCallback(() => {
-    const box = canvas.current;
-    if (!box) return;
-    const k = Math.min(1, (box.clientWidth - 32) / layout.width, (box.clientHeight - 32) / layout.height);
-    const scale = Math.max(MIN_ZOOM, k || 1);
-    setTransform({
-      x: Math.max(16, (box.clientWidth - layout.width * scale) / 2),
-      y: Math.max(16, (box.clientHeight - layout.height * scale) / 2),
-      k: scale,
-    });
-  }, [layout.width, layout.height]);
+  const fit = React.useCallback(() => fitTo(layout.width, layout.height), [fitTo, layout.width, layout.height]);
 
   React.useEffect(() => {
     if (loading || fitted.current || !concepts.length) return;
     fitted.current = true;
     fit();
   }, [loading, concepts.length, fit]);
-
-  const zoomAt = React.useCallback((clientX: number, clientY: number, factor: number) => {
-    const box = canvas.current?.getBoundingClientRect();
-    if (!box) return;
-    setTransform((current) => {
-      const k = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, current.k * factor));
-      const px = clientX - box.left;
-      const py = clientY - box.top;
-      return { x: px - (px - current.x) * (k / current.k), y: py - (py - current.y) * (k / current.k), k };
-    });
-  }, []);
-
-  React.useEffect(() => {
-    const box = canvas.current;
-    if (!box) return;
-    function onWheel(event: WheelEvent) {
-      event.preventDefault();
-      zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * 0.0015));
-    }
-    box.addEventListener("wheel", onWheel, { passive: false });
-    return () => box.removeEventListener("wheel", onWheel);
-  }, [zoomAt]);
-
-  function zoomBy(factor: number) {
-    const box = canvas.current?.getBoundingClientRect();
-    if (!box) return;
-    zoomAt(box.left + box.width / 2, box.top + box.height / 2, factor);
-  }
-
-  function startDrag(event: React.PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
-    drag.current = { x: transform.x, y: transform.y, startX: event.clientX, startY: event.clientY, moved: false };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  }
-
-  function moveDrag(event: React.PointerEvent<HTMLDivElement>) {
-    const state = drag.current;
-    if (!state) return;
-    const dx = event.clientX - state.startX;
-    const dy = event.clientY - state.startY;
-    if (Math.abs(dx) + Math.abs(dy) > 3) state.moved = true;
-    setTransform((current) => ({ ...current, x: state.x + dx, y: state.y + dy }));
-  }
-
-  function endDrag(event: React.PointerEvent<HTMLDivElement>) {
-    drag.current = null;
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-  }
 
   function toggle(nodeId: string) {
     setCollapsed((current) => {
@@ -277,11 +217,8 @@ export function MindMapPanel({
       <div className="map-stage">
         <div
           ref={canvas}
-          className={`map-canvas ${drag.current ? "dragging" : ""}`}
-          onPointerDown={startDrag}
-          onPointerMove={moveDrag}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
+          className={`map-canvas ${dragging ? "dragging" : ""}`}
+          {...handlers}
         >
           {!loading && !concepts.length ? (
             <div className="studio-empty map-empty">

@@ -4,10 +4,11 @@ from ..experts.base import Expert
 from .academic import academic_tools
 from .base import Tool
 from .documents import document_tools
+from .requirement import requirement_tools
 
 
 def make_tools(ctx: AgentContext, expert: Expert) -> dict[str, Tool]:
-    definitions = [*document_tools(ctx), *academic_tools(ctx)]
+    definitions = [*document_tools(ctx), *academic_tools(ctx), *requirement_tools(ctx)]
     available = {tool.name: tool for tool in definitions}
     if len(available) != len(definitions):
         raise RuntimeError("Duplicate agent tool registration.")

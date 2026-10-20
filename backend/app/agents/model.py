@@ -1,5 +1,6 @@
 """Native OpenAI-compatible / Ollama tool calling over existing cancellable HTTP."""
 import json
+import logging
 import uuid
 import logging
 
@@ -67,9 +68,12 @@ def parse_completion(payload, provider):
         envelope = payload if isinstance(payload, dict) else {}
         raw_message = envelope.get("message") if provider == "ollama" else None
         raw_message = raw_message if isinstance(raw_message, dict) else {}
-        logger.warning("Agent returned invalid response structure (provider=%s, done=%s, done_reason=%s, content_chars=%s, has_tools=%s)",
-                       provider, envelope.get("done"), envelope.get("done_reason"),
-                       len(str(raw_message.get("content") or "")), bool(raw_message.get("tool_calls")))
+        logger.warning(
+            "Agent returned invalid response structure (provider=%s, done=%s, done_reason=%s, "
+            "content_chars=%s, has_tools=%s)",
+            provider, envelope.get("done"), envelope.get("done_reason"),
+            len(str(raw_message.get("content") or "")), bool(raw_message.get("tool_calls")),
+        )
         raise AgentResponseError("The model returned an empty or malformed response. Please retry.") from None
 
 

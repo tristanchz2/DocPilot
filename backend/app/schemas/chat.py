@@ -34,11 +34,20 @@ class ChatSourceItem(BaseModel):
     score: Optional[float] = None
 
 
+class ChatRequirementRef(BaseModel):
+    id: int
+    code: str
+    title: str
+    kind: str
+    filename: str
+
+
 class ChatResponse(BaseModel):
     answer: str
     sources: List[ChatSourceItem]
+    requirements: List[ChatRequirementRef] = Field(default_factory=list)
     model: str
     provider: str
     answer_path: Optional[Literal["rag", "fulltext_direct", "fulltext_hierarchical", "agent"]] = None
-    expert: Optional[Literal["basic", "academic"]] = None
+    expert: Optional[Literal["basic", "academic", "requirement"]] = None
     verification: Optional[VerificationReport] = None

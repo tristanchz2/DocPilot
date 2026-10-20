@@ -28,6 +28,8 @@ export function makeDocument(overrides: Partial<DocumentResponse> = {}): Documen
     processing_stage: "completed",
     error_message: null,
     summary: null,
+    category: "requirements",
+    deleted_at: null,
     created_at: "2026-10-05T08:00:00Z",
     updated_at: "2026-10-05T08:00:00Z",
     ...overrides,

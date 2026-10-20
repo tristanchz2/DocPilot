@@ -2,6 +2,8 @@ import json
 import logging
 from typing import Callable, TypeVar
 
+from .llm_trace import call_context
+
 logger = logging.getLogger(__name__)
 
 RETRY_NOTE = "\n\nYour previous reply wasn't a valid JSON object in the required shape. Reply with the JSON object only."
@@ -38,14 +40,16 @@ def ask_json(
     total: int,
     what: str,
 ) -> T:
-    try:
-        return parse(complete(system, prompt, user_settings, timeout=timeout))
-    except JsonReplyError as problem:
-        logger.warning("%s reply for part %d of %d wasn't usable (%s); asking once more", what, part, total, problem)
+    with call_context(f"{what} p{part}/{total}"):
         try:
-            return parse(complete(system, prompt + RETRY_NOTE, user_settings, timeout=timeout))
-        except JsonReplyError:
-            raise JsonReplyError(
-                f"The chat model didn't return usable {what} JSON for part {part} of {total}. "
-                "Retry, or choose a stronger chat model in Settings."
-            ) from None
+            return parse(complete(system, prompt, user_settings, timeout=timeout))
+        except JsonReplyError as problem:
+            logger.warning("%s reply for part %d of %d wasn't usable (%s); asking once more", what, part, total, problem)
+            with call_context(f"{what} p{part}/{total} retry"):
+                try:
+                    return parse(complete(system, prompt + RETRY_NOTE, user_settings, timeout=timeout))
+                except JsonReplyError:
+                    raise JsonReplyError(
+                        f"The chat model didn't return usable {what} JSON for part {part} of {total}. "
+                        "Retry, or choose a stronger chat model in Settings."
+                    ) from None

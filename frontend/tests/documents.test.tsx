@@ -60,7 +60,7 @@ describe("upload size limit", () => {
   it("keeps files over 50 MB out of the upload and says which ones", async () => {
     const api = mockUploads(makeDocument({ id: 8, filename: "small.pdf", content_type: "application/pdf" }));
     const { container } = renderFiles();
-    await screen.findByText(/No files yet/);
+    await screen.findByText(/No activated documents yet/);
 
     await userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, [
       fileOfSize("huge.pdf", 50 * 1024 * 1024 + 1),
@@ -142,9 +142,71 @@ describe("retrying a failed file", () => {
   });
 });
 
+describe("activated documents", () => {
+  it("lists the files a requirement project uploaded and asks what to do with what they produced", async () => {
+    let documents: DocumentResponse[] = [];
+    const urs = makeDocument({ id: 8, filename: "urs.md" });
+    const later = makeDocument({ id: 9, filename: "addendum.md" });
+    const api = mockApi({
+      extra: [
+        { method: "GET", path: "/api/projects/1/documents", body: () => documents },
+        {
+          method: "POST",
+          path: "/api/projects/1/documents",
+          status: 201,
+          body: () => {
+            const next = documents.length ? later : urs;
+            documents = [...documents, next];
+            return { success: true, document: { ...next, status: "processing", processing_stage: "preprocessing" }, total_chunks: 0, total_characters: next.file_size };
+          },
+        },
+        { method: "DELETE", path: "/api/projects/1/documents/9", status: 204 },
+        { method: "GET", path: "/api/projects/1/documents/8", body: () => urs },
+        { method: "GET", path: "/api/projects/1/documents/9", body: () => later },
+      ],
+    });
+    const { container } = render(
+      <ProjectPage
+        user={makeUser()}
+        project={makeProject({ id: 1, title: "Payments", expert: "requirement" })}
+        initialView="files"
+        onBack={() => undefined}
+        onProjectUpdated={() => undefined}
+      />,
+    );
+
+    expect(await screen.findByText("No activated documents yet. Add files to start.")).toBeInTheDocument();
+    expect(screen.getByText(/Remove a file when you are done with it\./)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Requirement documents" })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Add requirement files" }));
+    await userEvent.upload(container.querySelectorAll('input[type="file"]')[0] as HTMLInputElement, fileOfSize("urs.md", 2048));
+    const list = await screen.findByRole("region", { name: "Requirement documents" });
+    expect(await within(list).findByText("urs.md")).toBeInTheDocument();
+    const first = api.calls.find((call) => call.method === "POST" && call.path === "/api/projects/1/documents");
+    expect((first?.body as FormData).get("role")).toBeNull();
+    expect((first?.body as FormData).get("category")).toBe("requirements");
+
+    await userEvent.upload(container.querySelectorAll('input[type="file"]')[0] as HTMLInputElement, fileOfSize("addendum.md", 1024));
+    expect(await within(list).findByText("addendum.md")).toBeInTheDocument();
+
+    await userEvent.click(within(list).getByRole("button", { name: "Delete addendum.md" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Remove “addendum.md”?");
+    // The delete dialog decides whether the extracted requirements go with the file.
+    expect(within(dialog).getByLabelText(/Also delete the rules it produced/)).not.toBeChecked();
+    await userEvent.click(within(dialog).getByLabelText(/Also delete the rules it produced/));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await vi.waitFor(() => expect(api.calls).toContainEqual({ method: "DELETE", path: "/api/projects/1/documents/9?delete_rules=true", body: undefined }));
+  });
+});
+
 describe("processing stages", () => {
-  it("shows the concept extraction stage on the card and in the file view", async () => {
-    const document = makeDocument({ status: "processing", processing_stage: "concepts" });
+  it.each([
+    { stage: "concepts", label: "Extracting concepts..." },
+    { stage: "requirements", label: "Extracting requirements..." },
+  ])("shows the $stage stage on the card and in the file view", async ({ stage, label }) => {
+    const document = makeDocument({ status: "processing", processing_stage: stage });
     mockApi({
       extra: [
         { method: "GET", path: "/api/projects/1/documents", body: [document] },
@@ -153,13 +215,56 @@ describe("processing stages", () => {
     });
     renderFiles();
 
-    expect(await screen.findByText("Extracting concepts...")).toBeInTheDocument();
+    expect(await screen.findByText(label)).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "View chunks for notes.md" }));
 
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Extracting concepts...")).toBeInTheDocument();
-    expect(within(dialog).getByText("Key Concept Extraction")).toBeInTheDocument();
-    expect(within(dialog).getByText(/Current Stage: Concepts/)).toBeInTheDocument();
+    expect(within(dialog).getByText(label)).toBeInTheDocument();
+    expect(within(dialog).getByText("Concept or Requirement Extraction")).toBeInTheDocument();
+    expect(within(dialog).getByText(/Current Stage: Analysis/)).toBeInTheDocument();
+  });
+});
+
+describe("upload channels", () => {
+  it("uploads requirement and supporting files to their own channels", async () => {
+    const requirement = makeDocument({ id: 8, filename: "urs.md", role: "base", total_chunks: 3, category: "requirements" });
+    const supporting = makeDocument({ id: 9, filename: "policy.md", total_chunks: 2, category: "supporting" });
+    const uploaded = makeDocument({ id: 10, filename: "api.md", total_chunks: 1, category: "supporting" });
+    const api = mockApi({
+      extra: [
+        { method: "GET", path: "/api/projects/1/documents", body: [requirement, supporting] },
+        { method: "POST", path: "/api/projects/1/documents", status: 201, body: { success: true, document: uploaded, total_chunks: 1, total_characters: uploaded.file_size } },
+        { method: "GET", path: "/api/projects/1/documents/10", body: uploaded },
+      ],
+    });
+    const { container } = render(
+      <ProjectPage
+        user={makeUser()}
+        project={makeProject({ id: 1, title: "Payments", expert: "requirement" })}
+        initialView="files"
+        onBack={() => undefined}
+        onProjectUpdated={() => undefined}
+      />,
+    );
+
+    const groups = await screen.findAllByRole("region");
+    const names = groups.map((group) => group.getAttribute("aria-label"));
+    expect(names).toEqual(["Requirement documents", "Supporting documents"]);
+    const requirementGroup = screen.getByRole("region", { name: "Requirement documents" });
+    const supportingGroup = screen.getByRole("region", { name: "Supporting documents" });
+    expect(within(requirementGroup).getByText("urs.md")).toBeInTheDocument();
+    expect(within(supportingGroup).getByText("policy.md")).toBeInTheDocument();
+    expect(within(supportingGroup).getByText(/never defines functional requirements/)).toBeInTheDocument();
+    // The channel is decided at upload: there is no in-place control that moves a file.
+    expect(screen.queryByLabelText(/Channel for/)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Add supporting files" }));
+    await userEvent.upload(container.querySelectorAll('input[type="file"]')[1] as HTMLInputElement, fileOfSize("api.md", 1024));
+    const posted = await vi.waitFor(() =>
+      api.calls.find((call) => call.method === "POST" && call.path === "/api/projects/1/documents"),
+    );
+    expect((posted?.body as FormData).get("category")).toBe("supporting");
+    expect(await within(supportingGroup).findByText("api.md")).toBeInTheDocument();
   });
 });

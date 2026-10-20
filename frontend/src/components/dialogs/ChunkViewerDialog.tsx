@@ -14,7 +14,7 @@ const STAGES = [
   { key: "chunking", label: "Chunking", desc: "Chonkie Splitting" },
   { key: "summary", label: "Summary", desc: "LLM Document Summary" },
   { key: "embedding", label: "Embedding", desc: "Vector Generation" },
-  { key: "concepts", label: "Concepts", desc: "Key Concept Extraction" },
+  { key: "analysis", label: "Analysis", desc: "Concept or Requirement Extraction" },
 ];
 
 const STAGE_ORDER: Record<string, number> = {
@@ -23,6 +23,7 @@ const STAGE_ORDER: Record<string, number> = {
   summary: 2,
   embedding: 3,
   concepts: 4,
+  requirements: 4,
   completed: 5,
 };
 
@@ -242,6 +243,8 @@ export function ChunkViewerDialog({
                     ? "Embedding vectors..."
                     : currentStage === "concepts"
                     ? "Extracting concepts..."
+                    : currentStage === "requirements"
+                    ? "Extracting requirements..."
                     : "Preprocessing..."}
                 </span>
               ) : (

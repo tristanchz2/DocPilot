@@ -52,12 +52,12 @@ async def project_chat_query(
     user: dict = Depends(current_user),
 ) -> ChatResponse:
     """
-    Dispatch Basic/Academic to LangGraph, retaining legacy chat for other experts
-    and explicit rollback. The project record owns expert selection.
+    Dispatch Basic/Academic/Requirement to LangGraph, retaining legacy chat for
+    other experts and explicit rollback. The project record owns expert selection.
     """
     project = await run_in_threadpool(_verify_project_access, project_id, user["id"])
     try:
-        if agents_enabled() and project.get("expert", "basic") in ("basic", "academic"):
+        if agents_enabled() and project.get("expert", "basic") in ("basic", "academic", "requirement"):
             from ..agents.runtime import execute_agent_chat
             if "application/x-ndjson" in request.headers.get("accept", ""):
                 from ..services.agent_progress import progress_response

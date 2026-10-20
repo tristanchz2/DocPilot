@@ -58,7 +58,8 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=3, mode="
         answer, verification = verify_answer(ctx, tools, query, result)
         with progress_step("validate-sources", "validation"):
             ctx.validate_sources()
-        return ChatResponse(answer=answer, sources=list(ctx.sources.values()), verification=verification,
+        return ChatResponse(answer=answer, sources=list(ctx.sources.values()),
+                            requirements=ctx.cited_requirements(answer), verification=verification,
                             model=settings["chat_model"], provider=settings["chat_provider"],
                             answer_path="agent", expert=expert.name)
     finally:

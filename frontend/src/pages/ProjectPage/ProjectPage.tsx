@@ -5,26 +5,33 @@ import type {
   Project,
   ProjectView,
   ProjectSource,
+  DocumentCategory,
   DocumentResponse,
   ChatMessage,
   ChatAnswerPath,
   ChatSource,
   AgentProgress,
   DocumentUploadResponse,
+  RequirementRef,
+  ChartSpec,
+  TableSummary,
+  VerificationReport,
 } from "../../types";
 import { API_URL, apiRequest, apiError } from "../../api/client";
 import { PanelHeader } from "../../components/common/PanelHeader";
-import { ChatSvg, FolderSvg, GearSvg, MapSvg, ArrowLeftSvg, CloseSvg } from "../../components/common/Icons";
+import { ChatSvg, FolderSvg, GearSvg, MapSvg, ArrowLeftSvg, CloseSvg, SparkSvg } from "../../components/common/Icons";
 import { MindMapPanel } from "../../components/map/MindMapPanel";
 import { ExpertPlaceholder } from "../../components/experts/ExpertPlaceholder";
-import { EXPERTS, EXPERT_ORDER } from "../../experts";
+import { EXPERTS } from "../../experts";
 import { useAskDialog } from "../../hooks/useAskDialog";
 import { SettingsDialog } from "../../components/dialogs/SettingsDialog";
 import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
 import { StudyPanel } from "../../components/study/StudyPanel";
+import { RequirementPanel } from "../../components/requirements/RequirementPanel";
+import { FrPanel } from "../../components/requirements/FrPanel";
+import { ChartCard } from "../../components/charts/ChartCard";
 import { SourcesAccordion } from "./SourcesAccordion";
 import { VerificationAccordion } from "./VerificationAccordion";
-import type { VerificationReport } from "../../types";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { KnowledgeExpansion } from "./KnowledgeExpansion";
 import { AgentSteps } from "./AgentSteps";
@@ -32,13 +39,24 @@ import { AgentSteps } from "./AgentSteps";
 const MAX_UPLOAD_MB = 50;
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 
+const CHART_PATTERN = /\b(chart|plot|graph|visuali[sz]e|visuali[sz]ation|diagram)\b|图表|柱状图|折线图|画.{0,3}图|作图|做.{0,2}图|可视化/i;
+
 const STAGE_LABELS: Record<string, string> = {
   preprocessing: "Preprocessing...",
   chunking: "Chunking...",
   summary: "Summarizing...",
   embedding: "Embedding vectors...",
   concepts: "Extracting concepts...",
+  requirements: "Extracting requirements...",
   completed: "Ready",
+};
+
+// A requirement project has two upload channels: a requirements document (a URS/SRS that
+// may state functional requirements) and a supporting document (policy, interface, API
+// description) that must not.
+const CATEGORY_LABELS: Record<DocumentCategory, string> = {
+  requirements: "Requirement documents",
+  supporting: "Supporting documents",
 };
 
 function mapDocumentToSource(d: DocumentResponse, existing?: ProjectSource): ProjectSource {
@@ -61,6 +79,7 @@ function mapDocumentToSource(d: DocumentResponse, existing?: ProjectSource): Pro
     processing_stage: d.processing_stage,
     error_message: d.error_message,
     summary: d.summary,
+    category: d.category ?? "requirements",
     content: existing?.content,
     file: existing?.file,
   };
@@ -84,7 +103,8 @@ export function ProjectPage({
   const [title, setTitle] = React.useState(project.title);
   const [activeView, setActiveView] = React.useState<ProjectView>(initialView);
   const [expert, setExpert] = React.useState<Expert>(project.expert);
-  const [expertError, setExpertError] = React.useState("");
+  const [focusRequirement, setFocusRequirement] = React.useState<{ id: number; nonce: number } | null>(null);
+  const [tables, setTables] = React.useState<TableSummary[]>([]);
   const [sources, setSources] = React.useState<ProjectSource[]>([]);
   const [sourcesLoading, setSourcesLoading] = React.useState(false);
   const [sourceError, setSourceError] = React.useState("");
@@ -94,12 +114,12 @@ export function ProjectPage({
   const [isChatGenerating, setIsChatGenerating] = React.useState(false);
   const [agentSteps, setAgentSteps] = React.useState<AgentProgress[]>([]);
   const [showSettings, setShowSettings] = React.useState(false);
-  const { confirm, dialog: askDialog } = useAskDialog();
-  const [sourceUrl, setSourceUrl] = React.useState("");
+  const { askChoices, dialog: askDialog } = useAskDialog();
   const [panelWidths, setPanelWidths] = React.useState({ right: 420 });
   const [activeChunkFile, setActiveChunkFile] = React.useState<ProjectSource | null>(null);
   const [retryingIds, setRetryingIds] = React.useState<number[]>([]);
   const fileInput = React.useRef<HTMLInputElement>(null);
+  const supportingInput = React.useRef<HTMLInputElement>(null);
   const projectGrid = React.useRef<HTMLDivElement>(null);
   const chatContentRef = React.useRef<HTMLDivElement>(null);
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
@@ -130,6 +150,7 @@ export function ProjectPage({
   const filteredSources = sources.filter((source) =>
     source.name.toLowerCase().includes(sourceQuery.toLowerCase())
   );
+  const isRequirement = expert === "requirement";
 
   const loadDocuments = React.useCallback(async () => {
     if (project.id === 0) return;
@@ -180,6 +201,20 @@ export function ProjectPage({
     setExpert(project.expert);
   }, [project.id, project.expert]);
 
+  const readyCount = sources.filter((source) => source.status === "ready").length;
+  React.useEffect(() => {
+    if (project.id === 0) return;
+    let cancelled = false;
+    apiRequest<TableSummary[]>(`/api/projects/${project.id}/tables`)
+      .then((loaded) => {
+        if (!cancelled) setTables(loaded);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [project.id, readyCount]);
+
   function switchView(view: ProjectView) {
     setActiveView(view);
     onViewChange?.(view);
@@ -222,10 +257,11 @@ export function ProjectPage({
     onBack();
   }
 
-  async function addFiles(files: FileList | null) {
+  async function addFiles(files: FileList | null, category: DocumentCategory = "requirements") {
     if (!files?.length) return;
     const fileList = Array.from(files);
     if (fileInput.current) fileInput.current.value = "";
+    if (supportingInput.current) supportingInput.current.value = "";
     const tooLarge = fileList.filter((file) => file.size > MAX_UPLOAD_BYTES);
     const accepted = fileList.filter((file) => file.size <= MAX_UPLOAD_BYTES);
     setSourceError(
@@ -250,6 +286,7 @@ export function ProjectPage({
           id: Date.now() + i,
           name: file.name,
           meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Local file`,
+          category,
           content,
           file,
         });
@@ -272,6 +309,7 @@ export function ProjectPage({
         meta: `${Math.max(1, Math.round(file.size / 1024))} KB · Uploading...`,
         status: "processing",
         total_chunks: 0,
+        category,
         file,
       })),
     ]);
@@ -280,6 +318,7 @@ export function ProjectPage({
     for (const { tempId, file } of optimisticList) {
       const formData = new FormData();
       formData.append("file", file);
+      if (isRequirement) formData.append("category", category);
       fetch(`${API_URL}/api/projects/${project.id}/documents`, {
         method: "POST",
         credentials: "include",
@@ -300,6 +339,7 @@ export function ProjectPage({
                     meta: `${Math.max(1, Math.round(data.document.file_size / 1024))} KB · Processing...`,
                     status: data.document.status,
                     total_chunks: data.document.total_chunks,
+                    category: data.document.category ?? category,
                   }
                 : s
             )
@@ -331,36 +371,33 @@ export function ProjectPage({
   }
 
   async function removeSource(source: ProjectSource) {
-    const confirmed = await confirm({
+    const answer = await askChoices({
       kicker: "REMOVE SOURCE",
       title: `Remove “${source.name}”?`,
-      message: "This file and its vectors will be permanently removed from this knowledge base.",
+      message: "The file and its vectors are permanently removed. Tick what should go with it — anything left unticked stays in the project, still marked with the file it came from.",
       confirmLabel: "Remove",
       danger: true,
+      checks: isRequirement
+        ? [
+            { id: "rules", label: "Also delete the rules it produced", hint: "NFRs, business rules and constraints leave the rule pool." },
+            { id: "frs", label: "Also delete the FRs it produced", hint: "Confirm or keep the FRs first if you still want them." },
+          ]
+        : [],
     });
-    if (!confirmed) return;
+    if (answer === null) return;
     if (project.id !== 0 && source.id > 0) {
       try {
-        await apiRequest<void>(`/api/projects/${project.id}/documents/${source.id}`, { method: "DELETE" });
+        const query = new URLSearchParams();
+        if (answer.includes("rules")) query.set("delete_rules", "true");
+        if (answer.includes("frs")) query.set("delete_frs", "true");
+        const suffix = query.toString();
+        await apiRequest<void>(`/api/projects/${project.id}/documents/${source.id}${suffix ? `?${suffix}` : ""}`, { method: "DELETE" });
       } catch (err) {
         setSourceError(err instanceof Error ? err.message : "Failed to remove document.");
         return;
       }
     }
     setSources((current) => current.filter((item) => item.id !== source.id));
-  }
-
-  function addWebsite() {
-    const value = sourceUrl.trim();
-    if (!value) return;
-    let label = value;
-    try {
-      label = new URL(value.startsWith("http") ? value : `https://${value}`).hostname;
-    } catch {
-      // Keep entered label
-    }
-    setSources((current) => [...current, { id: Date.now(), name: label, meta: "Website · Added now" }]);
-    setSourceUrl("");
   }
 
   async function sendMessage() {
@@ -390,14 +427,32 @@ export function ProjectPage({
         content: m.text,
       }));
 
-      const res = await apiRequest<{
+      if (CHART_PATTERN.test(prompt)) {
+        try {
+          const chart = await apiRequest<ChartSpec>(`/api/projects/${project.id}/charts`, {
+            method: "POST",
+            signal: controller.signal,
+            body: JSON.stringify({ question: prompt }),
+          });
+          if (controller.signal.aborted) return;
+          setMessages((current) => [...current, { id: assistantMsgId, role: "assistant", text: chart.title, chart, sources: [] }]);
+          return;
+        } catch (err) {
+          if (controller.signal.aborted) return;
+          if ((err as { status?: number }).status !== 404) throw err;
+        }
+      }
+
+      type Reply = {
         answer: string;
         sources: ChatSource[];
+        requirements?: RequirementRef[];
         answer_path?: ChatAnswerPath | null;
         verification?: VerificationReport | null;
         model: string;
         provider: string;
-      }>(`/api/projects/${project.id}/chat`, {
+      };
+      const res = await apiRequest<Reply>(`/api/projects/${project.id}/chat`, {
         method: "POST",
         signal: controller.signal,
         body: JSON.stringify({
@@ -419,6 +474,7 @@ export function ProjectPage({
         text: res.answer,
         query: prompt,
         sources: res.sources,
+        requirements: res.requirements,
         answer_path: res.answer_path,
         verification: res.verification,
         steps,
@@ -444,15 +500,15 @@ export function ProjectPage({
     }
   }
 
-  function clampPanelWidth(proposed: number, widths = panelWidths) {
-    const minimum = 280;
+  function clampPanelWidth(proposed: number) {
+    const minimum = 420;
     const availableWidth = projectGrid.current?.clientWidth ?? 1200;
     // Left navigation is 56px, panel-resizer is 12px, grid padding is 24px, minimum chat panel is 360px
     const maximum = Math.max(minimum, availableWidth - 56 - 12 - 24 - 360);
     return Math.min(maximum, Math.max(minimum, proposed));
   }
 
-  function startResize(side: "right", event: React.PointerEvent<HTMLDivElement>) {
+  function startResize(event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
     event.preventDefault();
     const startX = event.clientX;
@@ -462,7 +518,7 @@ export function ProjectPage({
     function movePanel(moveEvent: PointerEvent) {
       const distance = moveEvent.clientX - startX;
       const proposed = startingWidths.right - distance;
-      setPanelWidths({ right: clampPanelWidth(proposed, startingWidths) });
+      setPanelWidths({ right: clampPanelWidth(proposed) });
     }
 
     function finishResize() {
@@ -477,12 +533,122 @@ export function ProjectPage({
     window.addEventListener("pointercancel", finishResize);
   }
 
-  function resizeWithKeyboard(side: "right", event: React.KeyboardEvent<HTMLDivElement>) {
+  function resizeWithKeyboard(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
     const direction = event.key === "ArrowRight" ? 1 : -1;
     const delta = direction * -20;
-    setPanelWidths((current) => ({ right: clampPanelWidth(current.right + delta, current) }));
+    setPanelWidths((current) => ({ right: clampPanelWidth(current.right + delta) }));
+  }
+
+  function renderCard(source: ProjectSource) {
+    return (
+      <div
+        className="fs-card clickable"
+        key={source.id}
+        role="button"
+        tabIndex={0}
+        aria-label={`View chunks for ${source.name}`}
+        onClick={() => setActiveChunkFile(source)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setActiveChunkFile(source);
+          }
+        }}
+      >
+        <div className="fs-card-top">
+          <span className="fs-card-ext">
+            {source.name.includes(".") ? source.name.split(".").pop()?.toUpperCase() : "FILE"}
+          </span>
+          <button
+            type="button"
+            className="fs-card-del"
+            onClick={(e) => {
+              e.stopPropagation();
+              removeSource(source);
+            }}
+            aria-label={`Delete ${source.name}`}
+            title="Delete file"
+          >
+            <CloseSvg />
+          </button>
+        </div>
+        <div className="fs-card-name" title={source.name}>
+          {source.name}
+        </div>
+        <div className="fs-card-meta">
+          {source.status === "failed" ? (
+            <span className="fs-card-failed">
+              <span className="fs-status-pill failed">
+                <span className="fs-status-dot failed" /> Failed
+              </span>
+              <button
+                type="button"
+                className="fs-card-retry"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  retrySource(source);
+                }}
+                disabled={retryingIds.includes(source.id)}
+                aria-label={`Retry ${source.name}`}
+                title="Process this file again"
+              >
+                {retryingIds.includes(source.id) ? "Retrying…" : "Retry"}
+              </button>
+            </span>
+          ) : source.status === "processing" ? (
+            <span className="fs-status-pill processing">
+              <span className="fs-status-dot" />{" "}
+              {source.processing_stage === "chunking"
+                ? "Chunking..."
+                : source.processing_stage === "summary"
+                ? "Summarizing..."
+                : source.processing_stage === "embedding"
+                ? "Embedding..."
+                : source.processing_stage === "concepts"
+                ? "Extracting concepts..."
+                : source.processing_stage === "requirements"
+                ? "Extracting requirements..."
+                : "Preprocessing..."}
+            </span>
+          ) : (
+            source.meta
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  function renderGroup(category: DocumentCategory) {
+    const group = filteredSources.filter((source) => (source.category ?? "requirements") === category);
+    return (
+      <section
+        className="fs-list"
+        aria-label={CATEGORY_LABELS[category]}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          addFiles(e.dataTransfer.files, category);
+        }}
+      >
+        <h3 className="fs-list-title">
+          {CATEGORY_LABELS[category]} <b>{group.length}</b>
+        </h3>
+        {category === "supporting" && (
+          <p className="fs-list-note">
+            Policies, business rules and API descriptions. They feed matching, but a supporting document never defines functional requirements.
+          </p>
+        )}
+        {group.length ? (
+          <div className="fs-grid">{group.map(renderCard)}</div>
+        ) : (
+          <p className="fs-list-note">{`No ${CATEGORY_LABELS[category].toLowerCase()} yet.`}</p>
+        )}
+      </section>
+    );
   }
 
   return (
@@ -572,10 +738,25 @@ export function ProjectPage({
                 <MapSvg className="kb-btn-svg" />
               </button>
             )}
+            {expert === "requirement" && (
+              <button
+                type="button"
+                role="tab"
+                aria-label="Functional requirements"
+                aria-selected={activeView === "frs"}
+                className={`kb-btn ${activeView === "frs" ? "active" : ""}`}
+                onClick={() => switchView("frs")}
+                title="Functional requirements"
+              >
+                <SparkSvg className="kb-btn-svg" />
+              </button>
+            )}
           </div>
         </section>
 
-        {activeView === "map" ? (
+        {activeView === "frs" ? (
+          <FrPanel projectId={project.id} title={title} />
+        ) : activeView === "map" && expert === "academic" ? (
           <MindMapPanel projectId={project.id} title={title} onOpenSettings={() => setShowSettings(true)} />
         ) : activeView === "chat" ? (
           <>
@@ -586,11 +767,6 @@ export function ProjectPage({
                   {EXPERTS[expert]?.label} Mode
                 </span>
               </PanelHeader>
-              {expertError && (
-                <div className="study-error chat-banner" role="alert">
-                  {expertError}
-                </div>
-              )}
               <div
                 ref={chatContentRef}
                 className={`chat-content ${messages.length ? "has-messages" : ""}`}
@@ -607,12 +783,14 @@ export function ProjectPage({
                         </span>
                         <div className="chat-message-body">
                           <AgentSteps steps={item.steps ?? []} />
-                          {item.role === "assistant" && !item.isError
-                            ? <section className="chat-answer" aria-label="Answer">
-                                <div className="chat-section-label answer-label">Answer</div>
-                                <ChatMarkdown text={item.text} />
-                              </section>
-                            : <p>{item.text}</p>}
+                          {item.chart
+                            ? <ChartCard chart={item.chart} />
+                            : item.role === "assistant" && !item.isError
+                              ? <section className="chat-answer" aria-label="Answer">
+                                  <div className="chat-section-label answer-label">Answer</div>
+                                  <ChatMarkdown text={item.text} />
+                                </section>
+                              : <p>{item.text}</p>}
                           {item.isError && (
                             <button
                               type="button"
@@ -622,11 +800,27 @@ export function ProjectPage({
                               <GearSvg /> Configure LLM in Settings
                             </button>
                           )}
-                          {!item.isError && (
+                          {!item.isError && item.role === "assistant" && (
                             <VerificationAccordion report={item.verification} sources={item.sources ?? []} />
                           )}
                           {!item.isError && (
                             <SourcesAccordion sources={item.sources ?? []} answerPath={item.answer_path} />
+                          )}
+                          {!item.isError && item.requirements && item.requirements.length > 0 && (
+                            <ul className="chat-reqs" aria-label="Requirements used">
+                              {item.requirements.map((ref) => (
+                                <li key={ref.id}>
+                                  <button
+                                    type="button"
+                                    className={`chat-req ${ref.kind}`}
+                                    title={ref.filename}
+                                    onClick={() => setFocusRequirement({ id: ref.id, nonce: Date.now() })}
+                                  >
+                                    <code>{ref.code || `#${ref.id}`}</code> {ref.title}
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
                           )}
                           {item.role === "assistant" && !item.isError && item.query && (
                             <KnowledgeExpansion projectId={project.id} query={item.query} answer={item.text} />
@@ -656,7 +850,10 @@ export function ProjectPage({
                     </p>
                     <p className="intro-lead">{EXPERTS[expert].intro}</p>
                     <div className="intro-suggestions" aria-label="Suggested questions">
-                      {EXPERTS[expert].suggestions(sources[0]?.name).map((suggestion) => (
+                      {[
+                        ...(tables.length ? [`Chart ${tables[0].title || `the table in ${tables[0].filename}`}`] : []),
+                        ...EXPERTS[expert].suggestions(sources[0]?.name),
+                      ].map((suggestion) => (
                         <button
                           type="button"
                           key={suggestion}
@@ -717,17 +914,25 @@ export function ProjectPage({
                   role="separator"
                   aria-label="Resize study panel"
                   aria-orientation="vertical"
-                  aria-valuemin={280}
+                  aria-valuemin={420}
                   aria-valuenow={panelWidths.right}
                   tabIndex={0}
-                  onPointerDown={(event) => startResize("right", event)}
-                  onKeyDown={(event) => resizeWithKeyboard("right", event)}
+                  onPointerDown={(event) => startResize(event)}
+                  onKeyDown={(event) => resizeWithKeyboard(event)}
                 >
                   <span />
                 </div>
 
                 {expert === "academic" ? (
                   <StudyPanel projectId={project.id} sourceRevision={sources.map(source => `${source.id}:${source.status}:${source.processing_stage}`).join("|")} onOpenSettings={() => setShowSettings(true)} />
+                ) : expert === "requirement" ? (
+                  <RequirementPanel
+                    projectId={project.id}
+                    refreshKey={sources.filter((source) => source.status === "ready").length}
+                    focus={focusRequirement}
+                    onOpenSettings={() => setShowSettings(true)}
+                    onOpenFrs={() => switchView("frs")}
+                  />
                 ) : (
                   <ExpertPlaceholder expert={expert} />
                 )}
@@ -737,13 +942,29 @@ export function ProjectPage({
         ) : (
           <section className="project-panel files-panel">
             <div className="fs-toolbar">
-              <button
-                type="button"
-                className="fs-add-btn"
-                onClick={() => fileInput.current?.click()}
-              >
-                Add file
-              </button>
+              <div className="fs-toolbar-lead">
+                <button
+                  type="button"
+                  className="fs-add-btn"
+                  onClick={() => fileInput.current?.click()}
+                >
+                  {isRequirement ? "Add requirement files" : "Add files"}
+                </button>
+                {isRequirement && (
+                  <button
+                    type="button"
+                    className="fs-add-btn fs-add-btn-alt"
+                    onClick={() => supportingInput.current?.click()}
+                  >
+                    Add supporting files
+                  </button>
+                )}
+                {isRequirement && (
+                  <span className="fs-toolbar-hint">
+                    Remove a file when you are done with it. Its FRs and rules stay until you ask for them to go.
+                  </span>
+                )}
+              </div>
               <div className="fs-filter">
                 <input
                   type="text"
@@ -786,99 +1007,47 @@ export function ProjectPage({
               }}
               onDrop={(e) => {
                 e.preventDefault();
-                addFiles(e.dataTransfer.files);
+                addFiles(e.dataTransfer.files, "requirements");
               }}
             >
               {sourcesLoading ? (
                 <div className="fs-empty">
                   <p>Loading files from storage...</p>
                 </div>
-              ) : filteredSources.length ? (
-                <div className="fs-grid">
-                  {filteredSources.map((source) => (
-                    <div
-                      className="fs-card clickable"
-                      key={source.id}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`View chunks for ${source.name}`}
-                      onClick={() => setActiveChunkFile(source)}
-                      onKeyDown={(e) => {
-                        if (e.target !== e.currentTarget) return;
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setActiveChunkFile(source);
-                        }
-                      }}
-                    >
-                      <div className="fs-card-top">
-                        <span className="fs-card-ext">
-                          {source.name.includes(".")
-                            ? source.name.split(".").pop()?.toUpperCase()
-                            : "FILE"}
-                        </span>
-                        <button
-                          type="button"
-                          className="fs-card-del"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            removeSource(source);
-                          }}
-                          aria-label={`Delete ${source.name}`}
-                          title="Delete file"
-                        >
-                          <CloseSvg />
-                        </button>
-                      </div>
-                      <div className="fs-card-name" title={source.name}>
-                        {source.name}
-                      </div>
-                      <div className="fs-card-meta">
-                        {source.status === "failed" ? (
-                          <span className="fs-card-failed">
-                            <span className="fs-status-pill failed">
-                              <span className="fs-status-dot failed" /> Failed
-                            </span>
-                            <button
-                              type="button"
-                              className="fs-card-retry"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                retrySource(source);
-                              }}
-                              disabled={retryingIds.includes(source.id)}
-                              aria-label={`Retry ${source.name}`}
-                              title="Process this file again"
-                            >
-                              {retryingIds.includes(source.id) ? "Retrying…" : "Retry"}
-                            </button>
-                          </span>
-                        ) : source.status === "processing" ? (
-                          <span className="fs-status-pill processing">
-                            <span className="fs-status-dot" />{" "}
-                            {source.processing_stage === "chunking"
-                              ? "Chunking..."
-                              : source.processing_stage === "summary"
-                              ? "Summarizing..."
-                              : source.processing_stage === "embedding"
-                              ? "Embedding..."
-                              : source.processing_stage === "concepts"
-                              ? "Extracting concepts..."
-                              : "Preprocessing..."}
-                          </span>
-                        ) : (
-                          source.meta
-                        )}
-                      </div>
+              ) : isRequirement ? (
+                sources.length ? (
+                  filteredSources.length ? (
+                    <>
+                      {renderGroup("requirements")}
+                      {renderGroup("supporting")}
+                    </>
+                  ) : (
+                    <div className="fs-empty">
+                      <p>No files match “{sourceQuery}”</p>
                     </div>
-                  ))}
-                </div>
+                  )
+                ) : (
+                  <div className="fs-empty">
+                    <p>No activated documents yet. Add files to start.</p>
+                    <p className="fs-empty-hint">
+                      Upload the user requirement document (URS/SRS) as a requirement document — its requirements become
+                      version 1. Supporting documents (policy, interface, API) feed matching without defining requirements.
+                    </p>
+                  </div>
+                )
+              ) : filteredSources.length ? (
+                <section className="fs-list" aria-label="Activated documents">
+                  <h3 className="fs-list-title">
+                    Activated documents <b>{filteredSources.length}</b>
+                  </h3>
+                  <div className="fs-grid">{filteredSources.map(renderCard)}</div>
+                </section>
               ) : (
                 <div className="fs-empty">
                   {sources.length ? (
                     <p>No files match “{sourceQuery}”</p>
                   ) : (
-                    <p>No files yet. Click "Add file" to upload.</p>
+                    <p>No activated documents yet. Add files to start.</p>
                   )}
                 </div>
               )}
@@ -905,7 +1074,15 @@ export function ProjectPage({
         type="file"
         multiple
         accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.md,.markdown,.txt"
-        onChange={(event) => addFiles(event.target.files)}
+        onChange={(event) => addFiles(event.target.files, "requirements")}
+      />
+      <input
+        ref={supportingInput}
+        className="hidden-file"
+        type="file"
+        multiple
+        accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.md,.markdown,.txt"
+        onChange={(event) => addFiles(event.target.files, "supporting")}
       />
     </main>
   );

@@ -30,13 +30,13 @@ describe("experts", () => {
     expect(screen.getByRole("tablist", { name: "Study modes" })).toBeInTheDocument();
   });
 
-  it("renders requirement mode with placeholder workflow and no study tabs", async () => {
+  it("renders requirement mode with the requirements panel and no study tabs", async () => {
     const onProjectUpdated = vi.fn();
     mockApi({
       extra: [
         { method: "GET", path: "/api/projects/2/documents", body: [] },
-        { method: "GET", path: "/api/projects/2/study/items", body: [] },
-        { method: "GET", path: "/api/projects/2/study/progress", body: [] },
+        { method: "GET", path: "/api/projects/2/requirements", body: { requirements: [], documents: [] } },
+        { method: "GET", path: "/api/projects/2/requirements/links", body: { links: [], pending: 0, running: false, error: "" } },
       ],
     });
     render(
@@ -48,9 +48,8 @@ describe("experts", () => {
       />
     );
 
-    const panel = await screen.findByRole("region", { name: "Requirement" });
-    expect(within(panel).getByText("In development")).toBeInTheDocument();
-    expect(within(panel).getByText(/Extract every requirement/)).toBeInTheDocument();
+    const panel = await screen.findByRole("region", { name: "Requirements" });
+    expect(within(panel).getByText("No documents yet")).toBeInTheDocument();
     expect(screen.queryByRole("tablist", { name: "Study modes" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Do any requirements contradict each other?" })).toBeInTheDocument();
     expect(screen.getByText(/Requirement Mode/, { selector: ".expert-chip" })).toBeInTheDocument();

@@ -1,5 +1,6 @@
 """Trusted per-request context and budgets, never supplied by the model."""
 import json
+import re
 import time
 from dataclasses import dataclass, field, replace
 
@@ -30,6 +31,7 @@ class AgentContext:
     output_reserved: int = 0
     versions: dict = field(default_factory=dict)
     sources: dict = field(default_factory=dict)
+    requirements: dict = field(default_factory=dict)
 
     def check(self):
         transport = CURRENT_TRANSPORT.get()
@@ -78,6 +80,31 @@ class AgentContext:
             for (doc_id, index), source in self.sources.items():
                 if doc_id == document_id and chunks.get(index) != source.content:
                     raise RuntimeError("Source passages changed during the agent request.")
+
+    def remember_requirements(self, rows):
+        """Track requirements the agent actually read, for citation reporting."""
+        for row in rows:
+            self.requirements[int(row["id"])] = {
+                "id": int(row["id"]),
+                "code": row.get("code") or "",
+                "title": row.get("title") or "",
+                "kind": row.get("kind") or "other",
+                "filename": row.get("filename") or "",
+            }
+
+    def cited_requirements(self, answer: str):
+        """Keep only the requirements the final answer cites, by code or [#id]."""
+        by_code = {row["code"].casefold(): row for row in self.requirements.values() if row["code"]}
+        found = []
+        for token in re.findall(r"\[([^\]]+)\]", answer or ""):
+            token = token.strip()
+            if token.startswith("#") and token[1:].isdigit():
+                row = self.requirements.get(int(token[1:]))
+            else:
+                row = by_code.get(token.casefold())
+            if row is not None and row not in found:
+                found.append(row)
+        return found
 
     def charge(self, messages, limits, tools=None):
         self.check()

@@ -103,15 +103,22 @@ def _execute_project_chat(project_id: int, user_id: int, query: str, history=Non
         raise RuntimeError('The selected file is not available in this project.')
     _authorized_documents(ids, project_id, user_id)
     mentioned = {d['id'] for d in catalog if d['filename'] and d['filename'].casefold() in query.casefold()}
-    if mentioned and (route['scope'] != 'files' or mentioned != set(ids)):
-        return _response('Please specify which file to use; the current file scope is ambiguous.', settings)
+    if mentioned:
+        ids = sorted(mentioned)
+        route['scope'] = 'files'
     if route['intent'] == 'clarify' or route['scope'] == 'unclear':
-        return _response('Please specify the file and whether you need a focused answer, a whole-document overview, or an analysis.', settings)
+        return execute_rag_chat(project_id, user_id, query, history, top_k, mode, limits=limits)
     if route['intent'] == 'local':
-        return execute_rag_chat(project_id, user_id, query, history, top_k, mode,
-                                document_ids=ids if route['scope'] == 'files' else None, limits=limits)
+        if route['scope'] == 'files' and mentioned:
+            return execute_rag_chat(project_id, user_id, query, history, top_k, mode, document_ids=ids, limits=limits)
+        return execute_rag_chat(project_id, user_id, query, history, top_k, mode, limits=limits,
+                                preferred_document_ids=ids if route['scope'] == 'files' and ids else None)
     if route['scope'] != 'files' or len(ids) != 1:
-        return _response('Full-document answers currently support one file at a time. Please select one file and narrow the scope.', settings)
+        response = execute_rag_chat(project_id, user_id, query, history, top_k, mode, limits=limits,
+                                    preferred_document_ids=ids if ids else None)
+        response.answer = ('This answer is built from the best-matching passages rather than a whole file. '
+                           'Name one file for a complete read.\n\n' + response.answer)
+        return response
     if not feature_enabled('DOCUMENT_FULLTEXT_CHAT_ENABLED'):
         return _response('Full-document answers are not enabled. Focused questions can still use retrieval.', settings)
     record = get_fulltext(ids[0], project_id, user_id)

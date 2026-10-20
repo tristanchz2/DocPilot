@@ -247,7 +247,7 @@ erDiagram
 
 ### `backend/app/__init__.py`
 
-[源码](../backend/app/__init__.py)。空包入口，使 `app` 能作为 Python package 被 Uvicorn、测试和相对导入使用。没有全局初始化动作；真正的应用创建与 startup 在 `main.py`。
+[源码](../backend/app/__init__.py)。包入口，使 `app` 能作为 Python package 被 Uvicorn、测试和相对导入使用。唯一的全局初始化动作是调用 `setup_logging()`：任何 `import app.*` 的进程（Uvicorn、维护脚本、worker、测试）都会装上日志 handler。真正的应用创建与 startup 在 `main.py`。
 
 ### `backend/app/main.py`
 
@@ -333,6 +333,16 @@ SSL context 优先遵守 `SSL_VERIFY`，再读取自定义 CA (`SSL_CERT_FILE` �
 [源码](../backend/app/core/document_hierarchy.py)。`HierarchyConfig` 定义层次处理的组数、层数、调用次数、笔记容量、累计输入/输出、总时间和最终回答预留。`JobBudget` 使用 monotonic 时钟及 ContextVar 保存本次任务预算，支持前置计划检查与逐调用记账。
 
 默认最大组数 6、合并层数 2、调用 12、笔记输出 768、笔记字节 8192、累计输入 120000、累计输出 12000、总时间 180 秒、最终预留 45 秒、最小压缩比例约束 0.20。这里限制的是任务资源上界；预估可运行不保证模型服务在时限内返回。预算对象是请求内状态，不是持久化账单。
+
+### `backend/app/core/logging_config.py`
+
+[源码](../backend/app/core/logging_config.py)。`setup_logging()` 由 `app/__init__.py` 在**包被导入时**执行一次（`main.py` 的 lifespan 也调一次，幂等），给 root logger 装上 stderr handler（可选再装一个文件 handler），否则各处的 `logger.info` 会被默认的 WARNING 级别丢掉。幂等：用 handler 上的标记属性避免重复添加。
+
+放在包导入而不是只放在 lifespan，是因为维护脚本、后台 worker、测试等不走 FastAPI 启动流程的进程同样需要日志；只挂在 lifespan 上时这些进程里的 `logger.info` 会被静默丢弃。
+
+级别由 `LOG_LEVEL` 决定，缺省 INFO；未显式设置且处于 pytest（`pytest` 已在 `sys.modules` 或存在 `PYTEST_CURRENT_TEST`）时降为 WARNING，保持测试输出安静。`LOG_FILE` 指定路径时会额外写文件（自动建目录）。同时把 httpx/urllib3/docker 等第三方 logger 压到 WARNING。
+
+它只负责把日志送出去，不负责采集调用次数；模型调用的逐条记录由 `services/llm_trace.py` 产生。
 
 ## 5. HTTP 路由逐文件说明
 
@@ -690,11 +700,23 @@ S3 连接缓存和故障时间用 threading.Lock 保护；连接失败记 down �
 
 Ollama chat 使用 `/api/chat`，在线模型使用兼容消息协议。它与 Agent model.py 的区别是：本服务的主要输出是普通文本，Agent 适配器必须保留原生 tool_calls 与完成原因。旧服务有各自超时，不等于全部经过新的单一请求预算。
 
+每次 `chat_complete` 都在 `app.llm` logger 上留一行请求和一行回复（型号、提示字符数、超时、耗时、回复字符数），失败时留 WARNING；HTTP 429 会额外把错误信息改写成“正在被限流”，提示减少并发或换更高配额的模型。日志本身不重试、不退避，只负责让问题可见。
+
+### `backend/app/services/llm_trace.py`
+
+[源码](../backend/app/services/llm_trace.py)。模型调用的统一打点：`log_request` / `log_reply` / `log_failure` 三件套，输出到 `app.llm`。这样一次文档上传能看出模型调用花在哪些阶段、每次多大、多久、哪一次被限流，而不是只看到最终的“处理失败”。
+
+`call_context(label)` 用 ContextVar 给一段代码里的模型调用命名（例如 `requirement extraction p1/3`、`markdown normalization`），`ask_json` 在调用生成器时自动设置，因此重试也会带上 `retry` 后缀。自己拼 HTTP 请求、无法用上下文的服务（summary、rag）则显式传 `what=`。`name_or(fallback)` 在未设置上下文时给出一个更贴切的兜底名（如 `embeddings`）。
+
+它只记录，不改变任何调用行为、不收集指标、不落库。
+
 ### `backend/app/services/llm_json.py`
 
 [源码](../backend/app/services/llm_json.py)。`json_object` 从回复第一个 `{` 到最后一个 `}` 取对象并 JSON 解析，要求结果是 dict，允许模型在 JSON 外附少量说明；这不是任意 JSON 修复器。结构错误包装为 JsonReplyError。
 
 `ask_json` 调用生成器后执行提供的 parse 函数，仅 JsonReplyError 触发一次明确要求 JSON 的重试。网络错误、取消、预算耗尽等 RuntimeError 不会被当成格式错误反复重试。概念和练习复用这一机制，同时保留各自领域校验。
+
+调用前后用 `call_context` 标注阶段（`what` 加 `p{part}/{total}`），所以每次结构化抽取在日志里都能对应到具体阶段和分批位置，重试带 `retry` 后缀。
 
 ### `backend/app/services/concept_service.py`
 
@@ -1140,7 +1162,7 @@ python -m pytest
 |---|---:|---:|
 | [backend/.dockerignore](../backend/.dockerignore) | 4 | — |
 | [backend/Dockerfile](../backend/Dockerfile) | 21 | — |
-| [backend/app/__init__.py](../backend/app/__init__.py) | 0 | — |
+| [backend/app/__init__.py](../backend/app/__init__.py) | 10 | — |
 | [backend/app/agents/__init__.py](../backend/app/agents/__init__.py) | 1 | — |
 | [backend/app/agents/config.py](../backend/app/agents/config.py) | 45 | — |
 | [backend/app/agents/context.py](../backend/app/agents/context.py) | 97 | — |
@@ -1607,6 +1629,8 @@ python -m pytest
 | `processing_stage` | `Optional[str]` | `'completed'` |
 | `error_message` | `Optional[str]` | `None` |
 | `summary` | `Optional[str]` | `None` |
+| `category` | `str` | `'requirements'` |
+| `deleted_at` | `Optional[datetime]` | `None` |
 | `created_at` | `datetime` | `无默认值` |
 | `updated_at` | `datetime` | `无默认值` |
 
@@ -2057,6 +2081,8 @@ CREATE TABLE IF NOT EXISTS project_documents (
     processing_stage VARCHAR(50) NOT NULL DEFAULT 'completed',
     error_message TEXT,
     summary TEXT,
+    category VARCHAR(20) NOT NULL DEFAULT 'requirements' CHECK (category IN ('requirements', 'supporting')),
+    deleted_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

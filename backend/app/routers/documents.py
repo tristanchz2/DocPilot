@@ -1,14 +1,11 @@
 import logging
-import urllib.request
 import uuid
 from typing import List
 from urllib.parse import quote
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile, status
 
 from ..core.upload_limit import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB
 from ..database import (
-    count_processing_documents,
-    count_unsorted_concepts,
     create_project_document,
     delete_project_document,
     fail_unfinished_documents,
@@ -19,7 +16,6 @@ from ..database import (
     list_project_documents,
     restart_failed_document,
     save_document_chunks,
-    save_document_concepts,
     update_project_document_status,
 )
 from ..dependencies import current_user
@@ -29,10 +25,11 @@ from ..schemas.document import (
     DocumentUploadResponse,
 )
 from ..services.chunking_service import chunk_markdown_with_chonkie
-from ..services.concept_service import embed_concepts, extract_concepts
-from ..services.concept_tree_service import organise_concepts
+from ..services.analysis_service import LABELS, after_analysis, analyse_document, analysis_kind
 from ..services.embedding_service import generate_embeddings_for_chunks
 from ..services.preprocessing import PreprocessingError, run_preprocessing
+from ..services.llm_trace import call_context
+from ..services.requirement_service import CATEGORIES
 from ..services.storage_service import StorageUnavailableError, storage_service
 from ..core.document_chat import feature_enabled
 from ..services.fulltext_service import save_fulltext, locate_chunks, save_ranges
@@ -55,6 +52,17 @@ def fail_interrupted_documents() -> None:
 
 def _storage_name(filename: str) -> str:
     return filename.replace("\\", "/").rsplit("/", 1)[-1] or "uploaded_file"
+
+
+def _clean_category(raw: str) -> str:
+    """Validate the upload channel: requirements documents or supporting documents."""
+    value = (raw or "").strip().lower()
+    if value not in CATEGORIES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"category must be one of: {', '.join(CATEGORIES)}",
+        )
+    return value
 
 
 def _storage_unreachable(consequence: str) -> HTTPException:
@@ -96,16 +104,7 @@ def _process_document_in_background(
         fail_unfinished_documents(
             f"Processing stopped unexpectedly ({e}). Retry to process the file again.", document_id
         )
-    _organise_when_idle(project_id, user_id)
-
-
-def _organise_when_idle(project_id: int, user_id: int) -> None:
-    if count_processing_documents(project_id) or not count_unsorted_concepts(project_id):
-        return
-    try:
-        organise_concepts(project_id, user_id, get_user_settings(user_id))
-    except Exception as e:
-        logger.warning("Couldn't organise the concept map for project %s: %s", project_id, e)
+    after_analysis(project_id, user_id)
 
 
 def _process_document(
@@ -116,6 +115,7 @@ def _process_document(
     filename: str,
     chunk_size: int,
 ):
+    logger.info("Document %s (%s) started for project %s", document_id, filename, project_id)
     # ── Stage 1: Preprocessing ──
     # Unsupported files MUST report their error at this stage, not during upload.
     update_project_document_status(
@@ -229,7 +229,8 @@ def _process_document(
         summary=doc_summary,
     )
     try:
-        embeddings = generate_embeddings_for_chunks(chunk_texts, user_settings)
+        with call_context("chunk embeddings"):
+            embeddings = generate_embeddings_for_chunks(chunk_texts, user_settings)
         chunks_to_insert = []
         for idx, c in enumerate(raw_chunks):
             emb = embeddings[idx] if idx < len(embeddings) else None
@@ -253,45 +254,35 @@ def _process_document(
         )
         return
 
-    # ── Stage 5: Concepts ──
-    update_project_document_status(
-        document_id,
-        total_chunks=len(raw_chunks),
-        status="processing",
-        processing_stage="concepts",
-        summary=doc_summary,
-    )
-    try:
-        extracted = extract_concepts(chunk_texts, user_settings)
-        concept_embeddings = embed_concepts(extracted, user_settings)
-        save_document_concepts(
-            project_id,
-            document_id,
-            [
-                {
-                    "name": concept.name,
-                    "name_key": concept.key,
-                    "description": concept.description,
-                    "embedding": concept_embeddings[index] if index < len(concept_embeddings) else None,
-                    "chunk_ids": [chunk_ids[position] for position in sorted(concept.chunk_indices)],
-                }
-                for index, concept in enumerate(extracted)
-            ],
-        )
-    except Exception as e:
-        if isinstance(e, RuntimeError):
-            logger.warning("Concept extraction failed for document %s: %s", document_id, e)
-        else:
-            logger.exception("Concept extraction failed for document %s", document_id)
+    # ── Stage 5: Analysis (what the project's expert needs) ──
+    project = find_project_by_id(project_id, user_id)
+    kind = analysis_kind(project["expert"] if project else None)
+    if kind:
+        document = get_project_document(document_id, user_id)
+        category = (document or {}).get("category") or "requirements"
         update_project_document_status(
             document_id,
             total_chunks=len(raw_chunks),
-            status="failed",
-            processing_stage="concepts",
+            status="processing",
+            processing_stage=kind,
             summary=doc_summary,
-            error_message=f"Concept extraction failed: {e}",
         )
-        return
+        try:
+            analyse_document(kind, document_id, project_id, chunk_ids, chunk_texts, user_settings, category=category)
+        except Exception as e:
+            if isinstance(e, RuntimeError):
+                logger.warning("%s failed for document %s: %s", LABELS[kind], document_id, e)
+            else:
+                logger.exception("%s failed for document %s", LABELS[kind], document_id)
+            update_project_document_status(
+                document_id,
+                total_chunks=len(raw_chunks),
+                status="failed",
+                processing_stage=kind,
+                summary=doc_summary,
+                error_message=f"{LABELS[kind]} failed: {e}",
+            )
+            return
 
     # ── Stage 6: Completed ──
     update_project_document_status(
@@ -301,6 +292,7 @@ def _process_document(
         processing_stage="completed",
         summary=doc_summary,
     )
+    logger.info("Document %s (%s) is ready", document_id, filename)
 
 
 @router.get("", response_model=List[DocumentResponse])
@@ -318,10 +310,16 @@ def upload_document(
     project_id: int,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    category: str = Form("requirements"),
     chunk_size: int = 512,
     user: dict = Depends(current_user),
 ) -> DocumentUploadResponse:
-    _verify_project_access(project_id, user["id"])
+    project = _verify_project_access(project_id, user["id"])
+    if analysis_kind(project["expert"]) != "requirements":
+        # Only requirement projects have upload channels; other experts ignore it.
+        document_category = "requirements"
+    else:
+        document_category = _clean_category(category)
 
     filename = file.filename or "uploaded_file"
     file_size = file.size or 0
@@ -352,6 +350,7 @@ def upload_document(
         total_chunks=0,
         status="processing",
         processing_stage="preprocessing",
+        category=document_category,
     )
 
     # 3. Schedule background processing for preprocessing, chunking, summary & embeddings
@@ -470,11 +469,23 @@ def download_document(
 def remove_document(
     project_id: int,
     document_id: int,
+    delete_rules: bool = False,
+    delete_frs: bool = False,
     user: dict = Depends(current_user),
 ):
+    """Remove a document.
+
+    What it extracted is kept by default: the rules and FRs stay, still tagged with
+    the document they came from. Pass ``delete_rules`` and/or ``delete_frs`` to take
+    them with the document.
+    """
     _verify_project_access(project_id, user["id"])
     doc = get_project_document(document_id, user["id"])
-    deleted = delete_project_document(document_id, user["id"]) if doc and doc["project_id"] == project_id else None
+    deleted = (
+        delete_project_document(document_id, user["id"], delete_rules=delete_rules, delete_frs=delete_frs)
+        if doc and doc["project_id"] == project_id
+        else None
+    )
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

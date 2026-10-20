@@ -1,4 +1,7 @@
 import os
+import re
+import unicodedata
+from contextlib import contextmanager
 from pathlib import Path
 from .core.document_chat import feature_enabled
 
@@ -162,6 +165,7 @@ def initialize_database() -> None:
                 processing_stage VARCHAR(50) NOT NULL DEFAULT 'completed',
                 error_message TEXT,
                 summary TEXT,
+                category VARCHAR(20) NOT NULL DEFAULT 'requirements' CHECK (category IN ('requirements', 'supporting')),
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
@@ -170,6 +174,15 @@ def initialize_database() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS project_documents_project_idx ON project_documents (project_id, created_at DESC)"
         )
+        # Which upload channel the document came from. A 'supporting' document (policy,
+        # interface, API description) never defines functional requirements; see
+        # requirement_service.extract_requirements.
+        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS category VARCHAR(20) NOT NULL DEFAULT 'requirements'")
+        # Deleting a document is a soft delete: the row survives so requirements can keep
+        # pointing at the document they came from, while the file and its chunks go away.
+        connection.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ")
+        connection.execute("ALTER TABLE project_documents DROP COLUMN IF EXISTS scope")
+        connection.execute("ALTER TABLE project_documents DROP COLUMN IF EXISTS role")
         try:
             connection.execute(
                 """
@@ -326,6 +339,30 @@ def initialize_database() -> None:
         )
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS requirements (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                document_id BIGINT REFERENCES project_documents(id) ON DELETE CASCADE,
+                source VARCHAR(20) NOT NULL DEFAULT 'document' CHECK (source IN ('document', 'note', 'manual', 'import')),
+                status VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded')),
+                superseded_by BIGINT REFERENCES requirements(id) ON DELETE SET NULL,
+                code VARCHAR(40) NOT NULL DEFAULT '',
+                title VARCHAR(120) NOT NULL,
+                text TEXT NOT NULL,
+                kind VARCHAR(20) NOT NULL CHECK (kind IN ('functional', 'non_functional', 'business_rule', 'constraint', 'other')),
+                priority VARCHAR(20) NOT NULL DEFAULT '',
+                feature VARCHAR(80) NOT NULL DEFAULT '',
+                position INT NOT NULL DEFAULT 0,
+                embedding vector,
+                analysed_at TIMESTAMPTZ,
+                confirmed_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS assessments (
                 id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -340,6 +377,58 @@ def initialize_database() -> None:
                 dropped INT NOT NULL DEFAULT 0,
                 checked BOOLEAN NOT NULL DEFAULT TRUE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS requirements_project_idx ON requirements (project_id, document_id, position)"
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS requirement_chunks (
+                requirement_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+                chunk_id BIGINT NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
+                PRIMARY KEY (requirement_id, chunk_id)
+            )
+            """
+        )
+        connection.execute("CREATE INDEX IF NOT EXISTS requirement_chunks_chunk_idx ON requirement_chunks (chunk_id)")
+        connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS analysed_at TIMESTAMPTZ")
+        connection.execute("ALTER TABLE requirements ALTER COLUMN document_id DROP NOT NULL")
+        connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS source VARCHAR(20) NOT NULL DEFAULT 'document'")
+        connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'active'")
+        # Functional requirements are drafted from documents and must be confirmed before
+        # they are matched or retrieved; rules (and notes) are trusted on insert.
+        connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ")
+        connection.execute("ALTER TABLE requirements DROP CONSTRAINT IF EXISTS requirements_source_check")
+        connection.execute(
+            "ALTER TABLE requirements ADD CONSTRAINT requirements_source_check "
+            "CHECK (source IN ('document', 'note', 'manual', 'import'))"
+        )
+        connection.execute(
+            "UPDATE requirements SET confirmed_at = created_at WHERE confirmed_at IS NULL "
+            "AND source IN ('document', 'note') AND kind <> 'functional'"
+        )
+        connection.execute(
+            "ALTER TABLE requirements ADD COLUMN IF NOT EXISTS superseded_by BIGINT REFERENCES requirements(id) ON DELETE SET NULL"
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS requirement_links (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                source_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+                target_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+                relation VARCHAR(20) NOT NULL CHECK (relation IN ('duplicate', 'refinement', 'contradiction')),
+                kind VARCHAR(20) NOT NULL DEFAULT 'rule' CHECK (kind IN ('rule', 'fr_rule')),
+                origin VARCHAR(20) NOT NULL DEFAULT 'model' CHECK (origin IN ('model', 'deterministic')),
+                explanation TEXT NOT NULL DEFAULT '',
+                needs_reconcile BOOLEAN NOT NULL DEFAULT FALSE,
+                resolution VARCHAR(20) NOT NULL DEFAULT '',
+                resolution_note TEXT NOT NULL DEFAULT '',
+                resolved_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (source_id, target_id)
             )
             """
         )
@@ -365,6 +454,24 @@ def initialize_database() -> None:
                 verification TEXT NOT NULL DEFAULT ''
             )
             """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS requirement_links_project_idx ON requirement_links (project_id, relation)"
+        )
+        connection.execute("CREATE INDEX IF NOT EXISTS requirement_links_target_idx ON requirement_links (target_id)")
+        connection.execute("ALTER TABLE requirement_links ADD COLUMN IF NOT EXISTS resolution VARCHAR(20) NOT NULL DEFAULT ''")
+        connection.execute("ALTER TABLE requirement_links ADD COLUMN IF NOT EXISTS resolution_note TEXT NOT NULL DEFAULT ''")
+        connection.execute("ALTER TABLE requirement_links ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ")
+        connection.execute("ALTER TABLE requirement_links ADD COLUMN IF NOT EXISTS needs_reconcile BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute("ALTER TABLE requirement_links ADD COLUMN IF NOT EXISTS kind VARCHAR(20) NOT NULL DEFAULT 'rule'")
+        connection.execute("ALTER TABLE requirement_links DROP CONSTRAINT IF EXISTS requirement_links_kind_check")
+        connection.execute(
+            "ALTER TABLE requirement_links ADD CONSTRAINT requirement_links_kind_check CHECK (kind IN ('rule', 'fr_rule'))"
+        )
+        connection.execute("ALTER TABLE requirement_links ADD COLUMN IF NOT EXISTS origin VARCHAR(20) NOT NULL DEFAULT 'model'")
+        connection.execute("ALTER TABLE requirement_links DROP CONSTRAINT IF EXISTS requirement_links_origin_check")
+        connection.execute(
+            "ALTER TABLE requirement_links ADD CONSTRAINT requirement_links_origin_check CHECK (origin IN ('model', 'deterministic'))"
         )
         connection.execute(
             """
@@ -397,6 +504,61 @@ def initialize_database() -> None:
                 ON assessment_attempts (assessment_id, started_at DESC);
             """
         )
+        # FR -> rule edges (business rules, non-functional requirements, constraints).
+        # Independent from requirement_links because the relation semantics differ.
+        connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS rule_checked_at TIMESTAMPTZ")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS requirement_rules (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                fr_id BIGINT REFERENCES requirements(id) ON DELETE CASCADE,
+                rule_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+                scope VARCHAR(10) NOT NULL DEFAULT 'fr' CHECK (scope IN ('fr', 'global')),
+                strength VARCHAR(10) NOT NULL DEFAULT 'related' CHECK (strength IN ('must', 'should', 'related')),
+                rationale TEXT NOT NULL DEFAULT '',
+                origin VARCHAR(10) NOT NULL DEFAULT 'auto' CHECK (origin IN ('auto', 'user')),
+                status VARCHAR(10) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'dismissed')),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (fr_id, rule_id)
+            )
+            """
+        )
+        connection.execute("CREATE INDEX IF NOT EXISTS requirement_rules_fr_idx ON requirement_rules (project_id, fr_id)")
+        connection.execute("CREATE INDEX IF NOT EXISTS requirement_rules_rule_idx ON requirement_rules (project_id, rule_id)")
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS requirement_rules_global_unique ON requirement_rules (project_id, rule_id) WHERE scope = 'global'"
+        )
+        # A project-wide rule is stored once, so switching it off for one FR needs its own
+        # override row. Presence of a dismissed row means "ignore this global rule here".
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS requirement_rule_overrides (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                fr_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+                rule_id BIGINT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+                status VARCHAR(10) NOT NULL DEFAULT 'dismissed' CHECK (status IN ('active', 'dismissed')),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (fr_id, rule_id)
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS requirement_rule_overrides_fr_idx ON requirement_rule_overrides (project_id, fr_id)"
+        )
+        # Approximate-nearest-neighbour index for requirement embeddings. pgvector only
+        # indexes columns with fixed dimensions, so this is a no-op until the column is
+        # declared as vector(n); guarded so an undimensioned column never blocks startup.
+        try:
+            with connection.transaction():
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS requirements_embedding_idx ON requirements USING hnsw (embedding vector_cosine_ops)"
+                )
+        except Exception:
+            pass
 
         if feature_enabled("DOCUMENT_FULLTEXT_ENABLED") or feature_enabled("DOCUMENT_FULLTEXT_CHAT_ENABLED"):
             connection.execute(Path(__file__).with_name("fulltext_schema.sql").read_text())
@@ -725,16 +887,17 @@ def create_project_document(
     processing_stage: str = "completed",
     error_message: str | None = None,
     summary: str | None = None,
+    category: str = "requirements",
 ) -> dict:
     with connect() as connection:
         return connection.execute(
             """INSERT INTO project_documents (
                    project_id, user_id, filename, file_size, content_type,
-                   storage_key, total_chunks, status, processing_stage, error_message, summary
-               ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   storage_key, total_chunks, status, processing_stage, error_message, summary, category
+               ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                RETURNING id, project_id, user_id, filename, file_size, content_type,
                          storage_key, total_chunks, status, processing_stage, error_message,
-                         summary, created_at, updated_at""",
+                         summary, category, created_at, updated_at""",
             (
                 project_id,
                 user_id,
@@ -747,6 +910,7 @@ def create_project_document(
                 processing_stage,
                 error_message,
                 summary,
+                category,
             ),
         ).fetchone()
 
@@ -756,10 +920,10 @@ def list_project_documents(project_id: int, user_id: int) -> list[dict]:
         return connection.execute(
             """SELECT d.id, d.project_id, d.user_id, d.filename, d.file_size,
                       d.content_type, d.storage_key, d.total_chunks, d.status,
-                      d.processing_stage, d.error_message, d.summary, d.created_at, d.updated_at
+                      d.processing_stage, d.error_message, d.summary, d.category, d.deleted_at, d.created_at, d.updated_at
                FROM project_documents d
                JOIN projects p ON p.id = d.project_id
-               WHERE d.project_id = %s AND p.user_id = %s
+               WHERE d.project_id = %s AND p.user_id = %s AND d.deleted_at IS NULL
                ORDER BY d.created_at ASC""",
             (project_id, user_id),
         ).fetchall()
@@ -770,10 +934,10 @@ def get_project_document(document_id: int, user_id: int) -> dict | None:
         return connection.execute(
             """SELECT d.id, d.project_id, d.user_id, d.filename, d.file_size,
                       d.content_type, d.storage_key, d.total_chunks, d.status,
-                      d.processing_stage, d.error_message, d.summary, d.created_at, d.updated_at
+                      d.processing_stage, d.error_message, d.summary, d.category, d.deleted_at, d.created_at, d.updated_at
                FROM project_documents d
                JOIN projects p ON p.id = d.project_id
-               WHERE d.id = %s AND p.user_id = %s""",
+               WHERE d.id = %s AND p.user_id = %s AND d.deleted_at IS NULL""",
             (document_id, user_id),
         ).fetchone()
 
@@ -808,7 +972,7 @@ def update_project_document_status(
                   WHERE id = %s
                   RETURNING id, project_id, user_id, filename, file_size, content_type,
                             storage_key, total_chunks, status, processing_stage, error_message,
-                            summary, created_at, updated_at"""
+                            summary, category, created_at, updated_at"""
         return connection.execute(sql, tuple(params)).fetchone()
 
 
@@ -834,33 +998,64 @@ def restart_failed_document(document_id: int) -> dict | None:
                WHERE id = %s AND status = 'failed'
                RETURNING id, project_id, user_id, filename, file_size, content_type,
                          storage_key, total_chunks, status, processing_stage, error_message,
-                         summary, created_at, updated_at""",
+                         summary, category, created_at, updated_at""",
             (document_id,),
         ).fetchone()
         if document:
             connection.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
+            connection.execute("DELETE FROM requirements WHERE document_id = %s", (document_id,))
             if connection.execute("SELECT to_regclass('document_fulltexts') AS name").fetchone()["name"]:
                 connection.execute("DELETE FROM document_fulltexts WHERE document_id = %s", (document_id,))
         return document
 
 
-def delete_project_document(document_id: int, user_id: int) -> dict | None:
+def delete_project_document(
+    document_id: int,
+    user_id: int,
+    delete_rules: bool = False,
+    delete_frs: bool = False,
+) -> dict | None:
+    """Soft-delete a document, optionally taking its requirements with it.
+
+    The row stays behind (marked with ``deleted_at``) so anything the user chose to
+    keep still knows which document it came from. The file and its chunks are gone
+    either way, so the requirements can no longer be re-derived.
+    """
     with connect() as connection:
         doc = connection.execute(
             """SELECT d.id, d.project_id, d.user_id, d.filename, d.storage_key
                FROM project_documents d
                JOIN projects p ON p.id = d.project_id
-               WHERE d.id = %s AND p.user_id = %s""",
+               WHERE d.id = %s AND p.user_id = %s AND d.deleted_at IS NULL""",
             (document_id, user_id),
         ).fetchone()
         if not doc:
             return None
         _lock_project(connection, doc["project_id"])
+        # Functional requirements (FR drafts and confirmed FRs) and rules (everything
+        # else) are deleted only when the user asks for it. Rule edges cascade with the
+        # rules; a dismissed edge has nothing left to point at.
+        if delete_rules:
+            connection.execute(
+                "DELETE FROM requirements WHERE document_id = %s AND kind <> 'functional'",
+                (document_id,),
+            )
+        if delete_frs:
+            connection.execute(
+                "DELETE FROM requirements WHERE document_id = %s AND kind = 'functional'",
+                (document_id,),
+            )
+        connection.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
         connection.execute(
-            "DELETE FROM project_documents WHERE id = %s",
+            """UPDATE project_documents
+               SET deleted_at = CURRENT_TIMESTAMP, status = 'deleted', updated_at = CURRENT_TIMESTAMP
+               WHERE id = %s""",
             (document_id,),
         )
         _prune_ungrounded_study_data(connection, doc["project_id"])
+        _apply_decisions(connection, doc["project_id"])
+        doc["deleted_rules"] = delete_rules
+        doc["deleted_frs"] = delete_frs
         return doc
 
 
@@ -904,6 +1099,29 @@ def _vector_literal(embedding) -> str | None:
 
 def _lock_project(connection, project_id: int) -> None:
     connection.execute("SELECT pg_advisory_xact_lock(%s)", (project_id,))
+
+
+@contextmanager
+def project_transaction(project_id: int):
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        yield connection
+
+
+def _apply_decisions(connection, project_id: int) -> None:
+    connection.execute("UPDATE requirements SET status = 'active', superseded_by = NULL WHERE project_id = %s", (project_id,))
+    connection.execute(
+        """UPDATE requirements r SET status = 'superseded', superseded_by = l.source_id
+           FROM requirement_links l
+           WHERE l.project_id = %s AND l.kind = 'rule' AND l.resolution = 'keep_source' AND r.id = l.target_id""",
+        (project_id,),
+    )
+    connection.execute(
+        """UPDATE requirements r SET status = 'superseded', superseded_by = l.target_id
+           FROM requirement_links l
+           WHERE l.project_id = %s AND l.kind = 'rule' AND l.resolution = 'keep_target' AND r.id = l.source_id""",
+        (project_id,),
+    )
 
 
 def _prune_ungrounded_study_data(connection, project_id: int) -> None:
@@ -1331,6 +1549,21 @@ def search_project_chunks(
             return []
 
 
+SPARSE_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "how", "i", "if", "in", "is", "it", "its", "me",
+    "my", "of", "on", "or", "that", "the", "there", "this", "to", "was", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your",
+}
+
+
+def sparse_query(text: str) -> str:
+    terms = []
+    for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", text or ""):
+        word = token.strip("'-").lower()
+        if len(word) > 1 and word not in SPARSE_STOPWORDS and word not in terms:
+            terms.append(word)
+    return " | ".join(terms[:24])
+
+
 def hybrid_search_chunks(
     project_id: int,
     user_id: int,
@@ -1354,7 +1587,7 @@ def hybrid_search_chunks(
     scope_sql = " AND c.document_id = ANY(%s::bigint[])" if document_ids is not None else ""
     scope_args = (document_ids,) if document_ids is not None else ()
     has_vector = query_vector is not None and len(query_vector) > 0
-    clean_query = (query_text or "").strip()
+    clean_query = sparse_query(query_text)
     candidate_limit = max(limit * 5, 40)
 
     # 1. Attempt unified native PostgreSQL CTE hybrid search
@@ -1379,18 +1612,18 @@ def hybrid_search_chunks(
                            ROW_NUMBER() OVER (
                                ORDER BY ts_rank_cd(
                                    to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
-                                   plainto_tsquery('english', %s)
+                                   to_tsquery('english', %s)
                                ) DESC
                            ) AS sparse_rank,
                            ts_rank_cd(
                                to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
-                               plainto_tsquery('english', %s)
+                               to_tsquery('english', %s)
                            ) AS sparse_score
                     FROM document_chunks c
                     JOIN project_documents d ON d.id = c.document_id
                     JOIN projects p ON p.id = d.project_id
                     WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
-                      AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ plainto_tsquery('english', %s)
+                      AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
                     ORDER BY sparse_score DESC
                     LIMIT %s
                 ),
@@ -1484,13 +1717,13 @@ def hybrid_search_chunks(
                         f"""SELECT c.id,
                                   ts_rank_cd(
                                       to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
-                                      plainto_tsquery('english', %s)
+                                      to_tsquery('english', %s)
                                   ) AS score
                            FROM document_chunks c
                            JOIN project_documents d ON d.id = c.document_id
                            JOIN projects p ON p.id = d.project_id
                            WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
-                             AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ plainto_tsquery('english', %s)
+                             AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
                            ORDER BY score DESC
                            LIMIT %s""",
                         (clean_query, project_id, user_id, *scope_args, clean_query, candidate_limit),
@@ -1518,17 +1751,7 @@ def hybrid_search_chunks(
             all_candidate_ids = set(dense_ranks.keys()) | set(sparse_ranks.keys())
 
             if not all_candidate_ids:
-                return [
-                    {
-                        **c,
-                        "dense_rank": None,
-                        "dense_distance": None,
-                        "sparse_rank": None,
-                        "sparse_score": None,
-                        "rrf_score": 0.0,
-                    }
-                    for c in all_chunks[:limit]
-                ]
+                return []
 
             for cid in all_candidate_ids:
                 chunk = chunk_map.get(cid)
@@ -1564,6 +1787,465 @@ def hybrid_search_chunks(
         except Exception:
             return []
 
+
+def _text_key(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text or "").split()).casefold()
+
+
+def replace_document_requirements(project_id: int, document_id: int, requirements: list[dict]) -> None:
+    """Re-read a document's requirements.
+
+    Rules (and any functional requirement that was never confirmed) are replaced. A
+    functional requirement a human confirmed — and possibly edited — is preserved: the
+    document is only ever a source of FR drafts, never the authority for confirmed ones.
+    """
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        preserved = connection.execute(
+            """SELECT id, code, text FROM requirements
+               WHERE document_id = %s AND kind = 'functional' AND confirmed_at IS NOT NULL
+                 AND status = 'active'""",
+            (document_id,),
+        ).fetchall()
+        preserved_codes = {row["code"].strip().casefold() for row in preserved if row["code"].strip()}
+        preserved_texts = {_text_key(row["text"]) for row in preserved}
+        connection.execute(
+            "DELETE FROM requirements WHERE document_id = %s AND NOT (kind = 'functional' AND confirmed_at IS NOT NULL)",
+            (document_id,),
+        )
+        position = connection.execute(
+            "SELECT COALESCE(MAX(position), -1) + 1 AS next FROM requirements WHERE document_id = %s",
+            (document_id,),
+        ).fetchone()["next"]
+        for requirement in requirements:
+            code = requirement["code"]
+            if requirement["kind"] == "functional" and (
+                (code and code.strip().casefold() in preserved_codes) or _text_key(requirement["text"]) in preserved_texts
+            ):
+                # The human-confirmed requirement already covers this statement.
+                continue
+            confirmed = requirement.get("confirmed", requirement["kind"] != "functional")
+            requirement_id = connection.execute(
+                """INSERT INTO requirements (project_id, document_id, code, title, text, kind, priority, feature, position, embedding, confirmed_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CASE WHEN %s THEN CURRENT_TIMESTAMP ELSE NULL END)
+                   RETURNING id""",
+                (
+                    project_id,
+                    document_id,
+                    code,
+                    requirement["title"],
+                    requirement["text"],
+                    requirement["kind"],
+                    requirement["priority"],
+                    requirement["feature"],
+                    position,
+                    _vector_literal(requirement.get("embedding")),
+                    confirmed,
+                ),
+            ).fetchone()["id"]
+            for chunk_id in requirement["chunk_ids"]:
+                connection.execute(
+                    "INSERT INTO requirement_chunks (requirement_id, chunk_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (requirement_id, chunk_id),
+                )
+            position += 1
+
+
+REQUIREMENT_SELECT = """SELECT r.id, r.project_id, r.document_id, r.source, r.status, r.superseded_by, COALESCE(d.filename, '') AS filename, r.code, r.title,
+                      r.text, r.kind, r.priority, r.feature, r.position, r.confirmed_at, r.created_at,
+                      COALESCE(ARRAY_AGG(rc.chunk_id ORDER BY rc.chunk_id) FILTER (WHERE rc.chunk_id IS NOT NULL), '{}')
+                          AS chunk_ids
+               FROM requirements r
+               JOIN projects p ON p.id = r.project_id
+               LEFT JOIN project_documents d ON d.id = r.document_id
+               LEFT JOIN requirement_chunks rc ON rc.requirement_id = r.id"""
+REQUIREMENT_ORDER = "ORDER BY (r.document_id IS NULL) ASC, d.created_at ASC NULLS LAST, d.id ASC NULLS LAST, r.position ASC, r.created_at ASC, r.id ASC"
+
+
+def list_project_requirements(
+    project_id: int,
+    user_id: int,
+    include_drafts: bool = False,
+    include_supporting: bool = True,
+) -> list[dict]:
+    """The project's committed requirements.
+
+    Unconfirmed functional requirements are drafts: they live in the FR surface until a
+    human confirms them, so by default they are left out here. Pass ``include_drafts=True``
+    to include them.
+
+    Supporting documents (policy, interface, API descriptions) contribute rules to the
+    matching pool but never define functional requirements, so ``include_supporting=False``
+    leaves them out of the requirement set.
+    """
+    gate = "" if include_drafts else f" AND {FR_CONFIRMED}"
+    if not include_supporting:
+        gate += " AND (r.document_id IS NULL OR d.category = 'requirements')"
+    with connect() as connection:
+        return connection.execute(
+            f"""{REQUIREMENT_SELECT}
+               WHERE r.project_id = %s AND p.user_id = %s{gate}
+               GROUP BY r.id, d.id
+               {REQUIREMENT_ORDER}""",
+            (project_id, user_id),
+        ).fetchall()
+
+
+def get_project_requirement(requirement_id: int, project_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            f"""{REQUIREMENT_SELECT}
+               WHERE r.id = %s AND r.project_id = %s AND p.user_id = %s
+               GROUP BY r.id, d.id""",
+            (requirement_id, project_id, user_id),
+        ).fetchone()
+
+
+def create_requirement_note(project_id: int, title: str, text: str, kind: str, code: str, embedding) -> dict:
+    with connect() as connection:
+        return connection.execute(
+            """INSERT INTO requirements (project_id, document_id, source, code, title, text, kind, priority, feature, position, embedding, confirmed_at)
+               VALUES (%s, NULL, 'note', %s, %s, %s, %s, '', '', 0, %s, CURRENT_TIMESTAMP)
+               RETURNING id""",
+            (project_id, code, title, text, kind, _vector_literal(embedding)),
+        ).fetchone()
+
+
+def delete_requirement_note(requirement_id: int, project_id: int, user_id: int) -> bool:
+    with connect() as connection:
+        deleted = connection.execute(
+            """DELETE FROM requirements r
+               USING projects p
+               WHERE r.id = %s AND r.project_id = %s AND p.id = r.project_id AND p.user_id = %s AND r.source = 'note'
+               RETURNING r.id""",
+            (requirement_id, project_id, user_id),
+        ).fetchone()
+        if deleted:
+            _apply_decisions(connection, project_id)
+        return deleted is not None
+
+
+# --- Functional requirements and the FR surface ---
+# Functional requirements are extracted from documents as drafts (confirmed_at IS NULL)
+# and confirmed by a human on the FR panel. Confirmed ones are matched against rules.
+
+FR_SELECT = """SELECT r.id, r.project_id, r.source, r.status, r.code, r.title, r.text, r.kind, r.priority,
+                      r.feature, r.document_id, COALESCE(d.filename, '') AS filename,
+                      (d.deleted_at IS NOT NULL) AS document_removed,
+                      r.confirmed_at, r.created_at,
+                      (SELECT COUNT(*) FROM requirement_rules rr
+                        WHERE rr.project_id = r.project_id AND rr.status = 'active'
+                          AND rr.fr_id = r.id) AS rule_count,
+                      (SELECT COUNT(*) FROM requirement_rules rr
+                        WHERE rr.project_id = r.project_id AND rr.status = 'active'
+                          AND rr.scope = 'global'
+                          AND NOT EXISTS (SELECT 1 FROM requirement_rule_overrides o
+                                          WHERE o.project_id = rr.project_id AND o.fr_id = r.id
+                                            AND o.rule_id = rr.rule_id AND o.status = 'dismissed')) AS global_rule_count,
+                      (SELECT COUNT(*) FROM requirement_rules rr
+                         JOIN requirements q ON q.id = rr.rule_id
+                        WHERE rr.project_id = r.project_id AND rr.status = 'active'
+                          AND rr.fr_id = r.id AND q.kind = 'non_functional') AS non_functional_count,
+                      (SELECT COUNT(*) FROM requirement_rules rr
+                         JOIN requirements q ON q.id = rr.rule_id
+                        WHERE rr.project_id = r.project_id AND rr.status = 'active'
+                          AND rr.fr_id = r.id AND q.kind = 'business_rule') AS business_rule_count,
+                      (SELECT COUNT(*) FROM requirement_rules rr
+                         JOIN requirements q ON q.id = rr.rule_id
+                        WHERE rr.project_id = r.project_id AND rr.status = 'active'
+                          AND rr.fr_id = r.id AND q.kind = 'constraint') AS constraint_count
+               FROM requirements r
+               JOIN projects p ON p.id = r.project_id
+               LEFT JOIN project_documents d ON d.id = r.document_id"""
+
+
+def list_project_frs(project_id: int, user_id: int) -> list[dict]:
+    """The project's functional requirements, drafts first, each with its rule count."""
+    with connect() as connection:
+        return connection.execute(
+            f"""{FR_SELECT}
+                WHERE r.project_id = %s AND p.user_id = %s AND r.kind = 'functional' AND r.status = 'active'
+                ORDER BY (r.confirmed_at IS NULL) DESC, r.created_at ASC, r.id ASC""",
+            (project_id, user_id),
+        ).fetchall()
+
+
+def get_project_fr(requirement_id: int, project_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            f"""{FR_SELECT}
+                WHERE r.id = %s AND r.project_id = %s AND p.user_id = %s AND r.kind = 'functional'""",
+            (requirement_id, project_id, user_id),
+        ).fetchone()
+
+
+def update_functional_requirement(requirement_id: int, project_id: int, user_id: int, changes: dict) -> dict | None:
+    """Edit a draft or confirmed FR. Content edits reset relation and rule checking."""
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        current = connection.execute(
+            """SELECT r.id, r.code, r.title, r.text, r.priority
+               FROM requirements r
+               JOIN projects p ON p.id = r.project_id
+               WHERE r.id = %s AND r.project_id = %s AND p.user_id = %s
+                 AND r.kind = 'functional' AND r.status = 'active'""",
+            (requirement_id, project_id, user_id),
+        ).fetchone()
+        if not current:
+            return None
+        updated = {key: changes.get(key, current[key]) for key in ("code", "title", "text", "priority")}
+        changed = any(updated[key] != current[key] for key in ("title", "text"))
+        connection.execute(
+            """UPDATE requirements
+               SET code = %s, title = %s, text = %s, priority = %s,
+                   analysed_at = CASE WHEN %s THEN NULL ELSE analysed_at END,
+                   rule_checked_at = CASE WHEN %s THEN NULL ELSE rule_checked_at END,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = %s""",
+            (updated["code"], updated["title"], updated["text"], updated["priority"], changed, changed, requirement_id),
+        )
+    return get_project_fr(requirement_id, project_id, user_id)
+
+
+def delete_functional_requirement(requirement_id: int, project_id: int, user_id: int) -> bool:
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        deleted = connection.execute(
+            """DELETE FROM requirements r
+               USING projects p
+               WHERE r.id = %s AND r.project_id = %s AND p.id = r.project_id AND p.user_id = %s
+                 AND r.kind = 'functional'
+               RETURNING r.id""",
+            (requirement_id, project_id, user_id),
+        ).fetchone()
+        if deleted:
+            _apply_decisions(connection, project_id)
+        return deleted is not None
+
+
+def confirm_requirements(project_id: int, ids: list[int] | None = None) -> list[int]:
+    """Confirm drafts (all of them when ids is None) and queue them for re-analysis."""
+    scope = " AND id = ANY(%s::bigint[])" if ids else ""
+    params: tuple = (project_id, ids) if ids else (project_id,)
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        rows = connection.execute(
+            f"""UPDATE requirements
+                   SET confirmed_at = CURRENT_TIMESTAMP, analysed_at = NULL, rule_checked_at = NULL,
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE project_id = %s AND kind = 'functional' AND status = 'active' AND confirmed_at IS NULL{scope}
+                 RETURNING id""",
+            params,
+        ).fetchall()
+    return [row["id"] for row in rows]
+
+
+def list_requirement_documents(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT d.id AS document_id, d.filename, d.status, d.processing_stage, d.error_message, d.deleted_at,
+                      (SELECT COUNT(*) FROM requirements r
+                        WHERE r.document_id = d.id AND (r.kind <> 'functional' OR r.confirmed_at IS NOT NULL)) AS count
+               FROM project_documents d
+               JOIN projects p ON p.id = d.project_id
+               WHERE d.project_id = %s AND p.user_id = %s
+                 AND (d.deleted_at IS NULL OR EXISTS (
+                       SELECT 1 FROM requirements r
+                        WHERE r.document_id = d.id AND (r.kind <> 'functional' OR r.confirmed_at IS NOT NULL)))
+               ORDER BY d.created_at ASC, d.id ASC""",
+            (project_id, user_id),
+        ).fetchall()
+
+
+def select_documents_for_analysis(project_id: int, user_id: int, document_ids: list[int] | None) -> list[dict]:
+    if document_ids is None:
+        scope = "AND NOT EXISTS (SELECT 1 FROM requirements r WHERE r.document_id = d.id)"
+        params: tuple = (project_id, user_id)
+    else:
+        scope = "AND d.id = ANY(%s::bigint[])"
+        params = (project_id, user_id, document_ids)
+    with connect() as connection:
+        return connection.execute(
+            f"""SELECT d.id, d.total_chunks
+                FROM project_documents d
+                JOIN projects p ON p.id = d.project_id
+                WHERE d.project_id = %s AND p.user_id = %s AND d.status = 'ready' AND d.deleted_at IS NULL {scope}
+                ORDER BY d.created_at ASC, d.id ASC""",
+            params,
+        ).fetchall()
+
+
+def find_requirement(requirement_id: int, project_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT r.id, r.project_id, r.document_id, r.source, r.code, r.title, r.text, r.kind, r.feature, r.confirmed_at
+               FROM requirements r
+               JOIN projects p ON p.id = r.project_id
+               WHERE r.id = %s AND r.project_id = %s AND p.user_id = %s""",
+            (requirement_id, project_id, user_id),
+        ).fetchone()
+
+
+def get_requirement_chunks(requirement_id: int, project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT ch.id, ch.document_id, d.filename, ch.chunk_index, ch.content, ch.token_count
+               FROM requirement_chunks rc
+               JOIN requirements r ON r.id = rc.requirement_id
+               JOIN projects p ON p.id = r.project_id
+               JOIN document_chunks ch ON ch.id = rc.chunk_id
+               JOIN project_documents d ON d.id = ch.document_id
+               WHERE rc.requirement_id = %s AND r.project_id = %s AND p.user_id = %s
+               ORDER BY ch.chunk_index ASC""",
+            (requirement_id, project_id, user_id),
+        ).fetchall()
+
+
+def list_project_requirement_rows(project_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            f"""SELECT r.id, r.code, r.title, r.text, r.kind, r.feature, r.document_id, r.source, r.status, r.superseded_by,
+                      COALESCE(d.filename, 'Note') AS filename, COALESCE(d.category, 'requirements') AS category, r.analysed_at, r.confirmed_at,
+                      (r.embedding IS NOT NULL) AS embedded
+               FROM requirements r
+               LEFT JOIN project_documents d ON d.id = r.document_id
+               WHERE r.project_id = %s
+               {REQUIREMENT_ORDER}""",
+            (project_id,),
+        ).fetchall()
+
+
+def embedding_neighbours(project_id: int, requirement_id: int, limit: int, kinds: tuple[str, ...] | None = None) -> list[int]:
+    """Nearest requirements by embedding distance, optionally restricted to some kinds."""
+    kind_filter = "AND n.kind = ANY(%s)" if kinds else ""
+    params: list = [requirement_id, project_id]
+    if kinds:
+        params.append(list(kinds))
+    params.append(limit)
+    with connect() as connection:
+        try:
+            rows = connection.execute(
+                f"""SELECT n.id
+                   FROM requirements r
+                   JOIN requirements n ON n.project_id = r.project_id AND n.id <> r.id
+                   WHERE r.id = %s AND r.project_id = %s AND r.embedding IS NOT NULL AND n.embedding IS NOT NULL AND n.status = 'active'
+                   {kind_filter}
+                   ORDER BY n.embedding <=> r.embedding ASC
+                   LIMIT %s""",
+                tuple(params),
+            ).fetchall()
+        except Exception:
+            connection.rollback()
+            return []
+    return [row["id"] for row in rows]
+
+
+def count_unanalysed_requirements(project_id: int) -> int:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT COUNT(*) AS total FROM requirements
+               WHERE project_id = %s AND analysed_at IS NULL AND status = 'active'
+                 AND kind <> 'functional'""",
+            (project_id,),
+        ).fetchone()["total"]
+
+
+def reset_requirement_analysis(project_id: int) -> None:
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        connection.execute("UPDATE requirements SET analysed_at = NULL WHERE project_id = %s", (project_id,))
+
+
+def replace_requirement_links(
+    project_id: int,
+    requirement_ids: list[int],
+    links: list[dict],
+    kind: str = "rule",
+    origin: str = "model",
+) -> None:
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        decided = connection.execute(
+            """SELECT source_id, target_id, relation, resolution, resolution_note, resolved_at
+               FROM requirement_links
+               WHERE project_id = %s AND kind = %s AND resolution <> ''
+                 AND (source_id = ANY(%s::bigint[]) OR target_id = ANY(%s::bigint[]))""",
+            (project_id, kind, requirement_ids, requirement_ids),
+        ).fetchall()
+        decisions = {(frozenset((row["source_id"], row["target_id"])), row["relation"]): row for row in decided}
+        connection.execute(
+            """DELETE FROM requirement_links
+               WHERE project_id = %s AND kind = %s AND origin = %s
+                 AND (source_id = ANY(%s::bigint[]) OR target_id = ANY(%s::bigint[]))
+                 AND NOT (resolution = 'keep_source' AND target_id <> ALL(%s::bigint[]))
+                 AND NOT (resolution = 'keep_target' AND source_id <> ALL(%s::bigint[]))""",
+            (project_id, kind, origin, requirement_ids, requirement_ids, requirement_ids, requirement_ids),
+        )
+        for link in links:
+            kept = decisions.get((frozenset((link["source_id"], link["target_id"])), link["relation"]))
+            connection.execute(
+                """INSERT INTO requirement_links (project_id, source_id, target_id, relation, kind, origin, explanation, needs_reconcile, resolution, resolution_note, resolved_at)
+                   SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                   WHERE EXISTS (SELECT 1 FROM requirements WHERE id = %s AND project_id = %s)
+                     AND EXISTS (SELECT 1 FROM requirements WHERE id = %s AND project_id = %s)
+                   ON CONFLICT (source_id, target_id) DO UPDATE SET
+                       relation = EXCLUDED.relation,
+                       kind = EXCLUDED.kind,
+                       origin = EXCLUDED.origin,
+                       explanation = EXCLUDED.explanation,
+                       needs_reconcile = EXCLUDED.needs_reconcile,
+                       resolution = EXCLUDED.resolution,
+                       resolution_note = EXCLUDED.resolution_note,
+                       resolved_at = EXCLUDED.resolved_at,
+                       created_at = CURRENT_TIMESTAMP""",
+                (
+                    project_id, link["source_id"], link["target_id"], link["relation"], kind, origin, link["explanation"],
+                    bool(link.get("needs_reconcile")),
+                    kept["resolution"] if kept else "", kept["resolution_note"] if kept else "", kept["resolved_at"] if kept else None,
+                    link["source_id"], project_id, link["target_id"], project_id,
+                ),
+            )
+        if kind == "rule":
+            connection.execute(
+                "UPDATE requirements SET analysed_at = CURRENT_TIMESTAMP WHERE project_id = %s AND id = ANY(%s::bigint[])",
+                (project_id, requirement_ids),
+            )
+        _apply_decisions(connection, project_id)
+
+
+def list_requirement_links(project_id: int, user_id: int, include_fr_rule: bool = True) -> list[dict]:
+    fr_rule_filter = "" if include_fr_rule else "AND l.kind <> 'fr_rule'"
+    with connect() as connection:
+        return connection.execute(
+            f"""SELECT l.id, l.source_id, l.target_id, l.relation, l.kind, l.origin, l.explanation, l.needs_reconcile, l.resolution, l.resolution_note, l.resolved_at, l.created_at
+               FROM requirement_links l
+               JOIN projects p ON p.id = l.project_id
+               JOIN requirements s ON s.id = l.source_id
+               JOIN requirements t ON t.id = l.target_id
+               WHERE l.project_id = %s AND p.user_id = %s {fr_rule_filter}
+                 AND (l.resolution <> '' OR (s.status = 'active' AND t.status = 'active'))
+                 AND (
+                     l.kind <> 'fr_rule'
+                     OR (
+                         EXISTS (
+                             SELECT 1 FROM requirement_rules rr
+                             WHERE rr.project_id = l.project_id AND rr.rule_id = l.target_id
+                               AND rr.status = 'active'
+                               AND (rr.scope = 'global' OR rr.fr_id = l.source_id)
+                         )
+                         AND NOT EXISTS (
+                             SELECT 1 FROM requirement_rule_overrides o
+                             JOIN requirement_rules gr
+                               ON gr.project_id = o.project_id AND gr.rule_id = o.rule_id
+                              AND gr.scope = 'global' AND gr.status = 'active'
+                             WHERE o.project_id = l.project_id AND o.fr_id = l.source_id
+                               AND o.rule_id = l.target_id AND o.status = 'dismissed'
+                         )
+                     )
+                 )
+               ORDER BY CASE l.relation WHEN 'contradiction' THEN 0 WHEN 'duplicate' THEN 1 ELSE 2 END, l.id ASC""",
+            (project_id, user_id),
+        ).fetchall()
 
 
 def create_assessment(project_id: int, user_id: int, title: str, source: str, template_name: str, blueprint: dict, duration_minutes: int) -> dict:
@@ -1617,6 +2299,387 @@ def list_assessments(project_id: int, user_id: int) -> list[dict]:
             ASSESSMENT_SELECT + """ WHERE a.project_id = %s AND p.user_id = %s ORDER BY a.created_at DESC, a.id DESC""",
             (project_id, user_id),
         ).fetchall()
+
+
+def resolve_requirement_link(link_id: int, project_id: int, user_id: int, resolution: str, note: str) -> dict | None:
+    with connect() as connection:
+        row = connection.execute(
+            """UPDATE requirement_links l
+               SET resolution = %s, resolution_note = %s,
+                   resolved_at = CASE WHEN %s = '' THEN NULL ELSE CURRENT_TIMESTAMP END
+               FROM projects p
+               WHERE l.id = %s AND l.project_id = %s AND p.id = l.project_id AND p.user_id = %s
+               RETURNING l.id, l.source_id, l.target_id, l.relation, l.kind, l.origin, l.explanation, l.needs_reconcile, l.resolution, l.resolution_note, l.resolved_at, l.created_at""",
+            (resolution, note if resolution else "", resolution, link_id, project_id, user_id),
+        ).fetchone()
+        if row:
+            _apply_decisions(connection, project_id)
+        return row
+
+
+def requirements_near_vector(project_id: int, vector: list[float], limit: int) -> list[int]:
+    literal = _vector_literal(vector)
+    if literal is None:
+        return []
+    with connect() as connection:
+        try:
+            rows = connection.execute(
+                """SELECT id FROM requirements
+                   WHERE project_id = %s AND embedding IS NOT NULL AND status = 'active'
+                   ORDER BY embedding <=> %s ASC
+                   LIMIT %s""",
+                (project_id, literal, limit),
+            ).fetchall()
+        except Exception:
+            connection.rollback()
+            return []
+    return [row["id"] for row in rows]
+
+
+RULE_KINDS = ("non_functional", "business_rule", "constraint")
+MATCH_KINDS = ("functional",) + RULE_KINDS
+# Functional requirements only take part in matching once a human has confirmed them;
+# business rules, non-functional requirements and constraints are never gated.
+FR_CONFIRMED = "(r.kind <> 'functional' OR r.confirmed_at IS NOT NULL)"
+
+RULE_ROW_SELECT = """SELECT r.id, r.code, r.title, r.text, r.kind, r.feature, r.document_id, r.source, r.status,
+                           COALESCE(d.filename, 'Note') AS filename, r.analysed_at, r.rule_checked_at, r.confirmed_at,
+                           (r.embedding IS NOT NULL) AS embedded
+                    FROM requirements r
+                    LEFT JOIN project_documents d ON d.id = r.document_id"""
+
+
+def list_requirement_rows_for_rules(project_id: int) -> list[dict]:
+    """Every active, matchable requirement in the project, for FR<->rule recall and context."""
+    with connect() as connection:
+        return connection.execute(
+            f"""{RULE_ROW_SELECT}
+                WHERE r.project_id = %s AND r.status = 'active' AND r.kind = ANY(%s::text[]) AND {FR_CONFIRMED}
+                ORDER BY r.id ASC""",
+            (project_id, list(MATCH_KINDS)),
+        ).fetchall()
+
+
+def list_pending_rule_requirements(project_id: int, force: bool = False) -> list[dict]:
+    """Items whose FR<->rule matching has not run yet (all of them when forced)."""
+    scope = "" if force else "AND r.rule_checked_at IS NULL"
+    with connect() as connection:
+        return connection.execute(
+            f"""{RULE_ROW_SELECT}
+                WHERE r.project_id = %s AND r.status = 'active' AND r.kind = ANY(%s::text[]) AND {FR_CONFIRMED} {scope}
+                ORDER BY r.id ASC""",
+            (project_id, list(MATCH_KINDS)),
+        ).fetchall()
+
+
+def count_unmatched_requirements(project_id: int) -> int:
+    with connect() as connection:
+        return connection.execute(
+            f"""SELECT COUNT(*) AS total FROM requirements r
+               WHERE r.project_id = %s AND r.status = 'active' AND r.kind = ANY(%s::text[])
+                 AND {FR_CONFIRMED} AND r.rule_checked_at IS NULL""",
+            (project_id, list(MATCH_KINDS)),
+        ).fetchone()["total"]
+
+
+def list_global_rule_ids(project_id: int) -> list[int]:
+    """Rules already recorded as applying to the whole project (never per-FR edges)."""
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT DISTINCT rule_id FROM requirement_rules WHERE project_id = %s AND scope = 'global'",
+            (project_id,),
+        ).fetchall()
+    return [row["rule_id"] for row in rows]
+
+
+def reset_rule_matching(project_id: int) -> None:
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        connection.execute("UPDATE requirements SET rule_checked_at = NULL WHERE project_id = %s", (project_id,))
+
+
+def mark_rules_checked(project_id: int, requirement_ids: list[int]) -> None:
+    if not requirement_ids:
+        return
+    with connect() as connection:
+        connection.execute(
+            "UPDATE requirements SET rule_checked_at = CURRENT_TIMESTAMP WHERE project_id = %s AND id = ANY(%s::bigint[])",
+            (project_id, requirement_ids),
+        )
+
+
+RULE_EDGE_SELECT = """SELECT rr.id, rr.project_id, rr.fr_id, rr.rule_id, rr.scope, rr.strength, rr.rationale,
+                             rr.origin, rr.status, rr.created_at, rr.updated_at,
+                             r.code AS rule_code, r.title AS rule_title, r.text AS rule_text,
+                             r.kind AS rule_kind, r.feature AS rule_feature"""
+
+
+def upsert_requirement_rules(project_id: int, edges: list[dict], replace_fr: int | None = None) -> None:
+    """Write FR->rule edges, keeping human decisions (origin='user' / status='dismissed').
+
+    ``replace_fr`` makes the write authoritative for one requirement: the automatic edges the
+    previous pass produced for it are dropped first. Without that, every rebuild only ever
+    adds, so the panel slowly fills with edges the model no longer stands behind and coverage
+    climbs run after run. Dismissed and user-made edges are kept because those are decisions,
+    not output.
+    """
+    if not edges and replace_fr is None:
+        return
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        if replace_fr is not None:
+            connection.execute(
+                """DELETE FROM requirement_rules
+                   WHERE project_id = %s AND fr_id = %s AND scope = 'fr'
+                     AND origin = 'auto' AND status = 'active'""",
+                (project_id, replace_fr),
+            )
+        for edge in edges:
+            if edge.get("scope") == "global":
+                connection.execute(
+                    """INSERT INTO requirement_rules (project_id, fr_id, rule_id, scope, strength, rationale, origin)
+                       SELECT %s, NULL, %s, 'global', %s, %s, 'auto'
+                       WHERE EXISTS (SELECT 1 FROM requirements WHERE id = %s AND project_id = %s)
+                       ON CONFLICT (project_id, rule_id) WHERE scope = 'global' DO UPDATE SET
+                           strength = EXCLUDED.strength,
+                           rationale = EXCLUDED.rationale,
+                           updated_at = CURRENT_TIMESTAMP
+                       WHERE requirement_rules.origin <> 'user' AND requirement_rules.status <> 'dismissed'""",
+                    (project_id, edge["rule_id"], edge["strength"], edge["rationale"], edge["rule_id"], project_id),
+                )
+            else:
+                connection.execute(
+                    """INSERT INTO requirement_rules (project_id, fr_id, rule_id, scope, strength, rationale, origin)
+                       SELECT %s, %s, %s, 'fr', %s, %s, 'auto'
+                       WHERE EXISTS (SELECT 1 FROM requirements WHERE id = %s AND project_id = %s)
+                         AND EXISTS (SELECT 1 FROM requirements WHERE id = %s AND project_id = %s)
+                       ON CONFLICT (fr_id, rule_id) DO UPDATE SET
+                           strength = EXCLUDED.strength,
+                           rationale = EXCLUDED.rationale,
+                           updated_at = CURRENT_TIMESTAMP
+                       WHERE requirement_rules.origin <> 'user' AND requirement_rules.status <> 'dismissed'""",
+                    (project_id, edge["fr_id"], edge["rule_id"], edge["strength"], edge["rationale"],
+                     edge["fr_id"], project_id, edge["rule_id"], project_id),
+                )
+
+
+def list_project_requirement_rules(project_id: int, user_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            f"""{RULE_EDGE_SELECT}
+                FROM requirement_rules rr
+                JOIN projects p ON p.id = rr.project_id
+                JOIN requirements r ON r.id = rr.rule_id
+                WHERE rr.project_id = %s AND p.user_id = %s
+                ORDER BY rr.scope ASC, rr.id ASC""",
+            (project_id, user_id),
+        ).fetchall()
+
+
+def list_fr_rules(project_id: int, user_id: int, fr_id: int, include_dismissed: bool = False) -> list[dict]:
+    """The rules attached to one functional requirement.
+
+    ``include_dismissed`` also returns the rules the user switched off, so the FR panel can
+    offer to switch them back on instead of hiding the decision forever.
+
+    Project-wide rules are deliberately not included: they are not about this requirement,
+    they are stored once (`scope='global'`) and read through ``list_global_rules``. Mixing
+    them in made every requirement look matched against the same generic rules.
+    """
+    status = "" if include_dismissed else "AND rr.status = 'active'"
+    with connect() as connection:
+        return connection.execute(
+            f"""{RULE_EDGE_SELECT}
+                FROM requirement_rules rr
+                JOIN projects p ON p.id = rr.project_id
+                JOIN requirements r ON r.id = rr.rule_id
+                WHERE rr.project_id = %s AND p.user_id = %s {status}
+                  AND rr.fr_id = %s
+                ORDER BY r.kind ASC, rr.id ASC""",
+            (project_id, user_id, fr_id),
+        ).fetchall()
+
+
+def list_global_rules(project_id: int, user_id: int, include_dismissed: bool = False) -> list[dict]:
+    """The rules that apply to the whole project, stored once rather than per requirement."""
+    status = "" if include_dismissed else "AND rr.status = 'active'"
+    with connect() as connection:
+        return connection.execute(
+            f"""{RULE_EDGE_SELECT}
+                FROM requirement_rules rr
+                JOIN projects p ON p.id = rr.project_id
+                JOIN requirements r ON r.id = rr.rule_id
+                WHERE rr.project_id = %s AND p.user_id = %s AND rr.scope = 'global' {status}
+                ORDER BY r.kind ASC, rr.id ASC""",
+            (project_id, user_id),
+        ).fetchall()
+
+
+def list_rule_overrides(project_id: int, fr_id: int) -> dict[int, str]:
+    """``rule_id -> status`` overrides that apply to one functional requirement."""
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT rule_id, status FROM requirement_rule_overrides WHERE project_id = %s AND fr_id = %s",
+            (project_id, fr_id),
+        ).fetchall()
+    return {row["rule_id"]: row["status"] for row in rows}
+
+
+def set_requirement_rule_override(project_id: int, user_id: int, fr_id: int, rule_id: int, rule_status: str) -> bool:
+    """Ignore or restore a project-wide rule for one FR.
+
+    Returns False when the rule is not a global rule of this project, so the caller can
+    fall back to the per-FR edge endpoint instead of silently doing nothing.
+    """
+    with connect() as connection:
+        edge = connection.execute(
+            """SELECT 1 FROM requirement_rules rr
+               JOIN projects p ON p.id = rr.project_id
+               JOIN requirements f ON f.id = %s AND f.project_id = rr.project_id AND f.kind = 'functional'
+               WHERE rr.project_id = %s AND rr.rule_id = %s AND rr.scope = 'global' AND p.user_id = %s
+               LIMIT 1""",
+            (fr_id, project_id, rule_id, user_id),
+        ).fetchone()
+        if not edge:
+            return False
+        if rule_status == "dismissed":
+            connection.execute(
+                """INSERT INTO requirement_rule_overrides (project_id, fr_id, rule_id, status)
+                   VALUES (%s, %s, %s, 'dismissed')
+                   ON CONFLICT (fr_id, rule_id) DO UPDATE SET status = 'dismissed', updated_at = CURRENT_TIMESTAMP""",
+                (project_id, fr_id, rule_id),
+            )
+        else:
+            connection.execute(
+                "DELETE FROM requirement_rule_overrides WHERE project_id = %s AND fr_id = %s AND rule_id = %s",
+                (project_id, fr_id, rule_id),
+            )
+    return True
+
+
+def delete_requirement_rule(rule_id: int, project_id: int, user_id: int) -> bool:
+    """Delete a rule from the project (not just from one FR).
+
+    Edges, overrides and relation links cascade from ``requirements``.
+    """
+    with connect() as connection:
+        row = connection.execute(
+            """DELETE FROM requirements r
+               USING projects p
+               WHERE r.id = %s AND r.project_id = %s AND p.id = r.project_id AND p.user_id = %s
+                 AND r.kind <> 'functional'
+                 AND EXISTS (
+                     SELECT 1 FROM requirement_rules rr
+                     WHERE rr.project_id = r.project_id AND rr.rule_id = r.id
+                 )
+               RETURNING r.id""",
+            (rule_id, project_id, user_id),
+        ).fetchone()
+        if row:
+            # A rule that was superseded by this one must become active again.
+            _apply_decisions(connection, project_id)
+    return bool(row)
+
+
+def list_confirmed_fr_ids(project_id: int) -> list[int]:
+    with connect() as connection:
+        rows = connection.execute(
+            """SELECT id FROM requirements
+               WHERE project_id = %s AND kind = 'functional' AND status = 'active' AND confirmed_at IS NOT NULL
+               ORDER BY id ASC""",
+            (project_id,),
+        ).fetchall()
+    return [row["id"] for row in rows]
+
+
+def list_fr_rule_pairs(project_id: int) -> list[dict]:
+    """Active FR -> rule pairs, with global rules expanded per FR and overrides applied."""
+    with connect() as connection:
+        return connection.execute(
+            """SELECT f.id AS fr_id, f.code AS fr_code, f.text AS fr_text,
+                      COALESCE(fd.filename, 'Note') AS fr_filename,
+                      r.id AS rule_id, r.code AS rule_code, r.text AS rule_text,
+                      COALESCE(rd.filename, 'Note') AS rule_filename, rr.scope
+               FROM requirement_rules rr
+               JOIN requirements r ON r.id = rr.rule_id
+               JOIN requirements f
+                 ON f.project_id = rr.project_id AND f.kind = 'functional'
+                AND f.status = 'active' AND f.confirmed_at IS NOT NULL
+                AND (rr.scope = 'global' OR f.id = rr.fr_id)
+               LEFT JOIN project_documents fd ON fd.id = f.document_id
+               LEFT JOIN project_documents rd ON rd.id = r.document_id
+               LEFT JOIN requirement_rule_overrides o
+                 ON o.project_id = rr.project_id AND o.fr_id = f.id
+                AND o.rule_id = r.id AND o.status = 'dismissed'
+                AND rr.scope = 'global'
+               WHERE rr.project_id = %s AND rr.status = 'active'
+                 AND r.status = 'active' AND r.kind <> 'functional'
+                 AND o.id IS NULL
+               ORDER BY f.id ASC, r.id ASC""",
+            (project_id,),
+        ).fetchall()
+
+
+def clear_global_rules(project_id: int, rule_ids: list[int]) -> None:
+    """Drop automatic project-wide edges for rules that turned out to be scoped.
+
+    Triage is re-run on every forced pass, so a rule can move from global to scoped. Without
+    this the stale global edge would keep it out of every requirement's pool forever.
+    Human decisions are left alone.
+    """
+    if not rule_ids:
+        return
+    with connect() as connection:
+        _lock_project(connection, project_id)
+        connection.execute(
+            """DELETE FROM requirement_rules
+                WHERE project_id = %s AND rule_id = ANY(%s::int[]) AND scope = 'global'
+                  AND origin <> 'user' AND status <> 'dismissed'""",
+            (project_id, list(rule_ids)),
+        )
+
+
+def list_rule_frs(project_id: int, user_id: int, rule_id: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute(
+            """SELECT rr.id, rr.scope, rr.strength, rr.rationale, rr.origin, rr.status,
+                      f.id AS fr_id, f.code AS fr_code, f.title AS fr_title, f.text AS fr_text,
+                      f.kind AS fr_kind, f.feature AS fr_feature
+               FROM requirement_rules rr
+               JOIN projects p ON p.id = rr.project_id
+               LEFT JOIN requirements f ON f.id = rr.fr_id
+               WHERE rr.project_id = %s AND p.user_id = %s AND rr.rule_id = %s
+               ORDER BY rr.id ASC""",
+            (project_id, user_id, rule_id),
+        ).fetchall()
+
+
+def get_requirement_rule(edge_id: int, project_id: int, user_id: int) -> dict | None:
+    with connect() as connection:
+        return connection.execute(
+            f"""{RULE_EDGE_SELECT}
+                FROM requirement_rules rr
+                JOIN projects p ON p.id = rr.project_id
+                JOIN requirements r ON r.id = rr.rule_id
+                WHERE rr.id = %s AND rr.project_id = %s AND p.user_id = %s""",
+            (edge_id, project_id, user_id),
+        ).fetchone()
+
+
+def resolve_requirement_rule(edge_id: int, project_id: int, user_id: int, strength: str | None, status: str | None) -> dict | None:
+    with connect() as connection:
+        row = connection.execute(
+            """UPDATE requirement_rules rr
+               SET strength = COALESCE(%s, rr.strength),
+                   status = COALESCE(%s, rr.status),
+                   origin = 'user',
+                   updated_at = CURRENT_TIMESTAMP
+               FROM projects p
+               WHERE rr.id = %s AND rr.project_id = %s AND p.id = rr.project_id AND p.user_id = %s
+               RETURNING rr.id""",
+            (strength, status, edge_id, project_id, user_id),
+        ).fetchone()
+    return get_requirement_rule(edge_id, project_id, user_id) if row else None
 
 
 def get_assessment(assessment_id: int, project_id: int, user_id: int) -> dict | None:

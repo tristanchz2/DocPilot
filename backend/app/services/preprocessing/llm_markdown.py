@@ -3,6 +3,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from ..llm_service import chat_complete
+from ..llm_trace import call_context
 from ..summary_service import check_llm_configured
 from .base import Preprocessor, PreprocessingError, PreprocessResult, ToolStatus, decode_text
 
@@ -176,7 +177,8 @@ class LlmMarkdownPreprocessor(Preprocessor):
             return None
 
         try:
-            reply = unwrap_reply(chat_complete(SYSTEM_PROMPT, masked, user_settings, timeout=CALL_TIMEOUT_SECONDS))
+            with call_context("markdown normalization"):
+                reply = unwrap_reply(chat_complete(SYSTEM_PROMPT, masked, user_settings, timeout=CALL_TIMEOUT_SECONDS))
         except RuntimeError as exc:
             raise PreprocessingError(
                 f"{exc} Check your chat model in Settings, or choose “Keep original” for Markdown files."
