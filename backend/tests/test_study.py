@@ -272,7 +272,8 @@ def test_model_problems_are_reported_not_hidden(signed_in, study_model):
     assert "usable flashcard JSON for part 1 of 1" in unusable.json()["detail"]
     assert study_model.generation_calls == study_model.calls
 
-    study_model.replies = [json.dumps({"items": [{"concept_id": 1, "front": "Q", "back": "A", "sources": [999999]}]})]
+    # Both bounded attempts must fail; otherwise the fake model supplies a valid refill.
+    study_model.replies = [json.dumps({"items": [{"concept_id": 1, "front": "Q", "back": "A", "sources": [999999]}]})] * 2
     empty = generate(signed_in, project_id, "flashcard")
     assert empty.status_code == 400
     assert "didn't produce any usable flashcards" in empty.json()["detail"]

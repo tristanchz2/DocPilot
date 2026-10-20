@@ -162,6 +162,7 @@ export type ChatSource = {
 export type ChatAnswerPath = "rag" | "fulltext_direct" | "fulltext_hierarchical" | "agent";
 
 export type ChatMessage = {
+  query?: string;
   id: number;
   role: "user" | "assistant";
   text: string;
@@ -169,6 +170,37 @@ export type ChatMessage = {
   answer_path?: ChatAnswerPath | null;
   isError?: boolean;
   steps?: AgentProgress[];
+  verification?: VerificationReport | null;
+};
+
+export type VerificationClaim = {
+  claim: string;
+  classification: "supported" | "partially_supported" | "insufficient" | "unsupported" | "contradicted";
+  evidence: { document_id: number; chunk_index: number; quote: string }[];
+  explanation: string;
+  resolution: string;
+  blocking: boolean;
+  source_conflict: boolean;
+};
+
+export type VerificationDecision = {
+  classification?: "supported" | "partially_supported" | "insufficient" | "contradicted" | null;
+  evidence_sufficiency?: "sufficient" | "insufficient" | "undetermined";
+  status: "pass" | "needs_revision" | "unverifiable" | "disputed" | "failed" | "unavailable";
+  summary: string;
+  claims: VerificationClaim[];
+  complete: boolean;
+  completeness_explanation: string;
+  unresolved: string[];
+};
+
+export type VerificationReport = VerificationDecision & {
+  revision_count?: number;
+  query?: string;
+  scope: string;
+  termination_reason: string;
+  rounds: { version: number; origin_agent: string; answer: string; decision: VerificationDecision; response: string }[];
+  actions: { version: number; tool: string; arguments: Record<string, unknown>; outcome: string }[];
 };
 
 export type AgentProgress = {

@@ -6,6 +6,9 @@ from dataclasses import dataclass, field, replace
 from pydantic import BaseModel, Field, ValidationError
 
 from ..database import (
+    list_project_documents,
+    get_document_chunks,
+    save_document_concepts,
     create_study_items,
     get_concept_passages,
     list_study_texts,
@@ -440,7 +443,33 @@ def prepare_study_items(
     return Prepared(items=chosen, dropped=dropped, checked=checked, passages=list(source_passages.values()))
 
 
+def recover_study_concepts(project_id, user_id, user_settings):
+    """Repair legacy ready documents with missing concepts, using existing chunks."""
+    from .concept_service import extract_concepts
+    configured, problem = check_llm_configured(user_settings)
+    if not configured:
+        raise StudyGenerationError(problem)
+    for document in list_project_documents(project_id, user_id):
+        if document["status"] != "ready" or document["processing_stage"] != "completed":
+            continue
+        chunks = get_document_chunks(document["id"], user_id)
+        if not chunks:
+            continue
+        extracted = extract_concepts([chunk["content"] for chunk in chunks], user_settings)
+        if not extracted:
+            raise StudyGenerationError("The model did not return usable study concepts from the completed file. Retry generation or choose a stronger chat model in Settings.")
+        save_document_concepts(project_id, document["id"], [
+            {"name": concept.name, "name_key": concept.key, "description": concept.description,
+             "chunk_ids": [chunks[index]["id"] for index in sorted(concept.chunk_indices)]}
+            for concept in extracted
+        ], expected_version=document["updated_at"])
+        if extracted:
+            return
+
+
 def generate_study_items(project_id, user_id, kind, concept_ids, count, user_settings, complete=None) -> Generated:
+    if not concept_ids and not study_progress(project_id, user_id):
+        recover_study_concepts(project_id, user_id, user_settings)
     prepared = prepare_study_items(project_id, user_id, kind, concept_ids, count, user_settings, complete)
     return Generated(item_ids=create_study_items(project_id, kind, prepared.items),
                      dropped=prepared.dropped, checked=prepared.checked)

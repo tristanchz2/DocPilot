@@ -23,7 +23,10 @@ import { SettingsDialog } from "../../components/dialogs/SettingsDialog";
 import { ChunkViewerDialog } from "../../components/dialogs/ChunkViewerDialog";
 import { StudyPanel } from "../../components/study/StudyPanel";
 import { SourcesAccordion } from "./SourcesAccordion";
+import { VerificationAccordion } from "./VerificationAccordion";
+import type { VerificationReport } from "../../types";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { KnowledgeExpansion } from "./KnowledgeExpansion";
 import { AgentSteps } from "./AgentSteps";
 
 const MAX_UPLOAD_MB = 50;
@@ -391,6 +394,7 @@ export function ProjectPage({
         answer: string;
         sources: ChatSource[];
         answer_path?: ChatAnswerPath | null;
+        verification?: VerificationReport | null;
         model: string;
         provider: string;
       }>(`/api/projects/${project.id}/chat`, {
@@ -399,7 +403,7 @@ export function ProjectPage({
         body: JSON.stringify({
           query: prompt,
           history: historyPayload,
-          top_k: 4,
+          top_k: 3,
           mode: "hybrid",
         }),
       }, (event) => {
@@ -413,8 +417,10 @@ export function ProjectPage({
         id: assistantMsgId,
         role: "assistant",
         text: res.answer,
+        query: prompt,
         sources: res.sources,
         answer_path: res.answer_path,
+        verification: res.verification,
         steps,
       };
 
@@ -617,7 +623,13 @@ export function ProjectPage({
                             </button>
                           )}
                           {!item.isError && (
+                            <VerificationAccordion report={item.verification} sources={item.sources ?? []} />
+                          )}
+                          {!item.isError && (
                             <SourcesAccordion sources={item.sources ?? []} answerPath={item.answer_path} />
+                          )}
+                          {item.role === "assistant" && !item.isError && item.query && (
+                            <KnowledgeExpansion projectId={project.id} query={item.query} answer={item.text} />
                           )}
                         </div>
                       </article>
@@ -715,7 +727,7 @@ export function ProjectPage({
                 </div>
 
                 {expert === "academic" ? (
-                  <StudyPanel projectId={project.id} onOpenSettings={() => setShowSettings(true)} />
+                  <StudyPanel projectId={project.id} sourceRevision={sources.map(source => `${source.id}:${source.status}:${source.processing_stage}`).join("|")} onOpenSettings={() => setShowSettings(true)} />
                 ) : (
                   <ExpertPlaceholder expert={expert} />
                 )}

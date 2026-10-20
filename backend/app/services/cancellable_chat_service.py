@@ -19,6 +19,10 @@ _SLOTS = weakref.WeakKeyDictionary()
 MAX_REPLY_BYTES = 2*1024*1024
 
 
+class ModelServiceError(RuntimeError):
+    """Recoverable provider failure, distinct from cancellation and access errors."""
+
+
 def request_parts(messages, settings, limits):
     provider = (settings.get('chat_provider') or 'ollama').strip().lower()
     model = (settings.get('chat_model') or '').strip()
@@ -70,12 +74,12 @@ async def async_bounded_chat(messages, settings, limits, tools=None):
                 async with httpx.AsyncClient(verify=verify, timeout=limits.timeout_seconds, follow_redirects=False) as client:
                     async with client.stream('POST', endpoint, headers=headers, json=body) as response:
                         if response.status_code >= 300:
-                            raise RuntimeError(f'The chat model returned HTTP {response.status_code}.')
+                            raise ModelServiceError(f'The chat model returned HTTP {response.status_code}.')
                         data = bytearray()
                         async for part in response.aiter_bytes():
                             data.extend(part)
                             if len(data) > MAX_REPLY_BYTES:
-                                raise RuntimeError('The chat model response is too large.')
+                                raise ModelServiceError('The chat model response is too large.')
                 payload = json.loads(data)
                 if tools is not None:
                     # Native tool-call responses are validated by the agent adapter.
@@ -92,9 +96,9 @@ async def async_bounded_chat(messages, settings, limits, tools=None):
                                          and type(v) is int and v >= 0})
                 return text
     except (TimeoutError, httpx.HTTPError):
-        raise RuntimeError('The chat model could not be reached or timed out.') from None
+        raise ModelServiceError('The chat model could not be reached or timed out.') from None
     except (ValueError, TypeError, AttributeError):
-        raise RuntimeError('The chat model returned an invalid response.') from None
+        raise ModelServiceError('The chat model returned an invalid response.') from None
 
 
 class RequestTransport:

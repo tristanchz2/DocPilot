@@ -13,7 +13,8 @@ from .base import Arguments, Page, Tool, page, sources_result
 class Search(Arguments):
     query: str = Field(min_length=1, max_length=4000)
     document_ids: list[int] = Field(default_factory=list, max_length=10)
-    top_k: int | None = Field(default=None, ge=1, le=20)
+    top_k: int | None = Field(default=None, ge=3, le=20,
+                               description="Choose 3-20 passages for this task. Increase for missing evidence; decrease for focused follow-ups.")
 
 
 class Document(Arguments):
@@ -40,7 +41,7 @@ def document_tools(ctx: AgentContext) -> list[Tool]:
         for document_id in args.document_ids:
             ctx.document(document_id)
         result = retrieve_project_chunks(ctx.project_id, ctx.user_id, args.query,
-                                        top_k=args.top_k or ctx.top_k, mode=ctx.mode,
+                                        top_k=max(3, args.top_k or ctx.top_k), mode=ctx.mode,
                                         document_ids=args.document_ids or None)
         sources = []
         for row in result.chunks:
@@ -50,6 +51,7 @@ def document_tools(ctx: AgentContext) -> list[Tool]:
             sources.append(source)
         ctx.remember(sources)
         return {"scope": "retrieved passages, not complete-file coverage",
+                "requested_top_k": max(3, args.top_k or ctx.top_k), "returned_count": len(sources),
                 "sources": [source.model_dump() for source in sources]}
 
     def read_passages(args: Passages):

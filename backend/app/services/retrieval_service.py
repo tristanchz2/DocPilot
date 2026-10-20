@@ -27,6 +27,7 @@ def retrieve_project_chunks(
     - 'dense': executes vector search only (dense_weight=1.0, sparse_weight=0.0).
     - 'sparse': executes keyword full-text search only (dense_weight=0.0, sparse_weight=1.0).
     """
+    top_k = max(3, top_k)
     clean_query = (query or "").strip()
     user_settings = get_user_settings(user_id)
 

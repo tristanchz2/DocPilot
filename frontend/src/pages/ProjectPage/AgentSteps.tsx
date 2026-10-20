@@ -1,59 +1,77 @@
-import type { AgentProgress } from "../../types";
-import { ChatMarkdown } from "./ChatMarkdown";
+﻿import type { AgentProgress } from "../../types";
 
-function fieldLabel(key: string) {
-  return ({ query: "Search query", document_ids: "Documents", top_k: "Maximum results",
-    chunk_index: "Chunk", document_id: "Document ID", total_chunks: "Total chunks" } as Record<string, string>)[key]
-    ?? key.replace(/_/g, " ").replace(/^./, (letter) => letter.toUpperCase());
+const short = (text: string, limit = 140) => {
+  text = text.replace(/\s+/g, " ").trim();
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
+};
+function object(value?: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(value ?? "");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch { return {}; }
 }
-
-function ActivityValue({ value }: { value: unknown }) {
-  if (value === null || value === undefined) return <span>None</span>;
-  if (Array.isArray(value)) {
-    if (!value.length) return <span>None specified</span>;
-    return <div className="agent-value-list">{value.map((item, index) => <div key={index} className="agent-value-item"><ActivityValue value={item} /></div>)}</div>;
-  }
-  if (typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    if (typeof record.filename === "string" && typeof record.content === "string") {
-      return <details className="agent-source" open>
-        <summary><span>{record.filename}</span>{typeof record.chunk_index === "number" && <span>Chunk #{record.chunk_index}</span>}
-          {typeof record.score === "number" && <span>Score {record.score.toFixed(4)}</span>}</summary>
-        <div className="agent-source-passage"><ChatMarkdown text={record.content} /></div>
-      </details>;
-    }
-    return <dl className="agent-fields">{Object.entries(record).map(([key, item]) =>
-      <div key={key}><dt>{fieldLabel(key)}</dt><dd><ActivityValue value={item} /></dd></div>)}</dl>;
-  }
-  return typeof value === "string" ? <ChatMarkdown text={value} /> : <span>{String(value)}</span>;
-}
-
-function ActivityPayload({ text }: { text: string }) {
-  let value: unknown = text;
-  try { value = JSON.parse(text); } catch { /* Plain-text updates remain readable. */ }
-  return <div className="agent-payload"><ActivityValue value={value} /></div>;
-}
-
 function label(step: AgentProgress) {
-  if (step.stage === "retrieval") return "Using RAG · search_knowledge";
-  if (step.stage === "tool") return `Calling ${step.tool}`;
-  if (step.stage === "validation") return "Validating sources";
-  return "Model · generating response or selecting tools";
+  const revision = /^revision-(\d+)/.exec(step.id);
+  if (revision) return `Improving the answer · Revision ${revision[1]}`;
+  if (step.stage === "retrieval") return "Finding relevant sources";
+  if (step.tool === "list_documents") return "Checking available documents";
+  if (step.stage === "tool") return "Reading supporting material";
+  if (step.stage === "validation") return "Checking the answer";
+  return "Preparing the answer";
+}
+
+// Only selected public activity metadata is displayed, never arbitrary model/tool output.
+function detail(step: AgentProgress) {
+  if (step.status === "failed") return "This step could not finish.";
+  if (step.stage === "retrieval" || step.stage === "tool") {
+    const request = object(step.request);
+    const response = object(step.response);
+    const parts: string[] = [];
+    if (step.stage === "retrieval" && typeof request.query === "string") parts.push(`Searching: ${short(request.query)}`);
+    if (typeof response.returned_count === "number") parts.push(`${response.returned_count} passages found`);
+    if (Array.isArray(response.sources)) {
+      const names = [...new Set(response.sources.flatMap((source: unknown) => {
+        if (source && typeof source === "object" && "filename" in source && typeof source.filename === "string") return [short(source.filename, 60)];
+        return [];
+      }))];
+      if (names.length) parts.push(`Sources: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ", …" : ""}`);
+    }
+    return parts.join(" · ") || "Looking through project material for relevant evidence.";
+  }
+  if (step.id.startsWith("verification-")) {
+    const match = /^(supported|partially_supported|insufficient|contradicted):\s*(.*)$/s.exec(step.response ?? "");
+    const classes: Record<string, string> = { supported: "Supported", partially_supported: "Partially supported", insufficient: "Insufficient evidence", contradicted: "Contradicted" };
+    if (match) return `${classes[match[1]]}: ${short(match[2], 180)}`;
+    return "Comparing the answer with its sources and checking previous feedback.";
+  }
+  if (step.id.startsWith("revision-")) return "Revising the answer using verification feedback; it will be checked again.";
+  if (step.stage === "validation") return "Checking supporting sources before displaying the answer.";
+  return step.status === "completed" ? "Draft prepared or additional source lookup requested." : "Organizing the evidence into an answer.";
 }
 
 export function AgentSteps({ steps, live = false }: { steps: AgentProgress[]; live?: boolean }) {
   if (!steps.length) return null;
-  const list = <ol className="agent-steps-list">
-    {steps.map((step) => <li key={step.id} data-status={step.status}>
-      <div className="agent-step-content">
-        <span>{label(step)}</span>
-        {step.request && <section><h4>Request</h4><ActivityPayload text={step.request} /></section>}
-        {step.response && <section><h4>{step.tool ? "Tool result" : "Agent update"}</h4><ActivityPayload text={step.response} /></section>}
-      </div>
-      <small>{step.status === "running" ? "In progress" : step.status === "completed" ? "Done" : "Failed"}</small>
-    </li>)}
-  </ol>;
-  return live
-    ? <div className="agent-steps" role="status" aria-live="polite"><div className="chat-section-label thinking-label">Thinking</div>{list}</div>
-    : <details className="agent-steps" open><summary className="thinking-label">Thinking <span className="thinking-count">· {steps.length} {steps.length === 1 ? "step" : "steps"}</span></summary>{list}</details>;
+  // A revision wrapper already reports the outcome of its nested model calls.
+  const wrappers = new Set(steps.filter(step => /^revision-\d+$/.test(step.id)).map(step => step.id));
+  const activities = steps.filter(step => {
+    const nested = /^(revision-\d+)-model-/.exec(step.id);
+    return !nested || !wrappers.has(nested[1]);
+  });
+  const visible = live ? activities.slice(-5) : activities;
+  const list = <ol className="agent-steps-list">{visible.map((step) => <li key={step.id} data-status={step.status}>
+    <div className="agent-step-content">
+      <span>{label(step)}{live && step.status === "running" ? "..." : ""}</span>
+      <p>{detail(step)}</p>
+    </div>
+    <small>{step.status === "completed" ? "Done" : step.status === "failed" ? "Failed" : live ? "In progress" : "Stopped"}</small>
+  </li>)}</ol>;
+  if (live) return <div className="agent-steps" role="status" aria-live="polite">
+    <div className="chat-section-label thinking-label">Thinking</div>
+    {activities.length > 5 && <p>{activities.length - 5} earlier steps · Full activity available when the answer finishes.</p>}
+    {list}
+  </div>;
+  return <details className="agent-steps">
+    <summary className="thinking-label">Thinking</summary>
+    {list}
+  </details>;
 }

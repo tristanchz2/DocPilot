@@ -219,7 +219,7 @@ def test_concepts_without_a_listed_chunk_are_dropped():
 
 @pytest.mark.parametrize(
     "text",
-    ["Sure! Here are the concepts: none.", '{"concepts": "nope"}', '{"concepts": [{"name": 7, "chunks": [0]}]}', "{not json}"],
+    ["{}", '{"answer": "Wrong shape"}', '{"concepts": [{"name": "Invalid", "chunks": [999]}]}', "Sure! Here are the concepts: none.", '{"concepts": "nope"}', '{"concepts": [{"name": 7, "chunks": [0]}]}', "{not json}"],
 )
 def test_replies_that_are_not_concept_json_are_rejected(text):
     with pytest.raises(ConceptExtractionError):
@@ -245,6 +245,23 @@ def test_long_documents_are_sent_in_batches(monkeypatch):
     assert len(prompts) == 2
     assert "c" * 60 not in prompts[0] and "a" * 60 not in prompts[1]
     assert result == {"Shared": [0, 1, 2], "Only 0": [0], "Only 2": [2]}
+
+
+def test_empty_concepts_cannot_mark_uploaded_file_ready(signed_in, concept_model):
+    project_id = create_project(signed_in)
+    concept_model.extract = lambda prompt: '{"concepts": []}'
+    doc = upload(signed_in, project_id, "week1.md", GRADIENT)
+    result = document(signed_in, project_id, doc["id"])
+    assert result["status"] == "failed"
+    assert result["processing_stage"] == "concepts"
+    assert "No study concepts" in result["error_message"]
+
+
+def test_empty_batch_is_allowed_if_other_batches_have_concepts(monkeypatch):
+    monkeypatch.setattr(concept_service, "BATCH_CHARS", 5)
+    replies = iter(['{"concepts": []}', reply(("Hash", [1]))])
+    result = extract_concepts(["Title", "Hash definition"], {}, complete=lambda *args, **kwargs: next(replies))
+    assert result[0].chunk_indices == {1}
 
 
 def test_an_unusable_reply_is_asked_for_again_once():
