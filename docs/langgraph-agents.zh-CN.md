@@ -241,6 +241,8 @@ OpenAI 兼容响应要求工具调用完成原因是 `tool_calls`，最终文本
 | 限制 | 默认值 | 配置方式 |
 | --- | --- | --- |
 | Agent 开关 | `true` | `AGENTS_ENABLED` |
+| 验证开关 | `true` | `VERIFICATION_ENABLED`，false 时直接返回原 agent 答案，`verification` 为 null |
+| 验证返工次数 | 3 | `VERIFICATION_MAX_REVISIONS`，0 至 3 |
 | 模型决策轮数 | 6 | `AGENT_MAX_ROUNDS`，1 至 12 |
 | 工具调用数量 | 8 | `AGENT_MAX_TOOL_CALLS`，1 至 24 |
 | 请求总时限 | 180 秒 | `AGENT_TIMEOUT_SECONDS`，10 至 180 |

@@ -88,7 +88,8 @@ def test_requirement_agent_lists_rules_for_a_functional_requirement(signed_in, m
     monkeypatch.setenv("AGENTS_ENABLED", "true")
     project = signed_in.post("/api/projects", json={"title": "Requirement agent", "expert": "requirement"}).json()
     result = signed_in.post(f"/api/projects/{project['id']}/documents", files={"file": (
-        "srs.md", io.BytesIO(b"# Payments SRS\n\n## NFR1 - Checkout latency\n\nThe checkout shall complete within two seconds.\n"), "text/markdown")})
+        "srs.md", io.BytesIO(b"# Payments SRS\n\n## NFR1 - Checkout latency\n\nThe checkout shall complete within two seconds.\n\n"
+                  b"## NFR2 - Data protection\n\nAll stored card data must be encrypted at rest.\n"), "text/markdown")})
     assert result.status_code == 201, result.text
     fr = fr_factory(signed_in, project["id"], [{
         "code": "FR1",
@@ -109,4 +110,6 @@ def test_requirement_agent_lists_rules_for_a_functional_requirement(signed_in, m
     assert response.json()["expert"] == "requirement"
     assert response.json()["answer_path"] == "agent"
     assert "verification" in response.json()
-    assert "NFR1" in [rule["code"] for rule in observed[0]["rules"]]
+    scopes = {rule["code"]: rule["scope"] for rule in observed[0]["rules"]}
+    assert "NFR1" in scopes
+    assert scopes["NFR2"] == "global"

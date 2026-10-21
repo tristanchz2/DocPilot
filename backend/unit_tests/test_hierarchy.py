@@ -249,7 +249,7 @@ class IntegrationTests(unittest.TestCase):
             hierarchical.assert_called_once()
             llm.return_value=baseline.route('enumeration')
             refusal = chat.execute_project_chat(3,2,'List everything in a.md')
-            self.assertIn('穷举', refusal.answer)
+            self.assertIn('Exhaustive requests require the full text', refusal.answer)
             self.assertIsNone(refusal.answer_path)
             self.assertEqual(hierarchical.call_count,1)
             llm.return_value=baseline.route('local')

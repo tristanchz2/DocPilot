@@ -35,6 +35,10 @@
 
 最多返工 3 次：初次验证后，最多执行 3 次“原 agent 修订 → 再验证”，因此最多 4 次验证。任一轮 supported 即停止。默认 VERIFICATION_MAX_REVISIONS=3，可配置 0–3；0 表示只验证不返工。
 
+`VERIFICATION_ENABLED=false` 完全跳过验证：直接返回原 agent 的答案，响应中的 `verification` 为 null，前端不显示 Verification 面板。评测做 on/off 消融时用这个开关，两种设置都走同一条 agent 路径。
+
+验证和返工共用 agent 的总时限（`AGENT_TIMEOUT_SECONDS`）。时限在验证阶段用尽时不会丢掉已经生成的答案：首次验证超时显示 Review unavailable（termination_reason=model_budget），返工阶段超时保留最后一次已验证的答案及其分类（revision_budget）。只有访问撤销和用户取消仍然终止整个请求。
+
 修订保留原 agent 上下文，只开放文档列表、检索与原文读取工具，不重复生成练习等动作。每轮携带上一轮分类、具体问题和来源；不能靠删除原问题的重要部分来逃避验证。实际调用仍受累计模型、工具、上下文和时间预算约束。
 
 返工必须返回 `{"answer":"修订后的正文","changes":["针对每条意见的具体改动及位置"]}`。不能只承诺修改、追加免责声明，或保留被指出的错误。后端只将 answer 展示为正文，changes 留在版本记录中，作为待核实的修改声明。

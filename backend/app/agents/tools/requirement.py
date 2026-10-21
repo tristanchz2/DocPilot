@@ -37,7 +37,12 @@ def requirement_tools(ctx: AgentContext) -> list[Tool]:
         row = db.find_requirement(args.requirement_id, ctx.project_id, ctx.user_id)
         if row is None:
             return {"error": "Requirement not found in this project."}
-        links = db.list_fr_rules(ctx.project_id, ctx.user_id, args.requirement_id)
+        overrides = db.list_rule_overrides(ctx.project_id, args.requirement_id)
+        links = [
+            *db.list_fr_rules(ctx.project_id, ctx.user_id, args.requirement_id),
+            *(link for link in db.list_global_rules(ctx.project_id, ctx.user_id)
+              if overrides.get(link["rule_id"]) != "dismissed"),
+        ]
         ctx.remember_requirements([row, *(
             {"id": link["rule_id"], "code": link["rule_code"], "title": link["rule_title"],
              "kind": link["rule_kind"]}
