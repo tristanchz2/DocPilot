@@ -1183,6 +1183,24 @@ def save_document_concepts(project_id: int, document_id: int, concepts: list[dic
         _prune_ungrounded_study_data(connection, project_id)
 
 
+def list_expansion_concepts(project_id: int, user_id: int) -> list[dict]:
+    """Bounded domain hints from live, authorized document-backed concepts."""
+    with connect() as connection:
+        return connection.execute(
+            """SELECT DISTINCT c.id, LEFT(c.name, 80) AS name,
+                      LEFT(c.description, 160) AS description,
+                      d.id AS document_id, LEFT(d.filename, 120) AS filename
+               FROM concepts c
+               JOIN projects p ON p.id = c.project_id
+               JOIN concept_chunks cc ON cc.concept_id = c.id
+               JOIN project_documents d ON d.id = cc.document_id AND d.project_id = c.project_id
+               WHERE c.project_id = %s AND p.user_id = %s AND d.deleted_at IS NULL
+                 AND d.status = 'ready' AND d.processing_stage = 'completed'
+               ORDER BY c.id, d.id LIMIT 20""",
+            (project_id, user_id),
+        ).fetchall()
+
+
 def list_project_concepts(project_id: int, user_id: int) -> list[dict]:
     with connect() as connection:
         return connection.execute(
@@ -1555,13 +1573,21 @@ SPARSE_STOPWORDS = {
 }
 
 
-def sparse_query(text: str) -> str:
+def sparse_query(text: str, expansion_terms: tuple[str, ...] = ()) -> str:
     terms = []
     for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", text or ""):
         word = token.strip("'-").lower()
         if len(word) > 1 and word not in SPARSE_STOPWORDS and word not in terms:
             terms.append(word)
-    return " | ".join(terms[:24])
+    # Reserve at most eight slots for synonyms; preserve the original query's
+    # priority and the existing 24-term cap even for long questions.
+    extras = []
+    for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", " ".join(expansion_terms)):
+        word = token.strip("'-").lower()
+        if len(word) > 1 and word not in SPARSE_STOPWORDS and word not in terms and word not in extras:
+            extras.append(word)
+    extras = extras[:8]
+    return " | ".join(terms[:24 - len(extras)] + extras)
 
 
 def hybrid_search_chunks(
@@ -1574,6 +1600,7 @@ def hybrid_search_chunks(
     dense_weight: float = 1.0,
     sparse_weight: float = 1.0,
     document_ids: list[int] | None = None,
+    expansion_terms: tuple[str, ...] = (),
 ) -> list[dict]:
     """
     Hybrid Search combining:
@@ -1587,7 +1614,7 @@ def hybrid_search_chunks(
     scope_sql = " AND c.document_id = ANY(%s::bigint[])" if document_ids is not None else ""
     scope_args = (document_ids,) if document_ids is not None else ()
     has_vector = query_vector is not None and len(query_vector) > 0
-    clean_query = sparse_query(query_text)
+    clean_query = sparse_query(query_text, expansion_terms)
     candidate_limit = max(limit * 5, 40)
 
     # 1. Attempt unified native PostgreSQL CTE hybrid search

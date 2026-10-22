@@ -6,7 +6,8 @@ from dataclasses import replace
 from pydantic import ValidationError
 from app.agents.config import AgentConfig
 from app.agents.context import AgentContext, AgentBudgetExceeded
-from app.agents.model import AgentResponseTruncated
+from app.agents.model import AgentResponseError, AgentResponseTruncated
+from app.services.agent_progress import CURRENT_PROGRESS
 from app.services.llm.cancellable_chat_service import ModelServiceError
 from app.agents.verification import verify_answer
 from app.schemas.chat import ChatRequest, ChatSourceItem
@@ -26,6 +27,35 @@ def revision(answer):
 
 
 class VerificationTests(unittest.TestCase):
+    def test_failures_keep_answer_and_emit_specific_safe_progress_without_retry(self):
+        cases = [
+            (AgentResponseTruncated("private detail"), "response_truncated"),
+            (AgentResponseError("private detail", code="empty_response"), "empty_response"),
+            (AgentResponseError("private detail"), "invalid_response_structure"),
+            (ModelServiceError("private detail", code="provider_timeout"), "provider_timeout"),
+            (ModelServiceError("private detail", code="provider_http_error", status_code=429), "provider_http_error"),
+            (AgentBudgetExceeded("private detail"), "model_budget"),
+            (verdict("maybe"), "invalid_model_response"),
+        ]
+        self.ctx.config = replace(self.ctx.config, verification_revisions=3)
+        for failure, code in cases:
+            events = []
+            token = CURRENT_PROGRESS.set(events.append)
+            try:
+                with self.subTest(code=code):
+                    answer, report, model = self.run_verification([failure])
+                    self.assertEqual(answer, "A improves accuracy.")
+                    self.assertEqual(report.termination_reason, code)
+                    self.assertEqual(report.status, "unavailable")
+                    self.assertIsNone(report.classification)
+                    self.assertIn("has not been verified", report.summary)
+                    self.assertNotIn("private detail", report.model_dump_json())
+                    self.assertEqual(model.call_count, 1)
+                    self.assertEqual(events[-1]["status"], "failed")
+                    self.assertEqual(json.loads(events[-1]["response"]), {"error_code": code})
+            finally:
+                CURRENT_PROGRESS.reset(token)
+
     def setUp(self):
         self.ctx = AgentContext(1, 1, "basic", {}, AgentConfig(verification_revisions=0))
         self.ctx.authorize = Mock()

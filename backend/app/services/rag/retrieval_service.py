@@ -4,6 +4,7 @@ from typing import List, Optional
 from ...database import get_user_settings, hybrid_search_chunks
 from ...schemas.retrieval import RetrievalResponse, RetrievedChunk
 from .embedding_service import generate_query_embedding
+from .query_expansion_service import search_text
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,7 @@ def retrieve_project_chunks(
     sparse_weight: float = 1.0,
     mode: str = "hybrid",
     document_ids: list[int] | None = None,
+    expansion_terms: tuple[str, ...] = (),
 ) -> RetrievalResponse:
     """
     Execute Hybrid Retrieval (Dense Semantic + Sparse Keyword with Document Summary).
@@ -45,7 +47,7 @@ def retrieve_project_chunks(
     query_vector: Optional[List[float]] = None
     if d_weight > 0 and clean_query:
         try:
-            query_vector = generate_query_embedding(clean_query, user_settings)
+            query_vector = generate_query_embedding(search_text(clean_query, expansion_terms), user_settings)
         except Exception as e:
             logger.warning("Failed to generate query embedding: %s", e)
 
@@ -60,6 +62,7 @@ def retrieve_project_chunks(
         dense_weight=d_weight,
         sparse_weight=s_weight,
         document_ids=document_ids,
+        **({"expansion_terms": expansion_terms} if expansion_terms else {}),
     )
 
     # 4. Format into RetrievedChunk models

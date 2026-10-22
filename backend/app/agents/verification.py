@@ -13,6 +13,27 @@ from .graph import build_agent
 
 logger = logging.getLogger(__name__)
 
+REVIEW_FAILURES = {
+    "model_budget": "The request budget was exhausted before verification could finish.",
+    "provider_timeout": "The verification model timed out.",
+    "provider_connection_error": "The verification model could not be reached.",
+    "provider_http_error": "The verification provider rejected the request with an HTTP error.",
+    "provider_error": "The verification provider reported an error.",
+    "response_truncated": "The verification output reached its token limit before finishing.",
+    "response_refused": "The verification model declined to return a review.",
+    "empty_response": "The verification model returned no review text.",
+    "invalid_response_structure": "The verification model returned an unsupported or malformed response structure.",
+    "invalid_model_response": "The verification output did not satisfy the required classification format.",
+}
+REVIEW_ERRORS = (ModelServiceError, AgentBudgetExceeded, AgentResponseError, ValidationError, JsonReplyError, ValueError)
+
+
+def review_failure(error):
+    code = "model_budget" if isinstance(error, AgentBudgetExceeded) else getattr(error, "code", "invalid_model_response")
+    if code not in REVIEW_FAILURES:
+        code = "invalid_model_response"
+    return code, REVIEW_FAILURES[code] + " The answer has not been verified."
+
 
 INSTRUCTION = """You are the independent Verification Agent. Review whether the current answer
 is supported by the supplied sources and addresses the original question. Give a
@@ -147,16 +168,21 @@ def classify_answer(ctx, query, answer, model, version, previous_feedback=None):
     ctx.authorize()
     try:
         with progress_step(f"verification-{version}", "validation", request=payload) as event:
-            with ctx.stage("verification"):
-                reply = model(ctx, messages, [])
-            if reply.get("tool_calls"):
-                raise ValueError("Verification does not call tools.")
-            verdict = SupportVerdict.model_validate(json_object(reply.get("content") or ""))
-            if previous_feedback is not None and verdict.classification == "supported" and verdict.feedback_resolved is not True:
-                raise ValueError("Supported revision requires explicit confirmation that feedback was resolved.")
-            if not ctx.sources and verdict.classification != "insufficient":
-                raise ValueError("No related sources are available for this classification.")
-            event["response"] = verdict.classification + ": " + verdict.explanation
+            try:
+                with ctx.stage("verification"):
+                    reply = model(ctx, messages, [])
+                if reply.get("tool_calls"):
+                    raise ValueError("Verification does not call tools.")
+                verdict = SupportVerdict.model_validate(json_object(reply.get("content") or ""))
+                if previous_feedback is not None and verdict.classification == "supported" and verdict.feedback_resolved is not True:
+                    raise ValueError("Supported revision requires explicit confirmation that feedback was resolved.")
+                if not ctx.sources and verdict.classification != "insufficient":
+                    raise ValueError("No related sources are available for this classification.")
+                event["response"] = verdict.classification + ": " + verdict.explanation
+            except REVIEW_ERRORS as error:
+                code, _ = review_failure(error)
+                event["response"] = {"error_code": code}
+                raise
         classification = verdict.classification
         explanation = verdict.explanation.strip() or (
             "The model returned a classification but did not provide an evidence explanation."
@@ -171,11 +197,12 @@ def classify_answer(ctx, query, answer, model, version, previous_feedback=None):
             claims=[VerifiedClaim(claim="Overall answer support", classification=classification,
                                   explanation=explanation, blocking=classification != "supported")],
         )
-    except (ModelServiceError, AgentBudgetExceeded, AgentResponseError, ValidationError, JsonReplyError, ValueError) as error:
-        reason = "model_budget" if isinstance(error, AgentBudgetExceeded) else "invalid_model_response"
-        logger.warning("Single verification unavailable: reason=%s error_type=%s", reason, type(error).__name__)
+    except REVIEW_ERRORS as error:
+        reason, summary = review_failure(error)
+        logger.warning("Single verification unavailable: reason=%s error_type=%s http_status=%s",
+                       reason, type(error).__name__, getattr(error, "status_code", None))
         report = VerificationReport(
-            status="unavailable", summary="Verification could not produce a valid classification.",
+            status="unavailable", summary=summary,
             query=query, claims=[], termination_reason=reason,
         )
     return report

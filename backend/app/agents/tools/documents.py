@@ -40,9 +40,11 @@ def document_tools(ctx: AgentContext) -> list[Tool]:
     def search(args: Search):
         for document_id in args.document_ids:
             ctx.document(document_id)
+        expansion = ({"expansion_terms": ctx.expansion_terms}
+                     if ctx.tool_calls == 1 and args.query == ctx.expansion_query and ctx.expansion_terms else {})
         result = retrieve_project_chunks(ctx.project_id, ctx.user_id, args.query,
                                         top_k=args.top_k or ctx.top_k, mode=ctx.mode,
-                                        document_ids=args.document_ids or None)
+                                        document_ids=args.document_ids or None, **expansion)
         sources = []
         for row in result.chunks:
             ctx.document(row.document_id)

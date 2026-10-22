@@ -7,6 +7,7 @@ from ..schemas.chat import ChatResponse
 from ..services.llm.cancellable_chat_service import CURRENT_MODEL_ADMISSION, CURRENT_MODEL_SETTLEMENT
 from ..services.documents.summary_service import check_llm_configured
 from ..services.agent_progress import progress_step
+from ..services.rag.query_expansion_service import expand_query
 from .config import AgentConfig
 from .context import AgentContext
 from .experts import EXPERTS
@@ -31,6 +32,7 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=5, mode="
         raise RuntimeError(f"LLM not configured: {problem}")
     top_k = max(1, min(20, top_k))
     ctx = AgentContext(project_id, user_id, expert.name, settings, AgentConfig.load(), top_k, mode)
+    ctx.question = query
     # Client system messages never become trusted instructions.
     messages = [{"role": "system", "content": expert.instruction}]
     messages.extend({"role": "assistant" if msg.role == "assistant" else "user", "content": msg.content}
@@ -40,6 +42,7 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=5, mode="
     usage_token = CURRENT_MODEL_SETTLEMENT.set(ctx.settle)
     try:
         tools = make_tools(ctx, expert)
+        expand_query(ctx, query)
         # Retrieval is server-controlled: even a model that never calls tools
         # must receive project evidence before its first answer.
         messages.append({"role": "assistant", "content": "", "tool_calls": [{
@@ -61,6 +64,7 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=5, mode="
             ctx.validate_sources()
         return ChatResponse(answer=answer, sources=list(ctx.sources.values()),
                             requirements=ctx.cited_requirements(answer), verification=verification,
+                            retrieval_grading=ctx.retrieval_grade,
                             model=settings["chat_model"], provider=settings["chat_provider"],
                             answer_path="agent", expert=expert.name)
     finally:

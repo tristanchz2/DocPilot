@@ -10,6 +10,7 @@ from .state import AgentState
 from .observations import admit_result
 from .tools.base import Tool
 from ..services.agent_progress import progress_step
+from ..services.rag.retrieval_grader_service import grade_retrieval, assessment_message
 
 logger = logging.getLogger(__name__)
 
@@ -18,11 +19,40 @@ def call_model(state: AgentState, *, ctx: AgentContext, schemas: list[dict], mod
     ctx.authorize()
     if state["rounds"] >= ctx.config.max_rounds:
         raise AgentBudgetExceeded("Agent reached its reasoning-round limit. Narrow the request.")
-    messages = list(state["messages"])
+    messages = [message for message in state["messages"] if message.get("name") != "retrieval_assessment"]
     final_phase = "revision" if state.get("phase", "").startswith("revision-") else "answer"
+    report = grade_retrieval(ctx) if final_phase == "answer" else None
+    if report:
+        feedback = assessment_message(report)
+        if ctx.fits([*messages, feedback], schemas, reserve=512):
+            messages.append(feedback)
     finishing = (ctx.stalled_steps >= 2 or state["rounds"] >= ctx.config.max_rounds - 1
                  or ctx.tool_calls >= ctx.config.max_tools or not schemas
                  or not ctx.can_start("decision", messages, schemas))
+    if (report and report["coverage"] in {"partial", "insufficient"}
+            and report["suggested_query"].strip() and not ctx.retrieval_retry_used and not finishing
+            and any(schema["function"]["name"] == "search_knowledge" for schema in schemas)):
+        # One server-controlled follow-up, with the original question and scope intact.
+        query = ctx.question + "\nAdditional retrieval focus: " + report["suggested_query"].strip()
+        scope = []
+        previous_queries = set()
+        for message in state["messages"]:
+            for call in message.get("tool_calls", []):
+                if call["function"]["name"] == "search_knowledge":
+                    from .tools.documents import Search
+                    try:
+                        arguments = Search.model_validate(json.loads(call["function"]["arguments"]))
+                    except (ValidationError, ValueError, TypeError):
+                        continue
+                    scope = arguments.document_ids
+                    previous_queries.add(" ".join(arguments.query.casefold().split()))
+        if len(query) <= 4000 and " ".join(query.casefold().split()) not in previous_queries:
+            ctx.retrieval_retry_used = True
+            reply = {"role": "assistant", "content": "", "tool_calls": [{
+                "id": "retrieval_grader_followup", "type": "function", "function": {
+                    "name": "search_knowledge", "arguments": json.dumps({"query": query,
+                    "document_ids": scope, "top_k": 5}, ensure_ascii=False)}}]}
+            return {"messages": [*messages, reply], "rounds": state["rounds"] + 1}
     if finishing:
         schemas = []
     if finishing and final_phase != "revision":

@@ -32,6 +32,17 @@ it("shows an unavailable single review without inventing a classification", () =
   expect(screen.queryByText("Insufficient evidence")).not.toBeInTheDocument();
 });
 
+it("displays the specific technical failure without implying insufficient evidence", async () => {
+  const summary = "The verification model timed out. The answer has not been verified.";
+  render(<VerificationAccordion report={{ ...report, classification: null, status: "unavailable",
+    termination_reason: "provider_timeout", summary }} sources={[]} />);
+  expect(screen.getByText("Review unavailable")).toBeVisible();
+  await userEvent.click(screen.getByText("Verification"));
+  expect(screen.getByText(summary)).toBeVisible();
+  expect(screen.queryByText("Insufficient evidence")).not.toBeInTheDocument();
+  expect(screen.queryByText("Supported")).not.toBeInTheDocument();
+});
+
 it("keeps actual answer versions and verifier reasons in collapsed history", async () => {
   const reason = "Remove the unsupported guarantee.";
   render(<VerificationAccordion report={{ ...report, classification: "supported", revision_count: 1,

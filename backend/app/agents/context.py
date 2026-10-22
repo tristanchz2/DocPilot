@@ -38,6 +38,14 @@ class AgentContext:
     phase: str | None = None
     output_actual: int = 0
     settled_calls: int = 0
+    expansion_attempted: bool = False
+    expansion_query: str | None = None
+    expansion_terms: tuple[str, ...] = ()
+    question: str = ""
+    retrieval_grade: dict | None = None
+    grading_fingerprint: str | None = None
+    grading_calls: int = 0
+    retrieval_retry_used: bool = False
 
     @contextmanager
     def stage(self, phase):
@@ -50,7 +58,7 @@ class AgentContext:
 
     def phase_limits(self, phase=None):
         phase = phase or self.phase
-        if phase in {"decision", "verification", "revision"}:
+        if phase in {"decision", "verification", "revision", "expansion", "grading"}:
             return replace(self.config.limits,
                            max_output_tokens=getattr(self.config, f"{phase}_output_tokens"),
                            timeout_seconds=getattr(self.config, f"{phase}_timeout"))
@@ -58,7 +66,7 @@ class AgentContext:
 
     def reserves(self, phase):
         review = self.phase_limits("verification")
-        if phase in {"decision", "tool"}:
+        if phase in {"decision", "tool", "expansion", "grading"}:
             answer = self.config.limits
             return (2, answer.context_tokens + review.context_tokens,
                     answer.max_output_tokens + review.max_output_tokens,

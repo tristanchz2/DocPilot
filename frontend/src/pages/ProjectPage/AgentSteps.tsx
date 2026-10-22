@@ -11,6 +11,9 @@ function object(value?: string): Record<string, unknown> {
   } catch { return {}; }
 }
 function label(step: AgentProgress) {
+  if (step.id === "validate-sources") return "Checking source access and versions";
+  if (step.id === "query-expansion") return "Preparing search terms";
+  if (step.id.startsWith("retrieval-grade-")) return "Assessing retrieved evidence";
   const verification = /^verification-(\d+)/.exec(step.id);
   if (verification) return `Verifying answer · round ${verification[1]}`;
   const revision = /^revision-(\d+)/.exec(step.id);
@@ -26,11 +29,46 @@ function label(step: AgentProgress) {
 
 // Only selected public activity metadata is displayed, never arbitrary model/tool output.
 function detail(step: AgentProgress) {
+  if (step.id === "query-expansion" && step.status !== "failed") {
+    if (step.status === "running") return "Finding related English terms using document concepts.";
+    const result = object(step.response);
+    if (result.outcome === "expanded" && Array.isArray(result.terms)) {
+      const terms = result.terms.filter((term): term is string => typeof term === "string").slice(0, 5);
+      return `Search terms added: ${terms.map(term => short(term, 80)).join(" · ")}`;
+    }
+    return "Using your original question for search.";
+  }
   if (step.status === "failed") {
     const code = object(step.response).error_code;
     if (code === "evidence_budget") return "The evidence limit was reached. Using earlier sources or requesting fewer passages.";
     if (code === "invalid_tool") return "This tool or its arguments are unavailable. A different approach is needed.";
+    if (step.id.startsWith("verification-")) {
+      const failures: Record<string, string> = {
+        model_budget: "The request budget was exhausted before verification could finish.",
+        provider_timeout: "The verification model timed out.",
+        provider_connection_error: "The verification model could not be reached.",
+        provider_http_error: "The verification provider rejected the request with an HTTP error.",
+        provider_error: "The verification provider reported an error.",
+        response_truncated: "The verification output reached its token limit before finishing.",
+        response_refused: "The verification model declined to return a review.",
+        empty_response: "The verification model returned no review text.",
+        invalid_response_structure: "The verification model returned an unsupported or malformed response structure.",
+        invalid_model_response: "The verification output did not satisfy the required classification format.",
+      };
+      const message = typeof code === "string" && Object.prototype.hasOwnProperty.call(failures, code) ? failures[code] : "Verification could not finish.";
+      return `${message} The answer has not been verified.`;
+    }
     return "This step could not finish.";
+  }
+  if (step.id === "validate-sources") return "Checking document permissions and source versions; this does not assess answer correctness.";
+  if (step.id.startsWith("retrieval-grade-")) {
+    if (step.status === "running") return "Checking passage relevance and coverage of your question.";
+    const report = object(step.response);
+    const coverage: Record<string, string> = { sufficient: "Sufficient evidence", partial: "Partial coverage",
+      insufficient: "Insufficient evidence", unavailable: "Assessment unavailable" };
+    const label = typeof report.coverage === "string" ? coverage[report.coverage] : undefined;
+    return label ? `${label}${typeof report.summary === "string" ? `: ${short(report.summary, 240)}` : ""}`
+      : "The available evidence has not been approved.";
   }
   if (step.stage === "retrieval" || step.stage === "tool") {
     const request = object(step.request);

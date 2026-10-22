@@ -1,6 +1,7 @@
 from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 from .verification import VerificationReport
+from .retrieval_grading import RetrievalGrade
 
 
 class ChatMessageItem(BaseModel):
@@ -51,3 +52,4 @@ class ChatResponse(BaseModel):
     answer_path: Optional[Literal["rag", "fulltext_direct", "fulltext_hierarchical", "agent"]] = None
     expert: Optional[Literal["basic", "academic", "requirement"]] = None
     verification: Optional[VerificationReport] = None
+    retrieval_grading: Optional[RetrievalGrade] = None

@@ -13,7 +13,8 @@ flowchart TD
     AUTH --> MODE{数据库中的专家模式}
     MODE -->|Basic 或 Academic 且 Agent 开启| RUN[可取消的 Agent 执行]
     MODE -->|其他模式或关闭 Agent| OLD[原 document chat 服务]
-    RUN --> RAG[强制执行 search_knowledge]
+    RUN --> EXP[可选查询扩展：最多一次]
+    EXP --> RAG[强制执行 search_knowledge]
     RAG --> AGENT[模型决定下一步]
     AGENT -->|工具调用| TOOLS[参数校验与授权工具]
     TOOLS --> SERVICES[现有业务服务]
@@ -47,7 +48,7 @@ flowchart TD
 
 ## 强制 RAG、evidence 与回答语言
 
-`runtime.py` 在第一次模型调用前构造服务端控制的 `search_knowledge` 调用，
+`runtime.py` 在可选查询扩展之后、第一次回答决策之前构造服务端控制的 `search_knowledge` 调用，
 复用 `execute_tools()` 执行。检索使用当前项目、认证用户、当前 `query` 和请求的
 `mode`；首轮固定请求 5 个片段，不传 `document_ids`，范围是整个授权项目。
 后续模型可按证据缺口把 `top_k` 调整到 1–20；实际结果可能少于请求数量。
@@ -244,6 +245,19 @@ OpenAI 兼容响应要求工具调用完成原因是 `tool_calls`，最终文本
 客户端断开或总时限到达时，模型请求被取消并等待清理；请求范围内的数据库连接沿用已有取消机制。现有 Embedding 调用和 Ollama 配置检查仍使用同步 HTTP，不会立即被取消，清理可能等待它们结束。本版不声称所有外部操作都能在精确的 180 秒内停止。
 
 ## 执行预算
+
+Query expansion now generates related English terms using saved document concepts,
+including adjacent organizational roles, relationships and attributes. It runs once
+before initial retrieval, with up to five terms, 512 output tokens and a 10-second timeout.
+Initial retrieval still requests five chunks. The original question remains the answer target.
+
+The retrieval grader labels individual passages and assesses collective coverage before
+answer decisions. It can trigger one scoped follow-up search and makes at most two model
+calls per request, each capped at 1536 output tokens and 15 seconds. All calls share the
+existing request budget and preserve answer/verification capacity.
+
+See [Agentic retrieval](agentic-retrieval.md) for the English implementation guide,
+configuration, failure behavior, API contract and validation results.
 
 | 限制 | 默认值 | 配置方式 |
 | --- | --- | --- |

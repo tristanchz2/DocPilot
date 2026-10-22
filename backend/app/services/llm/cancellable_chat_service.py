@@ -23,6 +23,11 @@ MAX_REPLY_BYTES = 2*1024*1024
 class ModelServiceError(RuntimeError):
     """Recoverable provider failure, distinct from cancellation and access errors."""
 
+    def __init__(self, message, *, code="provider_error", status_code=None):
+        super().__init__(message)
+        self.code = code
+        self.status_code = status_code
+
 
 def request_parts(messages, settings, limits):
     provider = (settings.get('chat_provider') or 'ollama').strip().lower()
@@ -65,7 +70,7 @@ async def async_bounded_chat(messages, settings, limits, tools=None):
     if not fits_budget(messages, limits):
         raise RuntimeError('The complete input exceeds the configured context budget.')
     provider, endpoint, headers, body, verify = request_parts(messages, settings, limits)
-    if tools is not None:
+    if tools:
         body['tools'] = tools
     loop = asyncio.get_running_loop()
     slot = _SLOTS.setdefault(loop, asyncio.Semaphore(1))
@@ -75,13 +80,18 @@ async def async_bounded_chat(messages, settings, limits, tools=None):
                 async with httpx.AsyncClient(verify=verify, timeout=limits.timeout_seconds, follow_redirects=False) as client:
                     async with client.stream('POST', endpoint, headers=headers, json=body) as response:
                         if response.status_code >= 300:
-                            raise ModelServiceError(f'The chat model returned HTTP {response.status_code}.')
+                            raise ModelServiceError(f'The chat model returned HTTP {response.status_code}.',
+                                                    code='provider_http_error', status_code=response.status_code)
                         data = bytearray()
                         async for part in response.aiter_bytes():
                             data.extend(part)
                             if len(data) > MAX_REPLY_BYTES:
-                                raise ModelServiceError('The chat model response is too large.')
+                                raise ModelServiceError('The chat model response is too large.', code='invalid_response_structure')
                 payload = json.loads(data)
+                if not isinstance(payload, dict):
+                    raise ModelServiceError('The chat model returned an invalid response.', code='invalid_response_structure')
+                if payload.get('error') is not None:
+                    raise ModelServiceError('The chat provider reported an error.', code='provider_error')
                 settlement = CURRENT_MODEL_SETTLEMENT.get()
                 if settlement is not None:
                     settlement(limits, payload, provider)
@@ -99,10 +109,12 @@ async def async_bounded_chat(messages, settings, limits, tools=None):
                                          if k in ('prompt_tokens', 'completion_tokens', 'total_tokens')
                                          and type(v) is int and v >= 0})
                 return text
-    except (TimeoutError, httpx.HTTPError):
-        raise ModelServiceError('The chat model could not be reached or timed out.') from None
+    except (TimeoutError, httpx.TimeoutException):
+        raise ModelServiceError('The chat model timed out.', code='provider_timeout') from None
+    except httpx.HTTPError:
+        raise ModelServiceError('The chat model could not be reached.', code='provider_connection_error') from None
     except (ValueError, TypeError, AttributeError):
-        raise ModelServiceError('The chat model returned an invalid response.') from None
+        raise ModelServiceError('The chat model returned an invalid response.', code='invalid_response_structure') from None
 
 
 class RequestTransport:

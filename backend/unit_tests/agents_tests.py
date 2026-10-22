@@ -42,7 +42,10 @@ class OfflineCase(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch.dict(os.environ, {"AGENTS_ENABLED": "true", "STUDY_VERIFY": "true"}))
+        self.stack.enter_context(patch.dict(os.environ, {
+            "AGENTS_ENABLED": "true", "STUDY_VERIFY": "true", "QUERY_EXPANSION_ENABLED": "false",
+            "RETRIEVAL_GRADER_ENABLED": "false"}))
+        self.stack.enter_context(patch("app.database.list_expansion_concepts", return_value=[]))
         self.stack.enter_context(patch("psycopg.connect", side_effect=AssertionError("Unexpected DB connection")))
         self.stack.enter_context(patch("urllib.request.urlopen", side_effect=AssertionError("Unexpected network")))
         self.project = self.stack.enter_context(patch("app.database.find_project_by_id", return_value={"id": 3, "expert": "basic"}))
@@ -437,7 +440,7 @@ class AgentHttpTests(OfflineCase):
         model.assert_not_called()
 
     def test_oversized_required_evidence_prevents_generation(self):
-        with patch.object(runtime.AgentConfig, "load", return_value=AgentConfig(tool_result_bytes=100)), \
+        with patch.object(runtime.AgentConfig, "load", return_value=AgentConfig(tool_result_bytes=100, query_expansion_enabled=False)), \
              patch("app.agents.graph.invoke_model") as model:
             result = self.client.post("/api/projects/3/chat", json={"query": "what is hash"})
         self.assertEqual(result.status_code, 400)
@@ -529,6 +532,112 @@ class AgentHttpTests(OfflineCase):
         self.assertEqual(result.json()["expert"], "academic")
         self.assertIn("draft_practice", seen[0])
 
+    def test_expansion_once_before_retrieval_preserves_original_question_over_http(self):
+        self.verifier_patch.stop()
+        question = "Explain ORM without assuming a Django version"
+        requests = []
+        replies = iter([
+            {"role": "assistant", "content": '{"terms":["object relational mapping"]}'},
+            call("search_knowledge", {"query": "ORM limitations", "top_k": 2}),
+            {"role": "assistant", "content": "READY"},
+            {"role": "assistant", "content": "Evidence-based answer."},
+            {"role": "assistant", "content": '{"classification":"supported","explanation":"Supported."}'},
+        ])
+        def handle(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                self.retrieval.assert_not_called()
+            return httpx.Response(200, json={**response(next(replies)), "usage": {"completion_tokens": 10}})
+        real_client = httpx.AsyncClient
+        with patch.dict(os.environ, {"QUERY_EXPANSION_ENABLED": "true"}), \
+             patch.object(transport.httpx, "AsyncClient", side_effect=lambda **kwargs: real_client(
+                 transport=httpx.MockTransport(handle), **kwargs)):
+            result = self.client.post("/api/projects/3/chat", json={"query": question},
+                                      headers={"Accept": "application/x-ndjson"})
+        events = [json.loads(line) for line in result.text.splitlines() if line.strip()]
+        self.assertEqual(events[-1]["type"], "result", result.text)
+        self.assertEqual(events[-1]["data"]["answer"], "Evidence-based answer.")
+        self.assertEqual([r["max_tokens"] for r in requests], [512, 1024, 1024, 4096, 1024])
+        first, followup = self.retrieval.call_args_list
+        self.assertEqual(first.args[2], question)
+        self.assertEqual(first.kwargs["top_k"], 5)
+        self.assertEqual(first.kwargs["expansion_terms"], ("object relational mapping",))
+        self.assertEqual(followup.kwargs["top_k"], 2)
+        self.assertNotIn("expansion_terms", followup.kwargs)
+        self.assertTrue(any(m.get("content") == question for m in requests[3]["messages"]))
+        self.assertIn(question, requests[4]["messages"][1]["content"])
+        expansion_events = [e for e in events if e.get("data", {}).get("id") == "query-expansion"]
+        self.assertEqual([e["data"]["status"] for e in expansion_events], ["running", "completed"])
+
+    def test_invalid_expansion_falls_back_without_retry_over_http(self):
+        requests = []
+        replies = iter([
+            {"role": "assistant", "content": "private malformed provider output"},
+            {"role": "assistant", "content": "READY"},
+            {"role": "assistant", "content": "Answer using the original question."},
+        ])
+        def handle(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json=response(next(replies)))
+        real_client = httpx.AsyncClient
+        with patch.dict(os.environ, {"QUERY_EXPANSION_ENABLED": "true"}), \
+             patch.object(transport.httpx, "AsyncClient", side_effect=lambda **kwargs: real_client(
+                 transport=httpx.MockTransport(handle), **kwargs)):
+            result = self.client.post("/api/projects/3/chat", json={"query": "ORM"})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(len(requests), 3)
+        self.retrieval.assert_called_once_with(3, 2, "ORM", top_k=5, mode="hybrid", document_ids=None)
+        self.assertNotIn("private malformed", result.text)
+
+    def test_grader_http_followup_rechecks_new_evidence_and_streams_english_progress(self):
+        self.verifier_patch.stop()
+        extra = {**PASSAGE, "chunk_index": 1, "content": "Managers supervise departments and job grades."}
+        self.chunks.return_value = [PASSAGE.copy(), extra]
+        rows = []
+        for passage in (PASSAGE, extra):
+            row = Mock(rrf_score=.01, document_id=7)
+            row.model_dump.return_value = passage
+            rows.append(row)
+        self.retrieval.side_effect = [Mock(chunks=rows[:1]), Mock(chunks=rows)]
+        def grade(indices, coverage):
+            return {"role": "assistant", "content": json.dumps({
+                "coverage": coverage, "summary": "The company evidence was assessed.",
+                "passages": [{"document_id": 7, "chunk_index": i,
+                              "relevance": "relevant" if i else "irrelevant"} for i in indices],
+                "missing_aspects": ["Leadership responsibilities"] if coverage == "insufficient" else [],
+                "suggested_query": "departments job roles job grades" if coverage == "insufficient" else ""})}
+        replies = iter([
+            {"role": "assistant", "content": '{"terms":["departments","job roles","job grades"]}'},
+            grade([0], "insufficient"), grade([0, 1], "sufficient"),
+            {"role": "assistant", "content": "READY"},
+            {"role": "assistant", "content": "Managers supervise departments [lesson.md | Chunk #1]."},
+            {"role": "assistant", "content": '{"classification":"supported","explanation":"Supported by Chunk 1."}'},
+        ])
+        requests = []
+        def handle(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={**response(next(replies)), "usage": {"completion_tokens": 25}})
+        real_client = httpx.AsyncClient
+        with patch.dict(os.environ, {"QUERY_EXPANSION_ENABLED": "true", "RETRIEVAL_GRADER_ENABLED": "true"}), \
+             patch.object(transport.httpx, "AsyncClient", side_effect=lambda **kwargs: real_client(
+                 transport=httpx.MockTransport(handle), **kwargs)):
+            result = self.client.post("/api/projects/3/chat", json={"query": "Explain leadership"},
+                                      headers={"Accept": "application/x-ndjson"})
+        events = [json.loads(line) for line in result.text.splitlines() if line.strip()]
+        self.assertEqual(events[-1]["type"], "result", result.text)
+        data = events[-1]["data"]
+        self.assertEqual(data["retrieval_grading"]["coverage"], "sufficient")
+        self.assertEqual(data["retrieval_grading"]["graded_passages"], 2)
+        self.assertEqual(data["verification"]["status"], "pass")
+        self.assertEqual([r["max_tokens"] for r in requests], [512, 1536, 1536, 1024, 4096, 1024])
+        self.assertEqual(self.retrieval.call_count, 2)
+        self.assertEqual(self.retrieval.call_args_list[0].kwargs["top_k"], 5)
+        self.assertTrue(self.retrieval.call_args_list[1].args[2].startswith("Explain leadership\n"))
+        self.assertNotIn("expansion_terms", self.retrieval.call_args_list[1].kwargs)
+        grades = [e["data"] for e in events if e.get("data", {}).get("id", "").startswith("retrieval-grade-")
+                  and e["data"]["status"] == "completed"]
+        self.assertEqual([json.loads(g["response"])["coverage"] for g in grades], ["insufficient", "sufficient"])
+
     def test_verification_over_real_transport_returns_structured_report(self):
         self.verifier_patch.stop()
         requests = []
@@ -557,6 +666,36 @@ class AgentHttpTests(OfflineCase):
         self.assertIn("independent Verification Agent", requests[2]["messages"][0]["content"])
         self.assertFalse(requests[2].get("tools"))
         self.assertIn("[lesson.md | Chunk #0]\n" + answer, requests[2]["messages"][1]["content"])
+
+    def test_verifier_provider_error_is_streamed_without_retry_or_losing_answer(self):
+        self.verifier_patch.stop()
+        requests = []
+        answer = "Regularization reduces overfitting."
+        def handle(request):
+            requests.append(json.loads(request.content))
+            if len(requests) <= 2:
+                return httpx.Response(200, json=response({"role": "assistant", "content":
+                    "READY" if len(requests) == 1 else answer}))
+            return httpx.Response(200, json={"error": {"message": "private upstream detail"}})
+        real_client = httpx.AsyncClient
+        with patch.object(transport.httpx, "AsyncClient", side_effect=lambda **kwargs: real_client(
+                transport=httpx.MockTransport(handle), **kwargs)):
+            result = self.client.post("/api/projects/3/chat", json={"query": "Explain regularization"},
+                                      headers={"Accept": "application/x-ndjson"})
+        events = [json.loads(line) for line in result.text.splitlines() if line.strip()]
+        self.assertEqual(events[-1]["type"], "result", result.text)
+        data = events[-1]["data"]
+        self.assertEqual(data["answer"], answer)
+        self.assertEqual(data["verification"]["status"], "unavailable")
+        self.assertIsNone(data["verification"]["classification"])
+        self.assertEqual(data["verification"]["termination_reason"], "provider_error")
+        failed = [e["data"] for e in events if e.get("data", {}).get("id") == "verification-1"
+                  and e["data"]["status"] == "failed"]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(json.loads(failed[0]["response"]), {"error_code": "provider_error"})
+        self.assertEqual(len(requests), 3)
+        self.assertNotIn("tools", requests[-1])
+        self.assertNotIn("private upstream detail", result.text)
 
     def test_revision_replaces_draft_in_json_and_streamed_response(self):
         self.verifier_patch.stop()
