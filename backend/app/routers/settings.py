@@ -8,7 +8,7 @@ from ..schemas.settings import (
     TestChatRequest,
     TestEmbeddingRequest,
 )
-from ..services.llm_service import test_chat_connection, test_embedding_connection
+from ..services.llm.llm_service import test_chat_connection, test_embedding_connection
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 

@@ -9,9 +9,9 @@ import time
 import urllib.error
 import urllib.request
 
-from ..core.document_chat import ModelLimits, fits_budget
-from ..core.endpoints import openai_compatible_url
-from ..core.security import get_ssl_context
+from ...core.document_chat import ModelLimits, fits_budget
+from ...core.endpoints import openai_compatible_url
+from ...core.security import get_ssl_context
 
 _GENERATION_SLOT = threading.BoundedSemaphore(1)
 _MAX_REPLY_BYTES = 2 * 1024 * 1024
@@ -100,7 +100,7 @@ def _sync_bounded_chat(messages: list[dict], settings: dict, limits: ModelLimits
 
 
 def bounded_chat(messages: list[dict], settings: dict, limits: ModelLimits) -> str:
-    from ..core.document_hierarchy import CURRENT_BUDGET
+    from ...core.document_hierarchy import CURRENT_BUDGET
     from .cancellable_chat_service import CURRENT_TRANSPORT
     budget = CURRENT_BUDGET.get()
     if budget is not None:

@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from ..database import find_project_by_id
 from ..dependencies import current_user
 from ..schemas.chat import ChatRequest, ChatResponse, KnowledgeExpansionRequest, KnowledgeExpansionResponse
-from ..services.document_chat_service import execute_project_chat
-from ..services.cancellable_chat_service import execute_cancellable
+from ..services.documents.document_chat_service import execute_project_chat
+from ..services.llm.cancellable_chat_service import execute_cancellable
 from ..core.document_chat import feature_enabled
 from ..core.document_hierarchy import HierarchyConfig
 from starlette.concurrency import run_in_threadpool

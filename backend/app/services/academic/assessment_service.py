@@ -3,15 +3,15 @@ from typing import Optional
 
 from pydantic import BaseModel, Field, ValidationError
 
-from ..database import (
+from ...database import (
     assessment_concepts_with_passages,
     finish_assessment,
     get_concept_passages,
     insert_assessment_questions,
     study_progress,
 )
-from .llm_json import JsonReplyError, ask_json, json_object
-from .llm_service import chat_complete
+from ..llm.llm_json import JsonReplyError, ask_json, json_object
+from ..llm.llm_service import chat_complete
 from .study_service import (
     CALL_TIMEOUT_SECONDS,
     MAX_ANSWER_TEXT,
@@ -28,7 +28,7 @@ from .study_service import (
     text_key,
     verification_enabled,
 )
-from .summary_service import check_llm_configured
+from ..documents.summary_service import check_llm_configured
 
 logger = logging.getLogger(__name__)
 

@@ -12,7 +12,7 @@ from ..database import (
 )
 from ..dependencies import current_user
 from ..schemas.concept import ConceptChunkResponse, ConceptResponse, ConceptTopicResponse, ConceptTreeResponse
-from ..services.concept_tree_service import organise_concepts
+from ..services.academic.concept_tree_service import organise_concepts
 
 logger = logging.getLogger(__name__)
 

@@ -1,4 +1,4 @@
-from ..database import (
+from ...database import (
     count_concept_attempts,
     find_concept,
     get_concept_passages,
@@ -6,8 +6,8 @@ from ..database import (
     list_wrong_attempts,
     save_concept_review,
 )
-from .llm_service import chat_complete
-from .summary_service import check_llm_configured
+from ..llm.llm_service import chat_complete
+from ..documents.summary_service import check_llm_configured
 
 MAX_WRONG = 12
 PASSAGES = 6

@@ -24,7 +24,7 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field, ValidationError
 
-from ..database import (
+from ...database import (
     clear_global_rules,
     embedding_neighbours,
     list_global_rule_ids,
@@ -33,10 +33,10 @@ from ..database import (
     mark_rules_checked,
     upsert_requirement_rules,
 )
-from .llm_json import JsonReplyError, ask_json, json_object
-from .llm_service import chat_complete
+from ..llm.llm_json import JsonReplyError, ask_json, json_object
+from ..llm.llm_service import chat_complete
 from .requirement_link_service import words
-from .summary_service import check_llm_configured
+from ..documents.summary_service import check_llm_configured
 
 logger = logging.getLogger(__name__)
 

@@ -21,8 +21,8 @@ from app.agents import runtime
 from app.dependencies import current_user
 from app.routers.chat import router
 from app.schemas.chat import ChatMessageItem, ChatResponse
-from app.services import cancellable_chat_service as transport
-from app.services import study_service as study
+from app.services.llm import cancellable_chat_service as transport
+from app.services.academic import study_service as study
 
 SETTINGS = {"chat_provider": "online", "chat_model": "test-tools", "chat_base_url": "https://mock.invalid/v1", "chat_api_key": "test-key"}
 DOC = {"id": 7, "project_id": 3, "filename": "lesson.md", "status": "ready", "processing_stage": "completed", "updated_at": "v1"}
@@ -55,14 +55,134 @@ class OfflineCase(unittest.TestCase):
 
 
 class AgentGraphTests(OfflineCase):
-    def test_agent_can_increase_and_decrease_retrieval_with_minimum_three(self):
+    def test_disabled_fulltext_tools_are_not_offered(self):
+        for reading, routing, expected in (
+            (False, False, set()), (False, True, set()),
+            (True, False, {"read_document"}),
+            (True, True, {"read_document", "analyze_document"}),
+        ):
+            with self.subTest(reading=reading, routing=routing), patch.dict(os.environ, {
+                "DOCUMENT_FULLTEXT_CHAT_ENABLED": str(reading).lower(),
+                "DOCUMENT_CHAT_ROUTING_ENABLED": str(routing).lower(),
+            }):
+                for expert in EXPERTS:
+                    tools = make_tools(self.context(expert), EXPERTS[expert])
+                    self.assertEqual(set(tools) & {"read_document", "analyze_document"}, expected)
+
+    def test_same_failed_tool_is_not_executed_twice_and_loop_finishes(self):
+        ctx = self.context()
+        action = Mock(return_value={"error": "Unavailable"})
+        replies = [call("lookup"), call("lookup", call_id="again"),
+                   {"role": "assistant", "content": "There is insufficient evidence."}]
+        def model(context, messages, schemas):
+            context.charge(messages, context.config.limits, schemas)
+            if len(replies) == 1:
+                self.assertEqual(schemas, [])
+                self.assertIn("Tool exploration is complete", messages[-1]["content"])
+            return replies.pop(0)
+        result = build_agent(ctx, {"lookup": Tool("lookup", "Lookup", Arguments, action)}, model).invoke(
+            {"messages": [], "rounds": 0})
+        action.assert_called_once()
+        self.assertEqual(result["rounds"], 3)
+        self.assertEqual(ctx.model_calls, 3)
+
+    def test_changed_arguments_can_recover_after_a_tool_error(self):
+        ctx = self.context()
+        action = Mock(side_effect=[{"error": "Narrow scope"}, {"fact": "Useful evidence"}])
+        model = Mock(side_effect=[call("lookup", {"query": "broad"}),
+                                 call("lookup", {"query": "focused", "top_k": 1}),
+                                 {"role": "assistant", "content": "Answer"}])
+        build_agent(ctx, {"lookup": Tool("lookup", "Lookup", Search, action)}, model).invoke(
+            {"messages": [], "rounds": 0})
+        self.assertEqual(action.call_count, 2)
+        self.assertEqual(ctx.stalled_steps, 0)
+
+    def test_duplicate_search_and_read_keep_one_complete_passage(self):
+        ctx = self.context()
+        passage = {**PASSAGE, "content": "unique-evidence " * 600}
+        self.chunks.return_value = [passage]
+        row = Mock(rrf_score=0.0164, document_id=7)
+        row.model_dump.return_value = passage
+        tools = make_tools(ctx, EXPERTS["basic"])
+        replies = [call("search_knowledge", {"query": "q"}),
+                   call("search_knowledge", {"query": "q", "top_k": 5}, call_id="again"),
+                   call("read_passages", {"document_id": 7}),
+                   {"role": "assistant", "content": "Answer [lesson.md | Chunk #0]"}]
+        def model(context, messages, schemas):
+            context.charge(messages, context.config.limits, schemas)
+            return replies.pop(0)
+        with patch("app.agents.tools.documents.retrieve_project_chunks", return_value=Mock(chunks=[row])) as search:
+            result = build_agent(ctx, tools, model).invoke({"messages": [], "rounds": 0})
+        search.assert_called_once()
+        observations = [json.loads(m["content"]) for m in result["messages"] if m["role"] == "tool"]
+        self.assertEqual(observations[0]["sources"][0]["content"], passage["content"])
+        for observation in observations[1:]:
+            self.assertNotIn("content", observation["sources"][0])
+            self.assertIn("content_reference", observation["sources"][0])
+        self.assertEqual(ctx.sources[(7, 0)].content, passage["content"])
+        self.assertEqual(ctx.sources[(7, 0)].score, 0.0164)
+
+    def test_retrieval_admits_whole_passages_and_reports_omissions(self):
+        from app.agents.nodes import execute_tools
+        ctx = self.context()
+        tools = make_tools(ctx, EXPERTS["basic"])
+        rows = []
+        for index in range(5):
+            row = Mock(rrf_score=.01, document_id=7)
+            row.model_dump.return_value = {**PASSAGE, "chunk_index": index, "content": str(index) * 4000}
+            rows.append(row)
+        with patch("app.agents.tools.documents.retrieve_project_chunks", return_value=Mock(chunks=rows)) as search:
+            result = execute_tools({"messages": [call("search_knowledge", {"query": "q", "top_k": 5})],
+                                    "rounds": 0}, ctx=ctx, tools=tools)
+        observation = json.loads(result["messages"][-1]["content"])
+        self.assertEqual(search.call_args.kwargs["top_k"], 5)
+        self.assertTrue(observation["budget_limited"])
+        self.assertGreater(observation["returned_count"], 0)
+        self.assertLess(observation["returned_count"], 5)
+        self.assertEqual(observation["returned_count"] + observation["omitted_count"], 5)
+        self.assertEqual(len(ctx.sources), observation["returned_count"])
+        for source in observation["sources"]:
+            self.assertEqual(source["content"], str(source["chunk_index"]) * 4000)
+        self.assertTrue(ctx.fits(result["messages"], [tool.schema() for tool in tools.values()]))
+
+    def test_new_tool_evidence_cannot_overflow_the_next_model_call(self):
+        from app.agents.nodes import execute_tools
+        ctx = self.context(limits=replace(AgentConfig().limits, context_tokens=32768))
+        first = {**PASSAGE, "content": "a" * 17000}
+        second = {**PASSAGE, "chunk_index": 1, "content": "b" * 17000}
+        ctx.remember([ctx.source(first)])
+        def read(_):
+            ctx.remember([ctx.source(second)])
+            return {"sources": [second]}
+        tool = Tool("read_passages", "Read", Arguments, read)
+        messages = [call("read_passages", call_id="first"),
+                    {"role": "tool", "name": "read_passages", "tool_call_id": "first",
+                     "content": json.dumps({"sources": [first]})},
+                    call("read_passages", call_id="second")]
+        result = execute_tools({"messages": messages, "rounds": 1}, ctx=ctx, tools={"read_passages": tool})
+        self.assertEqual(json.loads(result["messages"][-1]["content"])["error_code"], "evidence_budget")
+        self.assertNotIn((7, 1), ctx.sources)
+        ctx.charge(result["messages"], ctx.config.limits, [tool.schema()])
+
+    def test_cached_evidence_still_checks_document_version(self):
+        from app.agents.nodes import execute_tools
+        ctx = self.context()
+        tools = make_tools(ctx, EXPERTS["basic"])
+        state = execute_tools({"messages": [call("read_passages", {"document_id": 7})], "rounds": 0},
+                              ctx=ctx, tools=tools)
+        self.doc.return_value = {**DOC, "updated_at": "v2"}
+        state["messages"].append(call("read_passages", {"document_id": 7}, call_id="again"))
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            execute_tools(state, ctx=ctx, tools=tools)
+
+    def test_agent_can_increase_and_decrease_retrieval_after_initial_five(self):
         from pydantic import ValidationError
         with self.assertRaises(ValidationError):
-            Search(query="q", top_k=2)
+            Search(query="q", top_k=0)
         ctx = self.context()
         tool = make_tools(ctx, EXPERTS["basic"])["search_knowledge"]
         with patch("app.agents.tools.documents.retrieve_project_chunks", return_value=Mock(chunks=[])) as retrieve:
-            for count in (3, 8, 4):
+            for count in (5, 8, 2, 1):
                 result = tool.run(Search(query="focused question", top_k=count))
                 self.assertEqual(retrieve.call_args.kwargs["top_k"], count)
                 self.assertEqual(result["requested_top_k"], count)
@@ -91,6 +211,8 @@ class AgentGraphTests(OfflineCase):
         self.assertIsNone(ctx.sources[(7, 0)].score)
 
     def test_expert_allowlists_resolve_to_exact_tool_sets(self):
+        self.stack.enter_context(patch.dict(os.environ, {
+            "DOCUMENT_FULLTEXT_CHAT_ENABLED": "true", "DOCUMENT_CHAT_ROUTING_ENABLED": "true"}))
         document_names = {"list_documents", "search_knowledge", "read_passages", "read_document", "analyze_document"}
         study_names = {"list_concepts", "read_concept", "get_learning_progress", "draft_practice"}
         for name, expected in (("basic", document_names), ("academic", document_names | study_names)):
@@ -159,7 +281,7 @@ class AgentGraphTests(OfflineCase):
             ctx.charge([], ctx.config.limits)
         ctx = self.context()
         with self.assertRaisesRegex(RuntimeError, "context budget"):
-            ctx.charge([], ctx.config.limits, [{"description": "x" * 40000}])
+            ctx.charge([], ctx.config.limits, [{"description": "x" * ctx.config.limits.context_tokens}])
 
     def test_cross_project_document_is_rejected_before_read(self):
         ctx = self.context()
@@ -205,7 +327,7 @@ class AgentGraphTests(OfflineCase):
         with patch("app.database.find_concept", return_value={"id": 5}), \
              patch("app.database.get_concept_chunks", return_value=[PASSAGE]), \
              patch("app.agents.tools.academic.prepare_study_items", return_value=prepared), \
-             patch("app.services.study_service.create_study_items") as save:
+             patch("app.services.academic.study_service.create_study_items") as save:
             tool = make_tools(ctx, EXPERTS["academic"])["draft_practice"]
             result = tool.run(Practice(kind="flashcard", concept_ids=[5], count=2))
         self.assertFalse(result["saved"])
@@ -295,7 +417,7 @@ class AgentHttpTests(OfflineCase):
                 self.retrieval.reset_mock()
                 def model(ctx, messages, schemas):
                     self.retrieval.assert_called_once_with(
-                        3, 2, "what is hash", top_k=3, mode="sparse", document_ids=None)
+                        3, 2, "what is hash", top_k=5, mode="sparse", document_ids=None)
                     self.assertEqual(messages[-1]["name"], "search_knowledge")
                     evidence = json.loads(messages[-1]["content"])["sources"][0]
                     self.assertEqual(evidence["content"], PASSAGE["content"])
@@ -386,10 +508,12 @@ class AgentHttpTests(OfflineCase):
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()["answer_path"], "agent")
         self.assertEqual(result.json()["expert"], "basic")
-        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(requests), 3)
         self.assertTrue(requests[0]["tools"])
         self.assertEqual(requests[0]["messages"][1]["role"], "user")
-        self.assertEqual(requests[1]["messages"][-1]["role"], "tool")
+        self.assertEqual(requests[1]["messages"][-2]["role"], "tool")
+        self.assertFalse(requests[2].get("tools"))
+        self.assertEqual([r["max_tokens"] for r in requests], [1024, 1024, 4096])
         self.assertNotIn("test-key", json.dumps(requests))
 
     def test_academic_dispatch_and_sources(self):
@@ -413,6 +537,8 @@ class AgentHttpTests(OfflineCase):
             body = json.loads(request.content)
             requests.append(body)
             if len(requests) == 1:
+                message = {"role": "assistant", "content": "READY"}
+            elif len(requests) == 2:
                 message = {"role": "assistant", "content": answer}
             else:
                 message = {"role": "assistant", "content": json.dumps({
@@ -426,10 +552,11 @@ class AgentHttpTests(OfflineCase):
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()["verification"]["status"], "pass")
         self.assertEqual(result.json()["answer"], answer)
-        self.assertEqual(len(requests), 2)
-        self.assertIn("independent Verification Agent", requests[1]["messages"][0]["content"])
-        self.assertFalse(requests[1].get("tools"))
-        self.assertIn("[lesson.md | Chunk #0]\n" + answer, requests[1]["messages"][1]["content"])
+        self.assertEqual(len(requests), 3)
+        self.assertEqual([r["max_tokens"] for r in requests], [1024, 4096, 1024])
+        self.assertIn("independent Verification Agent", requests[2]["messages"][0]["content"])
+        self.assertFalse(requests[2].get("tools"))
+        self.assertIn("[lesson.md | Chunk #0]\n" + answer, requests[2]["messages"][1]["content"])
 
     def test_revision_replaces_draft_in_json_and_streamed_response(self):
         self.verifier_patch.stop()
@@ -441,6 +568,7 @@ class AgentHttpTests(OfflineCase):
             with self.subTest(stream=stream):
                 requests = []
                 replies = iter([
+                    {"role": "assistant", "content": "READY"},
                     {"role": "assistant", "content": draft},
                     {"role": "assistant", "content": json.dumps({"classification": "partially_supported", "reason": reason})},
                     {"role": "assistant", "content": json.dumps({"answer": revised, "changes": ["Removed the unsupported guarantee."]})},
@@ -459,9 +587,11 @@ class AgentHttpTests(OfflineCase):
                 self.assertNotEqual(data["answer"], draft)
                 self.assertEqual(data["verification"]["revision_count"], 1)
                 self.assertEqual([r["answer"] for r in data["verification"]["rounds"]], [draft, revised])
-                self.assertIn(reason, requests[2]["messages"][-1]["content"])
-                self.assertIn(revised, requests[3]["messages"][1]["content"])
-                self.assertEqual(len(requests), 4)
+                self.assertIn(reason, requests[3]["messages"][-1]["content"])
+                self.assertIn(revised, requests[4]["messages"][1]["content"])
+                self.assertEqual(len(requests), 5)
+                self.assertEqual([r["max_tokens"] for r in requests], [1024, 4096, 1024, 4096, 1024])
+                self.assertFalse(requests[3].get("tools"))
 
     def test_explicit_rollback_and_other_experts(self):
         for flag, expert in (("false", "basic"), ("false", "requirement")):
@@ -480,7 +610,129 @@ class AgentHttpTests(OfflineCase):
         legacy.assert_not_called()
 
 
+class PhaseBudgetTests(OfflineCase):
+    def test_exploration_preserves_answer_and_review_capacity(self):
+        for config in ({"max_model_calls": 2}, {"max_output_tokens": 5120},
+                       {"max_input_units": 100000}):
+            with self.subTest(config=config):
+                ctx = self.context(**config)
+                self.assertFalse(ctx.can_start("decision", []))
+                for phase in ("answer", "verification"):
+                    with ctx.stage(phase):
+                        ctx.charge([], ctx.phase_limits())
+                self.assertEqual(ctx.model_calls, 2)
+
+    def test_low_budget_finishes_graph_without_another_tool_decision(self):
+        ctx = self.context(max_model_calls=2)
+        def model(context, messages, schemas):
+            self.assertEqual(context.phase, "answer")
+            self.assertEqual(schemas, [])
+            context.charge(messages, context.phase_limits(), schemas)
+            return {"role": "assistant", "content": "Answer from existing evidence."}
+        action = Mock()
+        result = build_agent(ctx, {"lookup": Tool("lookup", "Lookup", Arguments, action)}, model).invoke(
+            {"messages": [], "rounds": 0})
+        self.assertEqual(result["rounds"], 1)
+        action.assert_not_called()
+
+    def test_time_reserved_and_phase_restored_after_failure(self):
+        ctx = self.context()
+        ctx.check = Mock(return_value=80)
+        self.assertFalse(ctx.can_start("decision", []))
+        with ctx.stage("answer"):
+            admitted = ctx.charge([], ctx.phase_limits())
+        self.assertEqual(admitted.timeout_seconds, 50)
+        self.assertIsNone(ctx.phase)
+        with self.assertRaises(ValueError):
+            with ctx.stage("tool"):
+                raise ValueError("failed")
+        self.assertIsNone(ctx.phase)
+
+    def test_nested_model_budget_exhaustion_still_allows_answer_and_review(self):
+        ctx = self.context(max_model_calls=3)
+        def tool(_):
+            ctx.sources[(7, 0)] = ctx.source(PASSAGE)
+            ctx.charge([], ctx.phase_limits())
+            self.fail("Nested call should not consume reserved capacity")
+        def model(context, messages, schemas):
+            context.charge(messages, context.phase_limits(), schemas)
+            if schemas:
+                return call("generate")
+            self.assertEqual(context.phase, "answer")
+            self.assertEqual(json.loads(messages[-2]["content"])["error_code"], "evidence_budget")
+            return {"role": "assistant", "content": "Existing evidence only."}
+        result = build_agent(ctx, {"generate": Tool("generate", "Generate", Arguments, tool)}, model).invoke(
+            {"messages": [], "rounds": 0})
+        self.assertEqual(result["messages"][-1]["content"], "Existing evidence only.")
+        self.assertFalse(ctx.sources)
+        with ctx.stage("verification"):
+            ctx.charge([], ctx.phase_limits())
+        self.assertEqual(ctx.model_calls, 3)
+
+    def test_usage_refunds_only_valid_reported_output(self):
+        for provider, payload, expected in (
+            ("online", {"usage": {"completion_tokens": 23}}, 23),
+            ("ollama", {"eval_count": 17}, 17),
+            ("online", {"usage": {"completion_tokens": 5000}}, 5000),
+            ("online", {}, 4096),
+            ("online", {"usage": {"completion_tokens": 0}}, 4096),
+            ("online", {"usage": {"completion_tokens": -1}}, 4096),
+            ("online", {"usage": {"completion_tokens": True}}, 4096),
+            ("online", {"usage": {"completion_tokens": "23"}}, 4096),
+        ):
+            with self.subTest(provider=provider, payload=payload):
+                ctx = self.context()
+                limits = ctx.charge([], ctx.config.limits)
+                ctx.settle(limits, payload, provider)
+                self.assertEqual(ctx.output_reserved, expected)
+                self.assertEqual(ctx.settled_calls, int(expected != 4096))
+
+    def test_environment_stage_overrides_and_validation(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(AgentConfig.load(), AgentConfig())
+            with patch.dict(os.environ, {"AGENT_DECISION_OUTPUT_TOKENS": "512",
+                                         "AGENT_VERIFICATION_TIMEOUT_SECONDS": "20"}):
+                config = AgentConfig.load()
+                self.assertEqual(config.decision_output_tokens, 512)
+                self.assertEqual(config.verification_timeout, 20)
+            for values in ({"AGENT_DECISION_OUTPUT_TOKENS": "0"},
+                           {"AGENT_CONTEXT_UNITS": "4096"},
+                           {"AGENT_MAX_MODEL_CALLS": "invalid"}):
+                with self.subTest(values=values), patch.dict(os.environ, values):
+                    with self.assertRaises(RuntimeError):
+                        AgentConfig.load()
+
+
 class AdmissionTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_worker_transport_settles_usage_and_restores_context(self):
+        ctx = AgentContext(3, 2, "basic", SETTINGS, AgentConfig())
+        requests = []
+        def handle(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={
+                **response({"role": "assistant", "content": "READY"}),
+                "usage": {"completion_tokens": 7}})
+        def operation():
+            admission = transport.CURRENT_MODEL_ADMISSION.set(ctx.charge)
+            settlement = transport.CURRENT_MODEL_SETTLEMENT.set(ctx.settle)
+            try:
+                with ctx.stage("decision"):
+                    return transport.CURRENT_TRANSPORT.get().call([], SETTINGS, ctx.phase_limits(), tools=[])
+            finally:
+                transport.CURRENT_MODEL_ADMISSION.reset(admission)
+                transport.CURRENT_MODEL_SETTLEMENT.reset(settlement)
+        real_client = httpx.AsyncClient
+        async def disconnected():
+            return False
+        with patch.object(transport.httpx, "AsyncClient", side_effect=lambda **kwargs: real_client(
+                transport=httpx.MockTransport(handle), **kwargs)):
+            await transport.execute_cancellable(operation, disconnected, timeout=3)
+        self.assertEqual(requests[0]["max_tokens"], 1024)
+        self.assertEqual(ctx.output_reserved, 7)
+        self.assertEqual(ctx.output_actual, 7)
+        self.assertEqual(ctx.settled_calls, 1)
+        self.assertIsNone(transport.CURRENT_MODEL_SETTLEMENT.get())
+
     async def test_progress_arrives_before_completion_and_disconnect_joins_worker(self):
         import threading
         from app.services.agent_progress import progress_response, progress_step

@@ -6,9 +6,9 @@ import urllib.error
 import urllib.request
 from typing import Optional
 
-from ..core.endpoints import openai_compatible_url
-from ..core.security import get_ssl_context
-from . import llm_trace
+from ...core.endpoints import openai_compatible_url
+from ...core.security import get_ssl_context
+from ..llm import llm_trace
 
 logger = logging.getLogger(__name__)
 

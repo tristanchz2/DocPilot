@@ -1,6 +1,6 @@
 import io
 
-from app.services.requirement_wording_service import lint_requirement
+from app.services.requirements.requirement_wording_service import lint_requirement
 
 SRS = b"""# Payments SRS
 

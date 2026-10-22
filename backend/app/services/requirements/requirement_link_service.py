@@ -3,7 +3,7 @@ import re
 
 from pydantic import BaseModel, Field, ValidationError
 
-from ..database import (
+from ...database import (
     embedding_neighbours,
     list_confirmed_fr_ids,
     list_fr_rule_pairs,
@@ -11,9 +11,9 @@ from ..database import (
     replace_requirement_links,
     reset_requirement_analysis,
 )
-from .llm_json import JsonReplyError, ask_json, json_object
-from .llm_service import chat_complete
-from .summary_service import check_llm_configured
+from ..llm.llm_json import JsonReplyError, ask_json, json_object
+from ..llm.llm_service import chat_complete
+from ..documents.summary_service import check_llm_configured
 
 logger = logging.getLogger(__name__)
 

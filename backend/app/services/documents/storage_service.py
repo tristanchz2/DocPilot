@@ -34,7 +34,7 @@ def _get_default_upload_dir() -> Path:
     if os.path.exists("/app") and os.access("/app", os.W_OK):
         return Path("/app/uploads")
     # Local fallback in backend root directory
-    base_dir = Path(__file__).resolve().parent.parent.parent
+    base_dir = Path(__file__).resolve().parents[3]
     return base_dir / "uploads"
 
 

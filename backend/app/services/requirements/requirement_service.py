@@ -5,11 +5,11 @@ from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field, ValidationError
 
-from .concept_service import batch_chunks, build_prompt
-from .embedding_service import generate_embeddings_for_chunks
-from .llm_json import JsonReplyError, ask_json, json_object
-from .llm_service import chat_complete
-from .llm_trace import call_context
+from ..academic.concept_service import batch_chunks, build_prompt
+from ..rag.embedding_service import generate_embeddings_for_chunks
+from ..llm.llm_json import JsonReplyError, ask_json, json_object
+from ..llm.llm_service import chat_complete
+from ..llm.llm_trace import call_context
 
 logger = logging.getLogger(__name__)
 

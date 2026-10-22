@@ -2,8 +2,8 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
-from app.services.llm_service import chat_complete
-from app.services.concept_service import extract_concepts
+from app.services.llm.llm_service import chat_complete
+from app.services.academic.concept_service import extract_concepts
 
 
 class ConceptModelLimitsTests(unittest.TestCase):

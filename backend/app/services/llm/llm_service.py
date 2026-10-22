@@ -4,9 +4,9 @@ import time
 import urllib.error
 import urllib.request
 
-from ..core.endpoints import openai_compatible_url
-from ..core.security import get_ssl_context
-from ..schemas.settings import TestChatRequest, TestEmbeddingRequest
+from ...core.endpoints import openai_compatible_url
+from ...core.security import get_ssl_context
+from ...schemas.settings import TestChatRequest, TestEmbeddingRequest
 from . import llm_trace
 
 

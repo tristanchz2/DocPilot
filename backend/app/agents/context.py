@@ -3,11 +3,12 @@ import json
 import re
 import time
 from dataclasses import dataclass, field, replace
+from contextlib import contextmanager
 
 from .. import database as db
 from ..core.document_chat import fits_budget
 from ..schemas.chat import ChatSourceItem
-from ..services.cancellable_chat_service import CURRENT_TRANSPORT
+from ..services.llm.cancellable_chat_service import CURRENT_TRANSPORT
 from .config import AgentConfig
 
 
@@ -22,7 +23,7 @@ class AgentContext:
     expert: str
     settings: dict
     config: AgentConfig
-    top_k: int = 3
+    top_k: int = 5
     mode: str = "hybrid"
     started: float = field(default_factory=time.monotonic)
     model_calls: int = 0
@@ -32,6 +33,46 @@ class AgentContext:
     versions: dict = field(default_factory=dict)
     sources: dict = field(default_factory=dict)
     requirements: dict = field(default_factory=dict)
+    tool_results: dict = field(default_factory=dict)
+    stalled_steps: int = 0
+    phase: str | None = None
+    output_actual: int = 0
+    settled_calls: int = 0
+
+    @contextmanager
+    def stage(self, phase):
+        previous = self.phase
+        self.phase = phase
+        try:
+            yield
+        finally:
+            self.phase = previous
+
+    def phase_limits(self, phase=None):
+        phase = phase or self.phase
+        if phase in {"decision", "verification", "revision"}:
+            return replace(self.config.limits,
+                           max_output_tokens=getattr(self.config, f"{phase}_output_tokens"),
+                           timeout_seconds=getattr(self.config, f"{phase}_timeout"))
+        return self.config.limits
+
+    def reserves(self, phase):
+        review = self.phase_limits("verification")
+        if phase in {"decision", "tool"}:
+            answer = self.config.limits
+            return (2, answer.context_tokens + review.context_tokens,
+                    answer.max_output_tokens + review.max_output_tokens,
+                    answer.timeout_seconds + review.timeout_seconds)
+        if phase in {"answer", "revision"}:
+            return 1, review.context_tokens, review.max_output_tokens, review.timeout_seconds
+        return 0, 0, 0, 0
+
+    def can_start(self, phase, messages, tools=None):
+        try:
+            self._admit(messages, self.phase_limits(phase), tools, phase)
+            return True
+        except AgentBudgetExceeded:
+            return False
 
     def check(self):
         transport = CURRENT_TRANSPORT.get()
@@ -106,22 +147,50 @@ class AgentContext:
                 found.append(row)
         return found
 
-    def charge(self, messages, limits, tools=None):
-        self.check()
+    def fits(self, messages, tools=None, reserve=0):
+        encoded = json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False)
+        limits = replace(self.config.limits, safety_tokens=self.config.limits.safety_tokens + reserve)
+        return fits_budget([{"role": "user", "content": encoded}], limits)
+
+    def _admit(self, messages, limits, tools, phase):
+        remaining = self.check()
         # Include tool schemas and tool-call arguments in admission accounting.
         encoded = json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False)
         admitted = [{"role": "user", "content": encoded}]
         if not fits_budget(admitted, limits):
             raise AgentBudgetExceeded("Agent context budget exceeded. Narrow the question or history.")
         size = len(encoded.encode("utf-8")) + 64
-        if (self.model_calls >= self.config.max_model_calls
-                or self.input_units + size > self.config.max_input_units
-                or self.output_reserved + limits.max_output_tokens > self.config.max_output_tokens):
+        calls, inputs, outputs, seconds = self.reserves(phase)
+        if (self.model_calls + 1 + calls > self.config.max_model_calls
+                or self.input_units + size + inputs > self.config.max_input_units
+                or self.output_reserved + limits.max_output_tokens + outputs > self.config.max_output_tokens):
             raise AgentBudgetExceeded("Agent cumulative model budget exhausted.")
+        if remaining - seconds < 1:
+            raise AgentBudgetExceeded("Agent is preserving time for its answer and verification.")
+        return size, replace(limits, timeout_seconds=min(limits.timeout_seconds, remaining - seconds))
+
+    def charge(self, messages, limits, tools=None):
+        size, limits = self._admit(messages, limits, tools, self.phase)
         self.model_calls += 1
         self.input_units += size
         self.output_reserved += limits.max_output_tokens
-        return replace(limits, timeout_seconds=min(limits.timeout_seconds, self.check()))
+        return limits
+
+    def settle(self, limits, payload, provider):
+        """Replace this call's reservation only when reported output usage is valid."""
+        if not isinstance(payload, dict):
+            return
+        usage = payload.get("usage")
+        count = payload.get("eval_count") if provider == "ollama" else (
+            usage.get("completion_tokens") if isinstance(usage, dict) else None)
+        if type(count) is not int or count < 0:
+            return
+        # Zero usage for a nonempty response is not reliable enough to refund it.
+        if count == 0:
+            return
+        self.output_reserved += count - limits.max_output_tokens
+        self.output_actual += count
+        self.settled_calls += 1
 
     def source(self, row, filename=None):
         return ChatSourceItem(document_id=row["document_id"], filename=filename or row["filename"],

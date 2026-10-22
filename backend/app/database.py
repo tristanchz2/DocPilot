@@ -15,7 +15,7 @@ def connect() -> psycopg.Connection:
         "DATABASE_URL",
         f"postgresql://elec5623:change-me-for-local-development@localhost:{os.environ.get('DB_PORT', '5433')}/elec5623",
     )
-    from .services.cancellable_chat_service import CURRENT_TRANSPORT
+    from .services.llm.cancellable_chat_service import CURRENT_TRANSPORT
     transport = CURRENT_TRANSPORT.get()
     kwargs = {'row_factory': dict_row}
     if transport is not None:

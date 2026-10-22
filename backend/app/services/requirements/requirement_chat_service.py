@@ -1,11 +1,11 @@
 import re
 
-from ..database import list_project_requirement_rows, list_requirement_links, requirements_near_vector
-from .document_chat_service import execute_project_chat
-from .embedding_service import generate_query_embedding
-from .llm_service import chat_complete
+from ...database import list_project_requirement_rows, list_requirement_links, requirements_near_vector
+from ..documents.document_chat_service import execute_project_chat
+from ..rag.embedding_service import generate_query_embedding
+from ..llm.llm_service import chat_complete
 from .requirement_link_service import words
-from .summary_service import check_llm_configured
+from ..documents.summary_service import check_llm_configured
 
 MAX_CANDIDATES = 12
 EMBEDDING_CANDIDATES = 8

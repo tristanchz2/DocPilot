@@ -466,7 +466,7 @@ Rules:
 
 ### 11.2 LangGraph 工作流
 
-- `backend/app/services/requirement_rule_service.py` —
+- `backend/app/services/requirements/requirement_rule_service.py` —
   `START → triage → recall → judge → persist → END`
   - `triage`：每 20 条规则一次批量调用（`TRIAGE_BATCH`），返回 `{"rules":[{id, scope, why}]}`，判定 `global` / `scoped`。模型漏掉的 id 一律按 `scoped` 处理——错判成 global 会把这条规则从所有 FR 的候选池里摘掉，代价远大于错判成 scoped。
   - `recall`：纯 Python 分桶召回（feature + 向量 ANN（按 kind 分别取近邻）+ 词面 + 显式编号），无模型调用；已判定为 global 的规则不再作为 FR 候选。

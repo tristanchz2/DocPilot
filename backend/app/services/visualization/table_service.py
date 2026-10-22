@@ -1,6 +1,6 @@
 import re
 
-from ..database import get_document_chunks, list_project_documents
+from ...database import get_document_chunks, list_project_documents
 
 MAX_TABLE_ROWS = 400
 NUMERIC_SHARE = 0.6

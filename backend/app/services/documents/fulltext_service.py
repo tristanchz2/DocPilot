@@ -6,7 +6,7 @@ import uuid
 
 from psycopg.types.json import Jsonb
 
-from ..database import connect
+from ...database import connect
 
 
 def content_hash(markdown: str) -> str:

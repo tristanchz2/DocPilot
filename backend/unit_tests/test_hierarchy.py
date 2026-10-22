@@ -6,9 +6,9 @@ from unittest.mock import patch
 
 from app.core.document_chat import ModelLimits, fits_budget, input_units
 from app.core.document_hierarchy import CURRENT_BUDGET, HierarchyConfig, JobBudget
-from app.services.document_structure_service import group_markdown
-from app.services import hierarchical_document_service as hierarchy
-from app.services import cancellable_chat_service as transport
+from app.services.documents.document_structure_service import group_markdown
+from app.services.documents import hierarchical_document_service as hierarchy
+from app.services.llm import cancellable_chat_service as transport
 
 
 class StructureTests(unittest.TestCase):
@@ -110,7 +110,7 @@ class HierarchyTests(unittest.TestCase):
 
     def test_merge_progress_and_final_fit_exemption(self):
         # Exercise bounded orchestration independently of worst-case planner admission.
-        from app.services.document_structure_service import SourceRange
+        from app.services.documents.document_structure_service import SourceRange
         planned = hierarchy.Plan(tuple(SourceRange(i,i+1) for i in range(4)), ((2,2),), 7, 100, 100)
         self.record['markdown']='abcd'
         self.budget.config=replace(self.config,note_bytes=3000)
@@ -222,7 +222,7 @@ class IntegrationTests(unittest.TestCase):
     def test_hierarchy_entry_and_legacy_paths(self):
         from contextlib import ExitStack
         import test_document_chat as baseline
-        from app.services import document_chat_service as chat
+        from app.services.documents import document_chat_service as chat
         text='First rule allowed.\n\n'*1000+'Last exception: never after 7 days.'
         record={**baseline.RECORD, 'markdown':text, 'sha256':baseline.fulltext.content_hash(text),
                 'total_chunks':1, 'source_ranges':[{'chunk_index':0,'start':0,'end':len(text)}]}

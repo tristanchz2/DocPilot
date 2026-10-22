@@ -1,5 +1,5 @@
 import logging
-from ..schemas.chunking import ChunkItem
+from ...schemas.chunking import ChunkItem
 
 logger = logging.getLogger(__name__)
 

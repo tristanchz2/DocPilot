@@ -3,7 +3,7 @@ import json
 from dataclasses import asdict, replace
 from app.core.document_chat import ModelLimits
 from app.core.document_hierarchy import HierarchyConfig
-from app.services.hierarchical_document_service import plan_hierarchy
+from app.services.documents.hierarchical_document_service import plan_hierarchy
 
 limits=ModelLimits(32768,2048,60)
 for size,cap in ((40000,120000),(95000,120000),(95000,180000)):

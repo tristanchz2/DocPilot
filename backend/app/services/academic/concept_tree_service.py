@@ -2,10 +2,10 @@ from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field, ValidationError
 
-from ..database import list_concept_topics, list_project_concepts, replace_concept_tree
-from .llm_json import JsonReplyError, ask_json, json_object
-from .llm_service import chat_complete
-from .summary_service import check_llm_configured
+from ...database import list_concept_topics, list_project_concepts, replace_concept_tree
+from ..llm.llm_json import JsonReplyError, ask_json, json_object
+from ..llm.llm_service import chat_complete
+from ..documents.summary_service import check_llm_configured
 
 MAX_DEPTH = 3
 MAX_TOPICS = 12

@@ -2,9 +2,8 @@
 import json
 import logging
 import uuid
-import logging
 
-from ..services.cancellable_chat_service import CURRENT_TRANSPORT
+from ..services.llm.cancellable_chat_service import CURRENT_TRANSPORT
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +99,14 @@ def invoke_model(ctx, messages, tools):
     if transport is None:
         raise RuntimeError("Agent execution requires the cancellable request transport.")
     provider = (ctx.settings.get("chat_provider") or "ollama").strip().lower()
-    messages = wire_messages(messages, provider)
-    payload = transport.call(messages, ctx.settings, ctx.config.limits, tools=tools)
-    return parse_completion(payload, provider)
+    deciding = ctx.phase == "decision" and bool(tools)
+    if deciding:
+        # Keep answer writing out of the small decision-output allowance.
+        messages = [*messages, {"role": "user", "content":
+            "This is a tool-selection step only. Call the available tools if more evidence is necessary. "
+            "Otherwise reply exactly READY. Do not draft the answer; a separate answer-writing step follows."}]
+    payload = transport.call(wire_messages(messages, provider), ctx.settings, ctx.phase_limits(), tools=tools)
+    reply = parse_completion(payload, provider)
+    if deciding and not reply.get("tool_calls"):
+        return {"role": "assistant", "content": "", "ready_to_answer": True}
+    return reply

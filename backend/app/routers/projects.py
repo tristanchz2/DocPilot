@@ -16,7 +16,7 @@ from ..schemas.project import (
     ProjectResponse,
     ProjectUpdateRequest,
 )
-from ..services.storage_service import storage_service
+from ..services.documents.storage_service import storage_service
 
 logger = logging.getLogger(__name__)
 

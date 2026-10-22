@@ -9,12 +9,13 @@ from contextvars import ContextVar
 
 import httpx
 
-from ..core.document_chat import fits_budget
-from ..core.endpoints import openai_compatible_url
-from ..core.security import get_ssl_context
+from ...core.document_chat import fits_budget
+from ...core.endpoints import openai_compatible_url
+from ...core.security import get_ssl_context
 
 CURRENT_TRANSPORT = ContextVar('document_async_transport', default=None)
 CURRENT_MODEL_ADMISSION = ContextVar('model_admission', default=None)
+CURRENT_MODEL_SETTLEMENT = ContextVar('model_settlement', default=None)
 _SLOTS = weakref.WeakKeyDictionary()
 MAX_REPLY_BYTES = 2*1024*1024
 
@@ -81,11 +82,14 @@ async def async_bounded_chat(messages, settings, limits, tools=None):
                             if len(data) > MAX_REPLY_BYTES:
                                 raise ModelServiceError('The chat model response is too large.')
                 payload = json.loads(data)
+                settlement = CURRENT_MODEL_SETTLEMENT.get()
+                if settlement is not None:
+                    settlement(limits, payload, provider)
                 if tools is not None:
                     # Native tool-call responses are validated by the agent adapter.
                     return payload
                 text = completion(payload, provider)
-                from ..core.document_hierarchy import CURRENT_BUDGET
+                from ...core.document_hierarchy import CURRENT_BUDGET
                 budget = CURRENT_BUDGET.get()
                 if budget is not None:
                     usage = payload.get('usage') if provider != 'ollama' else {

@@ -19,18 +19,26 @@ function label(step: AgentProgress) {
   if (step.tool === "list_documents") return "Checking available documents";
   if (step.stage === "tool") return "Reading supporting material";
   if (step.stage === "validation") return "Checking the answer";
+  if (step.response?.startsWith("Requested tools:")) return "Choosing supporting material";
+  if (step.response?.startsWith("Evidence gathering complete.")) return "Finishing source lookup";
   return "Preparing the answer";
 }
 
 // Only selected public activity metadata is displayed, never arbitrary model/tool output.
 function detail(step: AgentProgress) {
-  if (step.status === "failed") return "This step could not finish.";
+  if (step.status === "failed") {
+    const code = object(step.response).error_code;
+    if (code === "evidence_budget") return "The evidence limit was reached. Using earlier sources or requesting fewer passages.";
+    if (code === "invalid_tool") return "This tool or its arguments are unavailable. A different approach is needed.";
+    return "This step could not finish.";
+  }
   if (step.stage === "retrieval" || step.stage === "tool") {
     const request = object(step.request);
     const response = object(step.response);
     const parts: string[] = [];
     if (step.stage === "retrieval" && typeof request.query === "string") parts.push(`Searching: ${short(request.query)}`);
     if (typeof response.returned_count === "number") parts.push(`${response.returned_count} passages found`);
+    if (response.budget_limited === true) parts.push("Showing complete passages that fit the evidence limit");
     if (Array.isArray(response.sources)) {
       const names = [...new Set(response.sources.flatMap((source: unknown) => {
         if (source && typeof source === "object" && "filename" in source && typeof source.filename === "string") return [short(source.filename, 60)];
@@ -48,7 +56,9 @@ function detail(step: AgentProgress) {
   }
   if (step.id.startsWith("revision-")) return "Revising the answer using verification feedback; it will be checked again.";
   if (step.stage === "validation") return "Checking supporting sources before displaying the answer.";
-  return step.status === "completed" ? "Draft prepared or additional source lookup requested." : "Organizing the evidence into an answer.";
+  if (step.response?.startsWith("Requested tools:")) return "Additional evidence requested; the answer is still being prepared.";
+  if (step.response?.startsWith("Evidence gathering complete.")) return "Source lookup is complete. The answer will be written next.";
+  return step.status === "completed" ? "Answer prepared for source checking." : "Organizing the evidence into an answer.";
 }
 
 export function AgentSteps({ steps, live = false }: { steps: AgentProgress[]; live?: boolean }) {

@@ -80,6 +80,22 @@ it("shows concise stages without retrieved passages or tool payloads", async () 
   expect(screen.queryByRole("heading", { name: "Hash functions" })).not.toBeInTheDocument();
 });
 
+it("distinguishes tool decisions from answers and explains evidence limits safely", () => {
+  render(<AgentSteps live steps={[
+    { id: "model-1", stage: "model", status: "completed", response: "Requested tools: search_knowledge" },
+    { id: "model-2", stage: "model", status: "completed", response: "Evidence gathering complete. Preparing the final answer." },
+    { id: "tool-2", stage: "retrieval", status: "failed",
+      response: JSON.stringify({ error_code: "evidence_budget", error: "private provider payload" }) },
+  ]} />);
+  expect(screen.getByText("Choosing supporting material")).toBeVisible();
+  expect(screen.getByText("Additional evidence requested; the answer is still being prepared.")).toBeVisible();
+  expect(screen.getByText("Finishing source lookup")).toBeVisible();
+  expect(screen.getByText("Source lookup is complete. The answer will be written next.")).toBeVisible();
+  expect(screen.queryByText("Answer prepared for source checking.")).not.toBeInTheDocument();
+  expect(screen.getByText(/The evidence limit was reached/)).toBeVisible();
+  expect(screen.queryByText(/private provider payload/)).not.toBeInTheDocument();
+});
+
 it("shows one revision activity for its wrapper and nested model calls", () => {
   render(<AgentSteps live steps={[
     { id: "revision-1-model-1", stage: "model", status: "failed" },

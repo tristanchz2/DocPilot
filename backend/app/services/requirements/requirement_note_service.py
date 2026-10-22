@@ -1,7 +1,7 @@
 import logging
 
-from ..database import create_requirement_note, get_project_requirement, list_requirement_links
-from .embedding_service import generate_embeddings_for_chunks
+from ...database import create_requirement_note, get_project_requirement, list_requirement_links
+from ..rag.embedding_service import generate_embeddings_for_chunks
 from .requirement_link_service import analyse_links
 from .requirement_service import MAX_TITLE_CHARS, clean, normalise_kind
 

@@ -4,8 +4,8 @@ import logging
 
 from .. import database as db
 from ..schemas.chat import ChatResponse
-from ..services.cancellable_chat_service import CURRENT_MODEL_ADMISSION
-from ..services.summary_service import check_llm_configured
+from ..services.llm.cancellable_chat_service import CURRENT_MODEL_ADMISSION, CURRENT_MODEL_SETTLEMENT
+from ..services.documents.summary_service import check_llm_configured
 from ..services.agent_progress import progress_step
 from .config import AgentConfig
 from .context import AgentContext
@@ -18,7 +18,7 @@ from .verification import verify_answer
 logger = logging.getLogger(__name__)
 
 
-def execute_agent_chat(project_id, user_id, query, history=None, top_k=3, mode="hybrid"):
+def execute_agent_chat(project_id, user_id, query, history=None, top_k=5, mode="hybrid"):
     project = db.find_project_by_id(project_id, user_id)
     if not project:
         raise RuntimeError("Project not found.")
@@ -29,7 +29,7 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=3, mode="
     ready, problem = check_llm_configured(settings)
     if not ready:
         raise RuntimeError(f"LLM not configured: {problem}")
-    top_k = max(3, min(20, top_k))
+    top_k = max(1, min(20, top_k))
     ctx = AgentContext(project_id, user_id, expert.name, settings, AgentConfig.load(), top_k, mode)
     # Client system messages never become trusted instructions.
     messages = [{"role": "system", "content": expert.instruction}]
@@ -37,6 +37,7 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=3, mode="
                     for msg in (history or []))
     messages.append({"role": "user", "content": query})
     token = CURRENT_MODEL_ADMISSION.set(ctx.charge)
+    usage_token = CURRENT_MODEL_SETTLEMENT.set(ctx.settle)
     try:
         tools = make_tools(ctx, expert)
         # Retrieval is server-controlled: even a model that never calls tools
@@ -44,7 +45,7 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=3, mode="
         messages.append({"role": "assistant", "content": "", "tool_calls": [{
             "id": "initial_project_retrieval", "type": "function", "function": {
                 "name": "search_knowledge",
-                "arguments": json.dumps({"query": query, "top_k": top_k}, ensure_ascii=False),
+                "arguments": json.dumps({"query": query, "top_k": 5}, ensure_ascii=False),
             },
         }]})
         initial = execute_tools({"messages": messages, "rounds": 0}, ctx=ctx, tools=tools)
@@ -63,6 +64,8 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=3, mode="
                             model=settings["chat_model"], provider=settings["chat_provider"],
                             answer_path="agent", expert=expert.name)
     finally:
+        CURRENT_MODEL_SETTLEMENT.reset(usage_token)
         CURRENT_MODEL_ADMISSION.reset(token)
-        logger.info("Agent expert=%s model_calls=%s tool_calls=%s input_units=%s output_reserved=%s",
-                    expert.name, ctx.model_calls, ctx.tool_calls, ctx.input_units, ctx.output_reserved)
+        logger.info("Agent expert=%s model_calls=%s tool_calls=%s input_units=%s output_accounted=%s output_actual=%s settled_calls=%s",
+                    expert.name, ctx.model_calls, ctx.tool_calls, ctx.input_units, ctx.output_reserved,
+                    ctx.output_actual, ctx.settled_calls)

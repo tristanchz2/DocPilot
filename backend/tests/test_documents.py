@@ -310,7 +310,7 @@ def test_processing_cut_off_by_a_shutdown_fails_on_the_next_start(signed_in):
 
 
 def test_retry_explains_when_the_original_file_is_gone(signed_in, chat_model):
-    from app.services.storage_service import storage_service
+    from app.services.documents.storage_service import storage_service
 
     project_id = create_project(signed_in)
     chat_model.error = "model offline"

@@ -3,9 +3,9 @@ import json
 import re
 from dataclasses import dataclass, replace
 
-from ..core.document_chat import fits_budget, input_units
-from ..core.document_hierarchy import CURRENT_BUDGET
-from .bounded_llm_service import bounded_chat
+from ...core.document_chat import fits_budget, input_units
+from ...core.document_hierarchy import CURRENT_BUDGET
+from ..llm.bounded_llm_service import bounded_chat
 from .document_structure_service import group_markdown
 
 

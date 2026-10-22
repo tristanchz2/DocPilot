@@ -6,15 +6,15 @@ import urllib.request
 from itertools import zip_longest
 from typing import List, Optional
 
-from ..core.endpoints import openai_compatible_url
-from ..core.security import get_ssl_context
-from ..database import get_user_settings
-from ..schemas.chat import ChatMessageItem, ChatResponse, ChatSourceItem
+from ...core.endpoints import openai_compatible_url
+from ...core.security import get_ssl_context
+from ...database import get_user_settings
+from ...schemas.chat import ChatMessageItem, ChatResponse, ChatSourceItem
 from .retrieval_service import retrieve_project_chunks
-from .summary_service import check_llm_configured
-from ..core.document_chat import ModelLimits
-from . import llm_trace
-from .bounded_llm_service import bounded_chat
+from ..documents.summary_service import check_llm_configured
+from ...core.document_chat import ModelLimits
+from ..llm import llm_trace
+from ..llm.bounded_llm_service import bounded_chat
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +53,7 @@ def execute_rag_chat(
     """
     # Missing optional routing configuration still uses cancellable legacy-sized
     # generation when called inside the routed HTTP request. Retrieval is unchanged.
-    from .cancellable_chat_service import CURRENT_TRANSPORT
+    from ..llm.cancellable_chat_service import CURRENT_TRANSPORT
     if limits is None and CURRENT_TRANSPORT.get() is not None:
         limits = ModelLimits(32768, 1200, 40)
     history = history or []

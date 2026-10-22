@@ -6,9 +6,9 @@ from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field, ValidationError
 
-from .embedding_service import generate_embeddings_for_chunks
-from .llm_json import JsonReplyError, ask_json, json_object
-from .llm_service import chat_complete
+from ..rag.embedding_service import generate_embeddings_for_chunks
+from ..llm.llm_json import JsonReplyError, ask_json, json_object
+from ..llm.llm_service import chat_complete
 
 logger = logging.getLogger(__name__)
 

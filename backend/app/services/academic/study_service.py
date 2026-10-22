@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 
 from pydantic import BaseModel, Field, ValidationError
 
-from ..database import (
+from ...database import (
     list_project_documents,
     get_document_chunks,
     save_document_concepts,
@@ -15,9 +15,9 @@ from ..database import (
     select_study_concepts,
     study_progress,
 )
-from .llm_json import JsonReplyError, ask_json, json_object
-from .llm_service import chat_complete
-from .summary_service import check_llm_configured
+from ..llm.llm_json import JsonReplyError, ask_json, json_object
+from ..llm.llm_service import chat_complete
+from ..documents.summary_service import check_llm_configured
 
 logger = logging.getLogger(__name__)
 

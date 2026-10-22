@@ -1,7 +1,7 @@
 import io
 
 from app.schemas.chat import ChatMessageItem, ChatResponse
-from app.services.requirement_chat_service import build_prompt, candidate_requirements, cited_requirements
+from app.services.requirements.requirement_chat_service import build_prompt, candidate_requirements, cited_requirements
 
 SRS = b"""# Payments SRS
 
@@ -64,7 +64,7 @@ def test_questions_the_requirements_do_not_touch_go_to_the_document_chat(signed_
         seen.update(kwargs)
         return ChatResponse(answer="General answer", sources=[], model="m", provider="p", answer_path="rag")
 
-    monkeypatch.setattr("app.services.requirement_chat_service.execute_project_chat", general)
+    monkeypatch.setattr("app.services.requirements.requirement_chat_service.execute_project_chat", general)
     project_id = create_project(signed_in)
     upload(signed_in, project_id, "payments.md", SRS)
 

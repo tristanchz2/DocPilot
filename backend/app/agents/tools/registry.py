@@ -1,6 +1,7 @@
 """Resolve each expert's explicit tool allowlist against available implementations."""
 from ..context import AgentContext
 from ..experts.base import Expert
+from ...core.document_chat import feature_enabled
 from .academic import academic_tools
 from .base import Tool
 from .documents import document_tools
@@ -17,4 +18,9 @@ def make_tools(ctx: AgentContext, expert: Expert) -> dict[str, Tool]:
     missing = set(expert.tool_names) - available.keys()
     if missing:
         raise RuntimeError(f"Unknown tools in expert {expert.name}: {', '.join(sorted(missing))}.")
-    return {name: available[name] for name in expert.tool_names}
+    disabled = set()
+    if not feature_enabled("DOCUMENT_FULLTEXT_CHAT_ENABLED"):
+        disabled.update(("read_document", "analyze_document"))
+    if not feature_enabled("DOCUMENT_CHAT_ROUTING_ENABLED"):
+        disabled.add("analyze_document")
+    return {name: available[name] for name in expert.tool_names if name not in disabled}

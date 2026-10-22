@@ -2,10 +2,10 @@ import re
 
 from pydantic import BaseModel, Field, ValidationError
 
-from .llm_json import JsonReplyError, ask_json, json_object
-from .llm_service import chat_complete
-from .requirement_link_service import words
-from .summary_service import check_llm_configured
+from ..llm.llm_json import JsonReplyError, ask_json, json_object
+from ..llm.llm_service import chat_complete
+from ..requirements.requirement_link_service import words
+from ..documents.summary_service import check_llm_configured
 from .table_service import numeric_columns, project_tables
 
 FORMS = ("bar", "grouped_bar", "line", "stat")

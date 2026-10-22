@@ -2,9 +2,9 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 
-from ..llm_service import chat_complete
-from ..llm_trace import call_context
-from ..summary_service import check_llm_configured
+from ..llm.llm_service import chat_complete
+from ..llm.llm_trace import call_context
+from ..documents.summary_service import check_llm_configured
 from .base import Preprocessor, PreprocessingError, PreprocessResult, ToolStatus, decode_text
 
 SECTION_CHARS = 2500
