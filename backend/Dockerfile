@@ -14,7 +14,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
-RUN python -m app.services.rag.reranker_service
 RUN mkdir -p /app/uploads
 
 EXPOSE 8000

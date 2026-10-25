@@ -5,7 +5,6 @@ from ..database import find_project_by_id
 from ..dependencies import current_user
 from ..schemas.retrieval import RetrievalQueryRequest, RetrievalResponse
 from ..services.rag.retrieval_service import retrieve_project_chunks
-from ..core.retrieval_errors import RetrievalUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -33,11 +32,13 @@ def execute_hybrid_retrieval(
     ranked via Reciprocal Rank Fusion (RRF).
     """
     _verify_project_access(project_id, user["id"])
-    try:
-        return retrieve_project_chunks(
-            project_id=project_id, user_id=user["id"], query=payload.query,
-            top_k=payload.top_k, rrf_k=payload.rrf_k,
-            dense_weight=payload.dense_weight, sparse_weight=payload.sparse_weight, mode=payload.mode,
-        )
-    except RetrievalUnavailableError as error:
-        raise HTTPException(status_code=503, detail={"code": error.code, "message": str(error)}) from None
+    return retrieve_project_chunks(
+        project_id=project_id,
+        user_id=user["id"],
+        query=payload.query,
+        top_k=payload.top_k,
+        rrf_k=payload.rrf_k,
+        dense_weight=payload.dense_weight,
+        sparse_weight=payload.sparse_weight,
+        mode=payload.mode,
+    )

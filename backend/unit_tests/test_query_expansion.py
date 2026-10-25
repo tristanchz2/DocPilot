@@ -24,9 +24,6 @@ class ExpansionTests(unittest.TestCase):
         self.concepts = patch("app.database.list_expansion_concepts", return_value=[])
         self.lookup = self.concepts.start()
         self.addCleanup(self.concepts.stop)
-        self.embedding = patch("app.services.rag.query_expansion_service.generate_query_embedding", return_value=None)
-        self.embed = self.embedding.start()
-        self.addCleanup(self.embedding.stop)
 
     def context(self, **config):
         ctx = AgentContext(3, 2, "basic", {}, replace(AgentConfig(), **config))
@@ -130,7 +127,7 @@ class ExpansionTests(unittest.TestCase):
         model = Mock(return_value=reply(["departments", "job roles", "job grades"]))
         ctx = self.context()
         self.assertEqual(expand_query(ctx, "leadership", model), ("departments", "job roles", "job grades"))
-        self.lookup.assert_called_once_with(3, 2, query="leadership", query_vector=None)
+        self.lookup.assert_called_once_with(3, 2)
         prompt = json.loads(model.call_args.args[1][1]["content"])
         self.assertEqual(prompt["document_concepts"][0]["name"], "Company")
         self.assertEqual(prompt["question"], "leadership")
@@ -186,7 +183,7 @@ class ExpandedRetrievalTests(unittest.TestCase):
         self.assertEqual(search.call_args.kwargs["query_text"], "ORM")
         self.assertEqual(search.call_args.kwargs["expansion_terms"], terms)
         self.assertEqual(search.call_args.kwargs["document_ids"], [7])
-        self.assertEqual(search.call_args.kwargs["limit"], 20)
+        self.assertEqual(search.call_args.kwargs["limit"], 5)
         self.assertEqual(result.query, "ORM")
 
     def test_sparse_mode_does_not_request_embeddings(self):

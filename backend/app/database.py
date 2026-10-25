@@ -1,11 +1,9 @@
 import os
-import math
 import re
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from .core.document_chat import feature_enabled
-from .core.retrieval_errors import RetrievalUnavailableError
 
 import psycopg
 from psycopg.rows import dict_row
@@ -1185,49 +1183,21 @@ def save_document_concepts(project_id: int, document_id: int, concepts: list[dic
         _prune_ungrounded_study_data(connection, project_id)
 
 
-def list_expansion_concepts(project_id: int, user_id: int, query: str = "",
-                            query_vector: list[float] | None = None, limit: int = 8) -> list[dict]:
-    """Rank authorized, live concepts by query similarity and lexical relevance."""
-    if query_vector is not None and (not isinstance(query_vector, list) or
-            any(type(x) not in (int, float) or not math.isfinite(x) for x in query_vector) or
-            not any(query_vector)):
-        query_vector = None
-    vector = _vector_literal(query_vector) if query_vector else None
-    dimensions = len(query_vector) if query_vector else 0
-    keywords = sparse_query(query)
-    if not vector and not keywords:
-        return []
+def list_expansion_concepts(project_id: int, user_id: int) -> list[dict]:
+    """Bounded domain hints from live, authorized document-backed concepts."""
     with connect() as connection:
         return connection.execute(
-            """WITH eligible AS (
-                 SELECT c.id, c.name, c.description, doc.document_id, doc.filename,
-                        CASE WHEN vector_dims(c.embedding) = %s
-                             THEN c.embedding <=> %s::vector END AS distance,
-                        ts_rank_cd(to_tsvector('english', c.name || ' ' || COALESCE(c.description, '')),
-                                   to_tsquery('english', %s)) AS lexical_score
-                 FROM concepts c JOIN projects p ON p.id = c.project_id
-                 JOIN LATERAL (
-                     SELECT d.id AS document_id, d.filename
-                     FROM concept_chunks cc JOIN project_documents d ON d.id = cc.document_id
-                     WHERE cc.concept_id = c.id AND d.project_id = c.project_id
-                       AND d.deleted_at IS NULL AND d.status = 'ready' AND d.processing_stage = 'completed'
-                     ORDER BY d.id LIMIT 1
-                 ) doc ON TRUE
-                 WHERE c.project_id = %s AND p.user_id = %s
-               ), semantic AS (
-                 SELECT id, ROW_NUMBER() OVER (ORDER BY distance, id) AS rank
-                 FROM eligible WHERE distance < 1 ORDER BY distance, id LIMIT 40
-               ), lexical AS (
-                 SELECT id, ROW_NUMBER() OVER (ORDER BY lexical_score DESC, id) AS rank
-                 FROM eligible WHERE lexical_score > 0 ORDER BY lexical_score DESC, id LIMIT 40
-               )
-               SELECT e.id, LEFT(e.name, 80) AS name, LEFT(e.description, 160) AS description,
-                      e.document_id, LEFT(e.filename, 120) AS filename,
-                      COALESCE(1.0/(60+s.rank),0) + COALESCE(1.0/(60+l.rank),0) AS relevance_score
-               FROM eligible e LEFT JOIN semantic s ON s.id=e.id LEFT JOIN lexical l ON l.id=e.id
-               WHERE s.id IS NOT NULL OR l.id IS NOT NULL
-               ORDER BY relevance_score DESC, e.id LIMIT %s""",
-            (dimensions, vector, keywords, project_id, user_id, max(1, min(20, limit))),
+            """SELECT DISTINCT c.id, LEFT(c.name, 80) AS name,
+                      LEFT(c.description, 160) AS description,
+                      d.id AS document_id, LEFT(d.filename, 120) AS filename
+               FROM concepts c
+               JOIN projects p ON p.id = c.project_id
+               JOIN concept_chunks cc ON cc.concept_id = c.id
+               JOIN project_documents d ON d.id = cc.document_id AND d.project_id = c.project_id
+               WHERE c.project_id = %s AND p.user_id = %s AND d.deleted_at IS NULL
+                 AND d.status = 'ready' AND d.processing_stage = 'completed'
+               ORDER BY c.id, d.id LIMIT 20""",
+            (project_id, user_id),
         ).fetchall()
 
 
@@ -1643,10 +1613,8 @@ def hybrid_search_chunks(
         return []
     scope_sql = " AND c.document_id = ANY(%s::bigint[])" if document_ids is not None else ""
     scope_args = (document_ids,) if document_ids is not None else ()
-    has_vector = dense_weight > 0 and query_vector is not None and len(query_vector) > 0
-    clean_query = sparse_query(query_text, expansion_terms) if sparse_weight > 0 else ""
-    if dense_weight > 0 and sparse_weight <= 0 and not has_vector:
-        raise RetrievalUnavailableError("Dense retrieval requires a query embedding.", "dense_embedding_unavailable")
+    has_vector = query_vector is not None and len(query_vector) > 0
+    clean_query = sparse_query(query_text, expansion_terms)
     candidate_limit = max(limit * 5, 40)
 
     # 1. Attempt unified native PostgreSQL CTE hybrid search
@@ -1657,13 +1625,13 @@ def hybrid_search_chunks(
                 sql = f"""
                 WITH dense_matches AS (
                     SELECT c.id,
-                           ROW_NUMBER() OVER (ORDER BY (c.embedding <=> %s) ASC, c.id ASC) AS dense_rank,
+                           ROW_NUMBER() OVER (ORDER BY (c.embedding <=> %s) ASC) AS dense_rank,
                            (c.embedding <=> %s) AS dense_distance
                     FROM document_chunks c
                     JOIN project_documents d ON d.id = c.document_id
                     JOIN projects p ON p.id = d.project_id
                     WHERE c.project_id = %s AND p.user_id = %s{scope_sql} AND c.embedding IS NOT NULL
-                    ORDER BY dense_distance ASC, c.id ASC
+                    ORDER BY dense_distance ASC
                     LIMIT %s
                 ),
                 sparse_matches AS (
@@ -1672,7 +1640,7 @@ def hybrid_search_chunks(
                                ORDER BY ts_rank_cd(
                                    to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
                                    to_tsquery('english', %s)
-                               ) DESC, c.id ASC
+                               ) DESC
                            ) AS sparse_rank,
                            ts_rank_cd(
                                to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
@@ -1683,7 +1651,7 @@ def hybrid_search_chunks(
                     JOIN projects p ON p.id = d.project_id
                     WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
                       AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
-                    ORDER BY sparse_score DESC, c.id ASC
+                    ORDER BY sparse_score DESC
                     LIMIT %s
                 ),
                 combined_ids AS (
@@ -1713,7 +1681,7 @@ def hybrid_search_chunks(
                 JOIN project_documents d ON d.id = c.document_id
                 LEFT JOIN dense_matches dm ON dm.id = ci.id
                 LEFT JOIN sparse_matches sm ON sm.id = ci.id
-                ORDER BY rrf_score DESC, c.id ASC
+                ORDER BY rrf_score DESC
                 LIMIT %s
                 """
                 params = (
@@ -1757,7 +1725,7 @@ def hybrid_search_chunks(
                            JOIN project_documents d ON d.id = c.document_id
                            JOIN projects p ON p.id = d.project_id
                            WHERE c.project_id = %s AND p.user_id = %s{scope_sql} AND c.embedding IS NOT NULL
-                           ORDER BY distance ASC, c.id ASC
+                           ORDER BY distance ASC
                            LIMIT %s""",
                         (vec_str, project_id, user_id, *scope_args, candidate_limit),
                     ).fetchall()
@@ -1766,8 +1734,6 @@ def hybrid_search_chunks(
                         dense_distances[row["id"]] = float(row["distance"])
                 except Exception:
                     connection.rollback()
-                    if sparse_weight <= 0:
-                        raise RetrievalUnavailableError("Dense vector search failed.", "dense_search_unavailable") from None
 
             # 2. Rank by sparse keyword search
             sparse_ranks = {}
@@ -1785,7 +1751,7 @@ def hybrid_search_chunks(
                            JOIN projects p ON p.id = d.project_id
                            WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
                              AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
-                           ORDER BY score DESC, c.id ASC
+                           ORDER BY score DESC
                            LIMIT %s""",
                         (clean_query, project_id, user_id, *scope_args, clean_query, candidate_limit),
                     ).fetchall()
@@ -1801,7 +1767,7 @@ def hybrid_search_chunks(
                         count = sum(target.count(t) for t in q_tokens)
                         if count > 0:
                             scored.append((c["id"], count))
-                    scored.sort(key=lambda x: (-x[1], x[0]))
+                    scored.sort(key=lambda x: x[1], reverse=True)
                     for rank_idx, (cid, score) in enumerate(scored[:candidate_limit], 1):
                         sparse_ranks[cid] = rank_idx
                         sparse_scores[cid] = float(score)
@@ -1843,12 +1809,10 @@ def hybrid_search_chunks(
                     "rrf_score": score,
                 })
 
-            scored_candidates.sort(key=lambda x: (-x["rrf_score"], x["id"]))
+            scored_candidates.sort(key=lambda x: x["rrf_score"], reverse=True)
             return scored_candidates[:limit]
-        except RetrievalUnavailableError:
-            raise
         except Exception:
-            raise RetrievalUnavailableError("Retrieval database query failed.") from None
+            return []
 
 
 def _text_key(text: str) -> str:

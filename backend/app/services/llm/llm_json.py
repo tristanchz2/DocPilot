@@ -1,8 +1,8 @@
+import json
 import logging
 from typing import Callable, TypeVar
 
 from .llm_trace import call_context
-from ...core.strict_json import strict_json_loads
 
 logger = logging.getLogger(__name__)
 
@@ -20,8 +20,8 @@ def json_object(reply: str) -> dict:
     if start < 0 or end <= start:
         raise JsonReplyError("The reply contains no JSON object.")
     try:
-        data = strict_json_loads(reply[start : end + 1])
-    except (ValueError, TypeError) as exc:
+        data = json.loads(reply[start : end + 1])
+    except json.JSONDecodeError as exc:
         raise JsonReplyError(str(exc)) from None
     if not isinstance(data, dict):
         raise JsonReplyError("The reply isn't a JSON object.")
