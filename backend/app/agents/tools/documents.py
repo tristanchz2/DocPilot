@@ -52,8 +52,10 @@ def document_tools(ctx: AgentContext) -> list[Tool]:
             source.score = row.rrf_score
             sources.append(source)
         ctx.remember(sources)
+        metadata = getattr(result, "reranking", {})
         return {"scope": "retrieved passages, not complete-file coverage",
                 "requested_top_k": args.top_k or ctx.top_k, "returned_count": len(sources),
+                "reranking": metadata if isinstance(metadata, dict) else {},
                 "sources": [source.model_dump() for source in sources]}
 
     def read_passages(args: Passages):

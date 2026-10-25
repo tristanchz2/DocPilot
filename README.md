@@ -112,18 +112,41 @@ The project uses [Docling](https://github.com/docling-project/docling-serve) as 
 
 ### 1. Install & Run Docling
 
-You can run `docling-serve` using either Python or Docker:
+This project's NVIDIA deployment uses one `docling-serve` container and one
+`elec5623-docling-gpu:latest` image, managed by a dedicated Compose file.
+The upstream CUDA image
+can include CPU-only ONNX Runtime, so PyTorch may use CUDA while RapidOCR
+still runs on CPU. This Dockerfile replaces ONNX Runtime with its GPU build:
 
-* **Via pip (Python):**
-  ```bash
-  pip install docling-serve
-  docling-serve run --port 5001
-  ```
+The base image is pinned by digest and ONNX Runtime GPU is pinned to 1.23.2
+for CUDA 12/cuDNN 9 compatibility. Do not install CPU `onnxruntime` alongside
+`onnxruntime-gpu`: they share the same Python module. Version 1.31.0 of the GPU
+package was found to require CUDA 13 and cannot load in this CUDA 12.8 image.
 
-* **Via Docker:**
-  ```bash
-  docker run -d -p 5001:5001 --name docling-serve quay.io/ds4sd/docling-serve:latest
-  ```
+```bash
+docker compose -f backend/docling/compose.yaml up -d --wait
+```
+
+Run this command from the repository root. It reuses the existing image, or
+builds it if missing. To rebuild after changing the Dockerfile, add `--build`.
+Do not start a second Docling container using the upstream CPU or CUDA image.
+The backend keeps the service's default OCR selection. Use this command to
+confirm the running container uses the repaired image:
+
+```bash
+docker inspect docling-serve --format '{{.Config.Image}}'
+```
+
+Verify both CUDA runtimes after launch:
+
+```bash
+docker exec docling-serve python -c "import torch, onnxruntime as ort; print(torch.cuda.is_available()); print(ort.get_available_providers())"
+```
+
+Expect `True` and `CUDAExecutionProvider`. This is only a capability check:
+also run a PDF conversion and check the logs for provider-loading failures or
+CPU fallback. The first conversion initializes models; use subsequent runs of
+the same PDF for warm performance measurements.
 
 ### 2. Configure Reference in `.env`
 
@@ -168,6 +191,52 @@ Import implementations from their owning package, for example
 The existing function exports in `services/__init__.py` remain available.
 
 ## Useful Development Commands
+
+Hybrid retrieval now reranks RRF candidates locally with FlashRank's
+`ms-marco-TinyBERT-L-2-v2` cross-encoder. A Top-5 request reranks up to 20 fused
+candidates against the original question, then returns five original passages.
+Larger requests use up to 50 reranking candidates. Dense-only and sparse-only
+diagnostic modes retain their original ranking. `rrf_score` remains the fusion
+score; `rerank_score` is separate. The retrieval response and Agent search result
+include `reranking.status`, including explicit fallback when weights are missing,
+the ranker is busy, or scoring fails. Source texts and authorized scope are retained.
+
+Expansion selects up to eight distinct document-backed concepts by semantic and
+English full-text relevance to the original question, rather than concept ID order.
+It uses existing concept embeddings and one query embedding; unavailable embeddings
+fall back to lexical relevance. Only ready, nondeleted documents in the authorized
+project are eligible. Concept hints still share a 4,000-byte prompt budget; the
+existing single LLM expansion call returns at most five English terms.
+
+The local reranker adds no online generation calls. Its default model targets
+English relevance; query/passage pairs are tokenized up to 512 tokens for scoring,
+while returned source text is preserved in full. Relevance improvement must still
+be measured on held-out questions.
+
+Docker builds install and preload the default weights. For a native backend, or
+after choosing the supported `ms-marco-MiniLM-L-12-v2` alternative, install backend
+requirements and run from `backend/`:
+
+```text
+python -m app.services.rag.reranker_service
+```
+
+Set `RERANKER_CACHE_DIR` to a writable model cache path for native execution.
+`RERANKER_ENABLED=false` restores RRF-only Hybrid ordering. Model downloads happen
+only during explicit setup/build, never during a Chat request. Keep reranker settings
+identical across A/C/D when evaluating Expansion/Grader; previous reports describe
+the earlier pipeline and must not be presented as results for this implementation.
+
+Dense-only retrieval fails explicitly (HTTP 503 with `dense_embedding_unavailable`
+or `dense_search_unavailable`) when its embedding/vector query fails; it never
+substitutes keyword hits under a Dense label. A successful query with no matches
+still returns an empty result normally. Expansion checks its budget before any
+embedding/concept lookup, and recoverable concept lookup failures fall back to the
+original query. Cancellation and access failures still terminate the request.
+Structured Expansion, Grader and Verification replies reject duplicate JSON keys
+and non-finite values. Evaluation summaries report reranker applied/fallback rates,
+reasons, disabled/skipped/unrecorded states and missing observations separately;
+groups containing both applied and fallback calls are explicitly marked as mixed.
 
 ```text
 make run             Start all services with Docker

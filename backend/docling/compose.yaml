@@ -1,0 +1,21 @@
+name: elec5623-docling
+
+services:
+  docling:
+    image: elec5623-docling-gpu:latest
+    build:
+      context: .
+    container_name: docling-serve
+    gpus: all
+    environment:
+      DOCLING_DEVICE: cuda
+      OMP_NUM_THREADS: "4"
+    ports:
+      - "127.0.0.1:5001:5001"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/health', timeout=5)"]
+      interval: 10s
+      timeout: 10s
+      start_period: 60s
+      retries: 12

@@ -25,6 +25,7 @@ class RetrievedChunk(BaseModel):
     sparse_rank: Optional[int] = None
     sparse_score: Optional[float] = None
     rrf_score: float
+    rerank_score: Optional[float] = None
     match_sources: List[str] = Field(default_factory=list)
 
 
@@ -34,3 +35,4 @@ class RetrievalResponse(BaseModel):
     mode: str
     total_retrieved: int
     chunks: List[RetrievedChunk]
+    reranking: dict = Field(default_factory=dict)

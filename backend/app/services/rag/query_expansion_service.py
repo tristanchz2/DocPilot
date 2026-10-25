@@ -6,9 +6,11 @@ import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 from ... import database as db
+from ...core.strict_json import strict_json_loads
 
 from ..agent_progress import progress_step
 from ..llm.cancellable_chat_service import ModelServiceError
+from .embedding_service import generate_query_embedding
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +49,7 @@ def search_text(query: str, terms: tuple[str, ...]) -> str:
 
 
 def parse_terms(content: str, query: str) -> tuple[str, ...]:
-    reply = ExpansionReply.model_validate(json.loads(content))
+    reply = ExpansionReply.model_validate(strict_json_loads(content))
     original = unicodedata.normalize("NFKC", query).casefold()
     terms = []
     seen = set()
@@ -78,15 +80,31 @@ def expand_query(ctx, query: str, model=None) -> tuple[str, ...]:
         return ctx.expansion_terms if query == ctx.expansion_query else ()
     ctx.expansion_attempted = True
     ctx.expansion_query = query
-    concepts = []
-    for row in db.list_expansion_concepts(ctx.project_id, ctx.user_id):
-        hint = {key: row.get(key) for key in ("name", "description", "document_id", "filename")}
-        if len(json.dumps([*concepts, hint], ensure_ascii=False).encode("utf-8")) > 4000:
-            break
-        concepts.append(hint)
     messages = [{"role": "system", "content": INSTRUCTION},
-                {"role": "user", "content": json.dumps({"question": query, "document_concepts": concepts}, ensure_ascii=False)}]
+                {"role": "user", "content": json.dumps({"question": query, "document_concepts": []}, ensure_ascii=False)}]
     with progress_step("query-expansion", "model") as event:
+        # Reject optional work before embedding I/O or concept database queries.
+        if not ctx.can_start("expansion", messages, []):
+            event["response"] = {"outcome": "fallback", "reason": "budget"}
+            return ()
+        try:
+            query_vector = generate_query_embedding(query, ctx.settings)
+            ctx.authorize()
+            rows = db.list_expansion_concepts(ctx.project_id, ctx.user_id, query=query, query_vector=query_vector)
+        except (TimeoutError, OSError, db.psycopg.OperationalError, db.psycopg.InterfaceError) as error:
+            # A cancelled query or revoked access must not become a successful fallback.
+            ctx.authorize()
+            logger.info("Expansion concept lookup unavailable: error_type=%s", type(error).__name__)
+            event["response"] = {"outcome": "fallback", "reason": "concept_lookup_unavailable"}
+            return ()
+        ctx.authorize()
+        concepts = []
+        for row in rows:
+            hint = {key: row.get(key) for key in ("name", "description", "document_id", "filename")}
+            if len(json.dumps([*concepts, hint], ensure_ascii=False).encode("utf-8")) <= 4000:
+                concepts.append(hint)
+        messages[1]["content"] = json.dumps({"question": query, "document_concepts": concepts}, ensure_ascii=False)
+        # Recheck after I/O and after adding concept context.
         if not ctx.can_start("expansion", messages, []):
             event["response"] = {"outcome": "fallback", "reason": "budget"}
             return ()

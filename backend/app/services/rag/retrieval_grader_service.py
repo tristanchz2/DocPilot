@@ -6,6 +6,7 @@ import logging
 from pydantic import ValidationError
 
 from ...schemas.retrieval_grading import GradingReply, RetrievalGrade
+from ...core.strict_json import strict_json_loads
 from ..agent_progress import progress_step
 from ..llm.cancellable_chat_service import ModelServiceError
 from .query_expansion_service import english_text
@@ -76,7 +77,7 @@ def grade_retrieval(ctx, model=None):
                         reply = (model or invoke_model)(ctx, messages, [])
                     if reply.get("tool_calls"):
                         raise ValueError("Retrieval grading cannot call tools.")
-                    grade = GradingReply.model_validate(json.loads(reply.get("content") or ""))
+                    grade = GradingReply.model_validate(strict_json_loads(reply.get("content") or ""))
                     expected = {(s["document_id"], s["chunk_index"]) for s in selected}
                     actual = [(s.document_id, s.chunk_index) for s in grade.passages]
                     if len(actual) != len(set(actual)) or set(actual) != expected:
