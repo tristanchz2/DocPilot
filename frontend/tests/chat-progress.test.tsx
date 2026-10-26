@@ -13,6 +13,28 @@ const reply = { answer: "A hash maps data.", sources: [], answer_path: "agent", 
     completeness_explanation: "Limited coverage.", unresolved: [], scope: "Project documents.",
     termination_reason: "decision", rounds: [], actions: [] } };
 const encode = (event: unknown) => new TextEncoder().encode(JSON.stringify(event) + "\n");
+
+it.each([
+  ["provider_timeout", "The verification model timed out."],
+  ["provider_http_error", "The verification provider rejected the request with an HTTP error."],
+  ["response_truncated", "The verification output reached its token limit before finishing."],
+  ["empty_response", "The verification model returned no review text."],
+  ["invalid_response_structure", "The verification model returned an unsupported or malformed response structure."],
+  ["invalid_model_response", "The verification output did not satisfy the required classification format."],
+  ["__proto__", "Verification could not finish."],
+])("explains verification failure %s without claiming a successful review", (code, message) => {
+  render(<AgentSteps live steps={[
+    { id: "verification-1", stage: "validation", status: "failed",
+      response: JSON.stringify({ error_code: code, error: "private provider detail" }) },
+    { id: "validate-sources", stage: "validation", status: "completed" },
+  ]} />);
+  expect(screen.getByText(`${message} The answer has not been verified.`)).toBeVisible();
+  expect(screen.getByText("Checking source access and versions")).toBeVisible();
+  expect(screen.getByText(/this does not assess answer correctness/)).toBeVisible();
+  expect(screen.queryByText("Checking the answer")).not.toBeInTheDocument();
+  expect(screen.queryByText(/private provider detail/)).not.toBeInTheDocument();
+});
+
 function response(body: ReadableStream<Uint8Array>) {
   return { ok: true, status: 200, headers: new Headers({ "content-type": "application/x-ndjson" }), body };
 }
@@ -80,6 +102,22 @@ it("shows concise stages without retrieved passages or tool payloads", async () 
   expect(screen.queryByRole("heading", { name: "Hash functions" })).not.toBeInTheDocument();
 });
 
+it("distinguishes tool decisions from answers and explains evidence limits safely", () => {
+  render(<AgentSteps live steps={[
+    { id: "model-1", stage: "model", status: "completed", response: "Requested tools: search_knowledge" },
+    { id: "model-2", stage: "model", status: "completed", response: "Evidence gathering complete. Preparing the final answer." },
+    { id: "tool-2", stage: "retrieval", status: "failed",
+      response: JSON.stringify({ error_code: "evidence_budget", error: "private provider payload" }) },
+  ]} />);
+  expect(screen.getByText("Choosing supporting material")).toBeVisible();
+  expect(screen.getByText("Additional evidence requested; the answer is still being prepared.")).toBeVisible();
+  expect(screen.getByText("Finishing source lookup")).toBeVisible();
+  expect(screen.getByText("Source lookup is complete. The answer will be written next.")).toBeVisible();
+  expect(screen.queryByText("Answer prepared for source checking.")).not.toBeInTheDocument();
+  expect(screen.getByText(/The evidence limit was reached/)).toBeVisible();
+  expect(screen.queryByText(/private provider payload/)).not.toBeInTheDocument();
+});
+
 it("shows one revision activity for its wrapper and nested model calls", () => {
   render(<AgentSteps live steps={[
     { id: "revision-1-model-1", stage: "model", status: "failed" },
@@ -87,6 +125,42 @@ it("shows one revision activity for its wrapper and nested model calls", () => {
   ]} />);
   expect(screen.getAllByText("Improving the answer · Revision 1")).toHaveLength(1);
   expect(screen.getAllByText("Failed")).toHaveLength(1);
+});
+
+it("shows query expansion separately from answer generation", () => {
+  const view = render(<AgentSteps live steps={[
+    { id: "query-expansion", stage: "model", status: "running" },
+  ]} />);
+  expect(screen.getByText("Preparing search terms...")).toBeVisible();
+  view.rerender(<AgentSteps live steps={[
+    { id: "query-expansion", stage: "model", status: "completed",
+      response: JSON.stringify({ outcome: "expanded", terms: ["object relational mapping"], private: "hidden prompt" }) },
+  ]} />);
+  expect(screen.getByText("Search terms added: object relational mapping")).toBeVisible();
+  expect(screen.queryByText("Answer prepared for source checking.")).not.toBeInTheDocument();
+  expect(screen.queryByText(/hidden prompt/)).not.toBeInTheDocument();
+});
+
+it.each(["fallback", "unchanged"])("shows original-question retrieval after expansion %s", (outcome) => {
+  render(<AgentSteps live steps={[
+    { id: "query-expansion", stage: "model", status: "completed", response: JSON.stringify({ outcome }) },
+  ]} />);
+  expect(screen.getByText("Using your original question for search.")).toBeVisible();
+  expect(screen.queryByText("Failed")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["sufficient", "Sufficient evidence"], ["partial", "Partial coverage"],
+  ["insufficient", "Insufficient evidence"], ["unavailable", "Assessment unavailable"],
+])("shows retrieval grading %s separately from answer verification", (coverage, label) => {
+  render(<AgentSteps live steps={[
+    { id: "retrieval-grade-1", stage: "validation", status: "completed",
+      response: JSON.stringify({ coverage, summary: "Evidence assessment.", private: "hidden passages" }) },
+  ]} />);
+  expect(screen.getByText("Assessing retrieved evidence")).toBeVisible();
+  expect(screen.getByText(`${label}: Evidence assessment.`)).toBeVisible();
+  expect(screen.queryByText(/hidden passages/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Verifying answer/)).not.toBeInTheDocument();
 });
 
 it("shows selected live results, review feedback and revision number", () => {

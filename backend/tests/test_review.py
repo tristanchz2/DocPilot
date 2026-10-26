@@ -1,6 +1,6 @@
 import io
 
-from app.services.review_service import build_prompt
+from app.services.academic.review_service import build_prompt
 
 GRADIENT = b"# Gradient Descent\n\nGradient descent minimises the loss by stepping against the gradient."
 

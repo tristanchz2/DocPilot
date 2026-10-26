@@ -7,7 +7,7 @@ from contextvars import ContextVar
 
 from starlette.responses import StreamingResponse
 
-from .cancellable_chat_service import execute_cancellable
+from .llm.cancellable_chat_service import execute_cancellable
 
 CURRENT_PROGRESS = ContextVar("agent_progress", default=None)
 logger = logging.getLogger(__name__)

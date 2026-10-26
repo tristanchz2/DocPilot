@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from app.services import study_service
-from app.services.llm_json import JsonReplyError
-from app.services.study_service import ConceptBrief, batch_briefs, build_prompt, grade, parse_reply, public_payload
+from app.services.academic import study_service
+from app.services.llm.llm_json import JsonReplyError
+from app.services.academic.study_service import ConceptBrief, batch_briefs, build_prompt, grade, parse_reply, public_payload
 
 GRADIENT = b"# Gradient Descent\n\nGradient descent minimises the loss by stepping against the gradient."
 BACKPROP = b"# Backpropagation\n\nBackpropagation computes gradients layer by layer with the chain rule."

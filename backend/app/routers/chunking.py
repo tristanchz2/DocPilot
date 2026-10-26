@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from ..dependencies import current_user
 from ..schemas.chunking import ChunkRequest, ChunkResponse
-from ..services.chunking_service import chunk_markdown_with_chonkie
+from ..services.rag.chunking_service import chunk_markdown_with_chonkie
 
 router = APIRouter(prefix="/api/chunking", tags=["chunking"])
 

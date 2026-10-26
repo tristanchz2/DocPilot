@@ -12,8 +12,8 @@ import urllib.request
 import pytest
 
 from app.core import logging_config
-from app.services import llm_trace
-from app.services.llm_service import chat_complete
+from app.services.llm import llm_trace
+from app.services.llm.llm_service import chat_complete
 
 
 class _Reply:
@@ -68,7 +68,7 @@ def test_a_rate_limit_is_logged_and_the_error_says_so(monkeypatch, caplog):
 
 
 def test_ask_json_names_the_stage_for_every_call(caplog):
-    from app.services.llm_json import ask_json
+    from app.services.llm.llm_json import ask_json
 
     seen: list[str] = []
 

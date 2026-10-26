@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from app.services.requirement_service import RequirementExtractionError, parse_reply
+from app.services.requirements.requirement_service import RequirementExtractionError, parse_reply
 
 SRS = b"""# Payments SRS
 

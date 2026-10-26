@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from app.services.requirement_link_service import RequirementLinkError, build_prompt, lexical_neighbours, parse_reply
+from app.services.requirements.requirement_link_service import RequirementLinkError, build_prompt, lexical_neighbours, parse_reply
 
 SRS_A = b"""# Payments SRS
 
@@ -295,7 +295,7 @@ def test_confirmed_functional_requirements_are_not_queued_for_relation_analysis(
 
 
 def test_deterministic_keys_normalise_features_endpoints_and_metrics():
-    from app.services.requirement_link_service import endpoint_keys, metric_values, normalise_feature
+    from app.services.requirements.requirement_link_service import endpoint_keys, metric_values, normalise_feature
 
     assert normalise_feature("Payments") == normalise_feature("Payment") == "payment"
     assert endpoint_keys("**Operation:** `POST /v1/orders/{orderId}/returns`") == {"/v1/orders/{param}/returns"}
@@ -306,7 +306,7 @@ def test_deterministic_keys_normalise_features_endpoints_and_metrics():
 
 
 def test_fr_rule_conflicts_are_deterministic():
-    from app.services.requirement_link_service import fr_rule_conflict
+    from app.services.requirements.requirement_link_service import fr_rule_conflict
 
     assert fr_rule_conflict("The checkout shall respond within 30 ms.", "The checkout shall respond within 50 ms.")
     assert fr_rule_conflict("POST /v1/orders accepts 5 parameters.", "POST /v1/orders accepts 4 parameters.")
@@ -317,7 +317,7 @@ def test_fr_rule_conflicts_are_deterministic():
 
 
 def test_forced_pairs_reach_rules_the_neighbour_cap_would_miss():
-    from app.services.requirement_link_service import forced_pairs
+    from app.services.requirements.requirement_link_service import forced_pairs
 
     endpoint_rows = [
         {"id": 1, "kind": "non_functional", "feature": "Orders", "text": "POST /v1/orders must accept 5 parameters."},

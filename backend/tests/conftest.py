@@ -55,7 +55,7 @@ def test_database():
 def test_storage():
     yield
     shutil.rmtree(os.environ["LOCAL_UPLOAD_DIR"], ignore_errors=True)
-    from app.services.storage_service import storage_service
+    from app.services.documents.storage_service import storage_service
 
     s3 = storage_service._client
     if s3 is None:
@@ -123,7 +123,7 @@ class FakeConceptModel:
 @pytest.fixture(autouse=True)
 def concept_model(monkeypatch):
     model = FakeConceptModel()
-    monkeypatch.setattr("app.services.concept_service.chat_complete", model)
+    monkeypatch.setattr("app.services.academic.concept_service.chat_complete", model)
     return model
 
 
@@ -151,7 +151,7 @@ class FakeTreeModel:
 @pytest.fixture(autouse=True)
 def tree_model(monkeypatch):
     model = FakeTreeModel()
-    monkeypatch.setattr("app.services.concept_tree_service.chat_complete", model)
+    monkeypatch.setattr("app.services.academic.concept_tree_service.chat_complete", model)
     return model
 
 
@@ -193,7 +193,7 @@ class FakeRequirementModel:
 @pytest.fixture(autouse=True)
 def requirement_model(monkeypatch):
     model = FakeRequirementModel()
-    monkeypatch.setattr("app.services.requirement_service.chat_complete", model)
+    monkeypatch.setattr("app.services.requirements.requirement_service.chat_complete", model)
     return model
 
 
@@ -234,7 +234,7 @@ class FakeLinkModel:
 @pytest.fixture(autouse=True)
 def link_model(monkeypatch):
     model = FakeLinkModel()
-    monkeypatch.setattr("app.services.requirement_link_service.chat_complete", model)
+    monkeypatch.setattr("app.services.requirements.requirement_link_service.chat_complete", model)
     from app.services import analysis_service
 
     analysis_service.LINKING.clear()
@@ -289,7 +289,7 @@ class FakeRuleModel:
 @pytest.fixture(autouse=True)
 def rule_model(monkeypatch):
     model = FakeRuleModel()
-    monkeypatch.setattr("app.services.requirement_rule_service.chat_complete", model)
+    monkeypatch.setattr("app.services.requirements.requirement_rule_service.chat_complete", model)
     from app.services import analysis_service
 
     analysis_service.RULE_MATCHING.clear()
@@ -316,7 +316,7 @@ class FakeAskModel:
 @pytest.fixture(autouse=True)
 def ask_model(monkeypatch):
     model = FakeAskModel()
-    monkeypatch.setattr("app.services.requirement_chat_service.chat_complete", model)
+    monkeypatch.setattr("app.services.requirements.requirement_chat_service.chat_complete", model)
     return model
 
 
@@ -343,7 +343,7 @@ class FakeChartModel:
 @pytest.fixture(autouse=True)
 def chart_model(monkeypatch):
     model = FakeChartModel()
-    monkeypatch.setattr("app.services.chart_service.chat_complete", model)
+    monkeypatch.setattr("app.services.visualization.chart_service.chat_complete", model)
     return model
 
 
@@ -403,7 +403,7 @@ class FakeStudyModel:
 @pytest.fixture(autouse=True)
 def study_model(monkeypatch):
     model = FakeStudyModel()
-    monkeypatch.setattr("app.services.study_service.chat_complete", model)
+    monkeypatch.setattr("app.services.academic.study_service.chat_complete", model)
     return model
 
 
@@ -476,7 +476,7 @@ class FakeAssessmentModel:
 @pytest.fixture(autouse=True)
 def assessment_model(monkeypatch):
     model = FakeAssessmentModel()
-    monkeypatch.setattr("app.services.assessment_service.chat_complete", model)
+    monkeypatch.setattr("app.services.academic.assessment_service.chat_complete", model)
     return model
 
 
@@ -496,7 +496,7 @@ class FakeReviewModel:
 @pytest.fixture(autouse=True)
 def review_model(monkeypatch):
     model = FakeReviewModel()
-    monkeypatch.setattr("app.services.review_service.chat_complete", model)
+    monkeypatch.setattr("app.services.academic.review_service.chat_complete", model)
     return model
 
 
@@ -514,8 +514,8 @@ def fr_factory():
     analysis the way the confirm endpoint would. Pass ``confirm=False`` to keep a draft.
     """
     import app.database as db
-    from app.services.requirement_link_service import analyse_links, sync_fr_rule_conflicts
-    from app.services.requirement_rule_service import match_rules
+    from app.services.requirements.requirement_link_service import analyse_links, sync_fr_rule_conflicts
+    from app.services.requirements.requirement_rule_service import match_rules
 
     def make(client, project_id, items, confirm=True):
         with db.connect() as connection:

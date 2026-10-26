@@ -242,7 +242,7 @@ def test_fr_and_its_rule_warn_when_values_disagree(signed_in, fr_factory):
 
 def test_a_semantic_fr_rule_conflict_comes_from_the_model(signed_in, fr_factory):
     import app.database as database
-    from app.services.requirement_link_service import sync_fr_rule_conflicts
+    from app.services.requirements.requirement_link_service import sync_fr_rule_conflicts
 
     project_id = create_project(signed_in)
     upload(signed_in, project_id)
@@ -409,7 +409,7 @@ def test_rule_scope_is_asked_in_one_batch(signed_in, fr_factory, rule_model):
 
 
 def test_recall_reserves_slots_for_every_rule_kind(monkeypatch):
-    from app.services import requirement_rule_service as svc
+    from app.services.requirements import requirement_rule_service as svc
 
     pool = [{"id": 1, "kind": "functional", "code": "FR1", "feature": "Checkout",
              "text": "The system shall charge the customer's card.", "title": "", "embedded": True}]
@@ -436,7 +436,7 @@ def test_recall_reserves_slots_for_every_rule_kind(monkeypatch):
 
 
 def test_a_scope_verdict_that_is_missing_or_odd_counts_as_scoped():
-    from app.services.requirement_rule_service import build_triage_prompt, parse_triage
+    from app.services.requirements.requirement_rule_service import build_triage_prompt, parse_triage
 
     rules = [{"id": n, "code": f"R{n}", "kind": "non_functional", "text": f"Rule number {n}."} for n in range(1, 22)]
     assert build_triage_prompt(rules).count("<rule ") == 21

@@ -3,9 +3,9 @@ from pydantic import Field
 
 from ... import database as db
 from ...core.document_chat import feature_enabled
-from ...services.document_chat_service import execute_project_chat
-from ...services.fulltext_service import get_fulltext, validate_fulltext
-from ...services.retrieval_service import retrieve_project_chunks
+from ...services.documents.document_chat_service import execute_project_chat
+from ...services.documents.fulltext_service import get_fulltext, validate_fulltext
+from ...services.rag.retrieval_service import retrieve_project_chunks
 from ..context import AgentContext
 from .base import Arguments, Page, Tool, page, sources_result
 
@@ -13,8 +13,8 @@ from .base import Arguments, Page, Tool, page, sources_result
 class Search(Arguments):
     query: str = Field(min_length=1, max_length=4000)
     document_ids: list[int] = Field(default_factory=list, max_length=10)
-    top_k: int | None = Field(default=None, ge=3, le=20,
-                               description="Choose 3-20 passages for this task. Increase for missing evidence; decrease for focused follow-ups.")
+    top_k: int | None = Field(default=None, ge=1, le=20,
+                               description="Choose 1-20 passages. The initial search requests five. Increase for missing evidence; decrease for focused follow-ups.")
 
 
 class Document(Arguments):
@@ -40,9 +40,11 @@ def document_tools(ctx: AgentContext) -> list[Tool]:
     def search(args: Search):
         for document_id in args.document_ids:
             ctx.document(document_id)
+        expansion = ({"expansion_terms": ctx.expansion_terms}
+                     if ctx.tool_calls == 1 and args.query == ctx.expansion_query and ctx.expansion_terms else {})
         result = retrieve_project_chunks(ctx.project_id, ctx.user_id, args.query,
-                                        top_k=max(3, args.top_k or ctx.top_k), mode=ctx.mode,
-                                        document_ids=args.document_ids or None)
+                                        top_k=args.top_k or ctx.top_k, mode=ctx.mode,
+                                        document_ids=args.document_ids or None, **expansion)
         sources = []
         for row in result.chunks:
             ctx.document(row.document_id)
@@ -51,7 +53,7 @@ def document_tools(ctx: AgentContext) -> list[Tool]:
             sources.append(source)
         ctx.remember(sources)
         return {"scope": "retrieved passages, not complete-file coverage",
-                "requested_top_k": max(3, args.top_k or ctx.top_k), "returned_count": len(sources),
+                "requested_top_k": args.top_k or ctx.top_k, "returned_count": len(sources),
                 "sources": [source.model_dump() for source in sources]}
 
     def read_passages(args: Passages):

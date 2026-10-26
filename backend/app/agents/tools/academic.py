@@ -4,8 +4,8 @@ from typing import Literal
 from pydantic import Field
 
 from ... import database as db
-from ...services.bounded_llm_service import bounded_chat
-from ...services.study_service import mastery_score, prepare_study_items
+from ...services.llm.bounded_llm_service import bounded_chat
+from ...services.academic.study_service import mastery_score, prepare_study_items
 from ..context import AgentContext
 from .base import Arguments, Page, Tool, page, sources_result
 

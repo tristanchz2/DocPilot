@@ -33,7 +33,7 @@ from ..schemas.assessment import (
     TemplateParseResponse,
 )
 from ..schemas.study import BIGINT_MAX
-from ..services.assessment_service import (
+from ..services.academic.assessment_service import (
     AssessmentGenerationError,
     generate_assessment,
     is_late,
@@ -42,7 +42,7 @@ from ..services.assessment_service import (
     parse_template,
     public_payload,
 )
-from ..services.llm_json import JsonReplyError
+from ..services.llm.llm_json import JsonReplyError
 from ..services.preprocessing import PreprocessingError, run_preprocessing
 
 logger = logging.getLogger(__name__)

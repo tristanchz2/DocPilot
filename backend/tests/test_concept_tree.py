@@ -6,7 +6,7 @@ import psycopg
 import pytest
 
 from app.database import create_project_document
-from app.services.concept_tree_service import ConceptTreeError, build_prompt, parse_reply
+from app.services.academic.concept_tree_service import ConceptTreeError, build_prompt, parse_reply
 
 GRADIENT = b"# Gradient Descent\n\nGradient descent minimises the loss by stepping against the gradient."
 BACKPROP = b"# Backpropagation\n\nBackpropagation computes gradients layer by layer with the chain rule."

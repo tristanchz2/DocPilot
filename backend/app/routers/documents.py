@@ -24,16 +24,16 @@ from ..schemas.document import (
     DocumentResponse,
     DocumentUploadResponse,
 )
-from ..services.chunking_service import chunk_markdown_with_chonkie
+from ..services.rag.chunking_service import chunk_markdown_with_chonkie
 from ..services.analysis_service import LABELS, after_analysis, analyse_document, analysis_kind
-from ..services.embedding_service import generate_embeddings_for_chunks
+from ..services.rag.embedding_service import generate_embeddings_for_chunks
 from ..services.preprocessing import PreprocessingError, run_preprocessing
-from ..services.llm_trace import call_context
-from ..services.requirement_service import CATEGORIES
-from ..services.storage_service import StorageUnavailableError, storage_service
+from ..services.llm.llm_trace import call_context
+from ..services.requirements.requirement_service import CATEGORIES
+from ..services.documents.storage_service import StorageUnavailableError, storage_service
 from ..core.document_chat import feature_enabled
-from ..services.fulltext_service import save_fulltext, locate_chunks, save_ranges
-from ..services.summary_service import check_llm_configured, generate_document_summary
+from ..services.documents.fulltext_service import save_fulltext, locate_chunks, save_ranges
+from ..services.documents.summary_service import check_llm_configured, generate_document_summary
 
 logger = logging.getLogger(__name__)
 

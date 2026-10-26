@@ -458,7 +458,7 @@ export function ProjectPage({
         body: JSON.stringify({
           query: prompt,
           history: historyPayload,
-          top_k: 3,
+          top_k: 5,
           mode: "hybrid",
         }),
       }, (event) => {

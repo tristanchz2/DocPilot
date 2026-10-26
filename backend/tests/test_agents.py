@@ -3,13 +3,15 @@ import io
 import json
 import pytest
 
-import pytest
+from unittest.mock import Mock
 
 from app import database as db
 
 
 @pytest.fixture(autouse=True)
 def offline_verification_model(monkeypatch):
+    monkeypatch.setenv("QUERY_EXPANSION_ENABLED", "false")
+    monkeypatch.setenv("RETRIEVAL_GRADER_ENABLED", "false")
     monkeypatch.setattr("app.agents.verification.invoke_model", lambda *args: {
         "role": "assistant", "content": json.dumps({
             "classification": "supported", "explanation": "The sources support the answer.",
@@ -45,6 +47,40 @@ def test_basic_agent_reads_real_project_sources(signed_in, monkeypatch):
     assert "reduces overfitting" in data["sources"][0]["content"]
 
 
+def test_expansion_retrieves_english_evidence_for_chinese_question(signed_in, monkeypatch):
+    from app.agents import runtime
+    from app.services.rag import retrieval_service
+    from app.services.rag.query_expansion_service import expand_query
+
+    monkeypatch.setenv("AGENTS_ENABLED", "true")
+    monkeypatch.setenv("QUERY_EXPANSION_ENABLED", "true")
+    project_id, document_id = project_with_document(signed_in)
+    question = "正则化是什么？"
+    assert db.sparse_query(question) == ""
+    def expansion_model(ctx, messages, tools):
+        assert ctx.phase == "expansion" and tools == []
+        ctx.charge(messages, ctx.phase_limits(), tools)
+        return {"role": "assistant", "content": '{"terms":["regularization"]}'}
+    expansion = Mock(side_effect=lambda ctx, query: expand_query(ctx, query, expansion_model))
+    monkeypatch.setattr(runtime, "expand_query", expansion)
+    search = Mock(wraps=retrieval_service.hybrid_search_chunks)
+    monkeypatch.setattr(retrieval_service, "hybrid_search_chunks", search)
+    def answer(ctx, messages, tools):
+        assert any(message.get("content") == question for message in messages)
+        evidence = json.loads(messages[-1]["content"])["sources"]
+        assert evidence[0]["document_id"] == document_id
+        return {"role": "assistant", "content": "Regularization reduces overfitting [regularization.md]."}
+    monkeypatch.setattr("app.agents.graph.invoke_model", answer)
+    result = signed_in.post(f"/api/projects/{project_id}/chat", json={"query": question, "mode": "sparse"})
+    assert result.status_code == 200, result.text
+    assert result.json()["sources"][0]["document_id"] == document_id
+    assert result.json()["verification"]["status"] == "pass"
+    expansion.assert_called_once()
+    search.assert_called_once()
+    assert search.call_args.kwargs["limit"] == 5
+    assert search.call_args.kwargs["expansion_terms"] == ("regularization",)
+
+
 def test_academic_draft_uses_real_concepts_without_saving(signed_in, monkeypatch, study_model):
     monkeypatch.setenv("AGENTS_ENABLED", "true")
     monkeypatch.setenv("STUDY_VERIFY", "true")
@@ -68,6 +104,44 @@ def test_academic_draft_uses_real_concepts_without_saving(signed_in, monkeypatch
     assert len(observed[0]["items"]) == 2
     assert all(item["verified"] for item in observed[0]["items"])
     assert signed_in.get(f"/api/projects/{project_id}/study/items").json() == []
+
+
+def test_expansion_concepts_are_scoped_and_exclude_unready_documents(signed_in, other_user):
+    project_id, document_id = project_with_document(signed_in, "academic")
+    owner_id = signed_in.get("/api/auth/me").json()["id"]
+    hints = db.list_expansion_concepts(project_id, owner_id)
+    assert hints and all(hint["document_id"] == document_id for hint in hints)
+    other_project = signed_in.post("/api/projects", json={"title": "Other", "expert": "basic"}).json()["id"]
+    assert db.list_expansion_concepts(other_project, owner_id) == []
+    other_user()
+    intruder_id = signed_in.get("/api/auth/me").json()["id"]
+    assert db.list_expansion_concepts(project_id, intruder_id) == []
+    db.update_project_document_status(document_id, 0, status="failed", processing_stage="preprocessing")
+    assert db.list_expansion_concepts(project_id, owner_id) == []
+
+
+def test_retrieval_grader_uses_real_passage_ids(signed_in, monkeypatch):
+    from app.services.rag.retrieval_grader_service import grade_retrieval
+    monkeypatch.setenv("AGENTS_ENABLED", "true")
+    monkeypatch.setenv("RETRIEVAL_GRADER_ENABLED", "true")
+    project_id, document_id = project_with_document(signed_in)
+    def grader(ctx, messages, tools):
+        payload = json.loads(messages[1]["content"])
+        assert payload["question"] == "Explain regularization"
+        assert all(p["document_id"] == document_id for p in payload["passages"])
+        return {"role": "assistant", "content": json.dumps({
+            "coverage": "sufficient", "summary": "The passage defines regularization.",
+            "passages": [{"document_id": p["document_id"], "chunk_index": p["chunk_index"],
+                          "relevance": "relevant"} for p in payload["passages"]],
+            "missing_aspects": [], "suggested_query": ""})}
+    monkeypatch.setattr("app.agents.nodes.grade_retrieval", lambda ctx: grade_retrieval(ctx, grader))
+    monkeypatch.setattr("app.agents.graph.invoke_model", lambda *args: {
+        "role": "assistant", "content": "Regularization reduces overfitting [regularization.md | Chunk #0]."})
+    result = signed_in.post(f"/api/projects/{project_id}/chat", json={"query": "Explain regularization"})
+    assert result.status_code == 200, result.text
+    grade = result.json()["retrieval_grading"]
+    assert grade["coverage"] == "sufficient"
+    assert grade["passages"][0]["document_id"] == document_id
 
 
 def test_agent_discards_answer_after_document_status_changes(signed_in, monkeypatch):

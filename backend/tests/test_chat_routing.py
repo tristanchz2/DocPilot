@@ -54,15 +54,16 @@ def test_natural_questions_still_match_sparse_and_nothing_is_padded(signed_in):
 
 @pytest.fixture
 def routing(monkeypatch):
+    monkeypatch.setenv("AGENTS_ENABLED", "false")
     monkeypatch.setenv("DOCUMENT_CHAT_ROUTING_ENABLED", "true")
-    monkeypatch.setattr("app.services.document_chat_service.model_limits", lambda settings: ModelLimits(32768, 1200, 40))
+    monkeypatch.setattr("app.services.documents.document_chat_service.model_limits", lambda settings: ModelLimits(32768, 1200, 40))
     state = {"route": {"intent": "local", "scope": "project", "document_ids": []}, "calls": []}
 
     def fake_router(messages, settings, limits):
         state["calls"].append(messages)
         return json.dumps(state["route"])
 
-    monkeypatch.setattr("app.services.document_chat_service.bounded_chat", fake_router)
+    monkeypatch.setattr("app.services.documents.document_chat_service.bounded_chat", fake_router)
     return state
 
 

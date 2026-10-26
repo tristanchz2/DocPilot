@@ -13,7 +13,8 @@ flowchart TD
     AUTH --> MODE{数据库中的专家模式}
     MODE -->|Basic 或 Academic 且 Agent 开启| RUN[可取消的 Agent 执行]
     MODE -->|其他模式或关闭 Agent| OLD[原 document chat 服务]
-    RUN --> RAG[强制执行 search_knowledge]
+    RUN --> EXP[可选查询扩展：最多一次]
+    EXP --> RAG[强制执行 search_knowledge]
     RAG --> AGENT[模型决定下一步]
     AGENT -->|工具调用| TOOLS[参数校验与授权工具]
     TOOLS --> SERVICES[现有业务服务]
@@ -40,23 +41,30 @@ flowchart TD
 | 工具实现 | `backend/app/agents/tools/` | 按文档与学习领域分组的工具、参数及公共定义 |
 | 工具注册 | `backend/app/agents/tools/registry.py` | 按专家白名单装配工具，拒绝重复或不存在的工具名 |
 | 模型适配 | `backend/app/agents/model.py` | 原生工具调用解析及 Ollama 消息转换 |
-| HTTP 生命周期 | `backend/app/services/cancellable_chat_service.py` | 异步 HTTP、连接断开监测、超时、模型任务取消与回收 |
+| HTTP 生命周期 | `backend/app/services/llm/cancellable_chat_service.py` | 异步 HTTP、连接断开监测、超时、模型任务取消与回收 |
 | 执行事件 | `backend/app/services/agent_progress.py` | 请求级进度、NDJSON 输出及流断开后的任务回收 |
 
 模型通过工具访问项目数据，不生成 SQL，不获取数据库连接，不接收 API Key。工具调用身份从可信上下文注入。
 
 ## 强制 RAG、evidence 与回答语言
 
-`runtime.py` 在第一次模型调用前构造服务端控制的 `search_knowledge` 调用，
-复用 `execute_tools()` 执行。检索使用当前项目、认证用户、当前 `query`、请求的
-`top_k` 和 `mode`；首轮检索不传 `document_ids`，范围是整个授权项目。
+`runtime.py` 在可选查询扩展之后、第一次回答决策之前构造服务端控制的 `search_knowledge` 调用，
+复用 `execute_tools()` 执行。检索使用当前项目、认证用户、当前 `query` 和请求的
+`mode`；首轮固定请求 5 个片段，不传 `document_ids`，范围是整个授权项目。
+后续模型可按证据缺口把 `top_k` 调整到 1–20；实际结果可能少于请求数量。
 真实工具结果以 assistant tool-call / tool-result 消息对进入模型上下文，同时登记
 `ctx.sources`。这一步计入工具次数和总时间，不占模型决策轮数。
 
 初始检索抛错或返回工具预算错误时停止生成，不静默转为无检索回答。
 成功检索但 `sources=[]` 时仍允许模型继续；提示词要求明确说明缺少项目证据，
 并标记一般知识解释。检索服务可能返回零分回退片段，因此非空 sources 也不保证相关性。
-模型可继续检索、读取片段、分析全文或使用 Academic 工具。
+模型可继续检索、读取片段或使用 Academic 工具。只有启用全文读取开关时才暴露
+`read_document`；`analyze_document` 还要求启用文档路由开关。
+
+相同工具和规范化参数的结果在单次请求内复用，复用前仍检查来源权限和版本。
+消息中重复出现的相同原文使用 `content_reference` 指向此前完整片段，不重复发送正文。
+连续两次工具调用失败、复用旧结果或未找到新片段后，下一轮关闭工具并要求模型基于
+已有证据回答、说明不足；达到最后一个模型轮次或工具次数上限时也采用此方式。
 
 来源以 `(document_id, chunk_index)` 去重。同一原文被检索后再读取时，
 不会用 `score=None` 覆盖已有分数；分数来自检索的 `rrf_score`，不是答案质量分。
@@ -238,23 +246,51 @@ OpenAI 兼容响应要求工具调用完成原因是 `tool_calls`，最终文本
 
 ## 执行预算
 
+Query expansion now generates related English terms using saved document concepts,
+including adjacent organizational roles, relationships and attributes. It runs once
+before initial retrieval, with up to five terms, 512 output tokens and a 10-second timeout.
+Initial retrieval still requests five chunks. The original question remains the answer target.
+
+The retrieval grader labels individual passages and assesses collective coverage before
+answer decisions. It can trigger one scoped follow-up search and makes at most two model
+calls per request, each capped at 1536 output tokens and 15 seconds. All calls share the
+existing request budget and preserve answer/verification capacity.
+
+See [Agentic retrieval](agentic-retrieval.md) for the English implementation guide,
+configuration, failure behavior, API contract and validation results.
+
 | 限制 | 默认值 | 配置方式 |
 | --- | --- | --- |
 | Agent 开关 | `true` | `AGENTS_ENABLED` |
 | 模型决策轮数 | 6 | `AGENT_MAX_ROUNDS`，1 至 12 |
 | 工具调用数量 | 8 | `AGENT_MAX_TOOL_CALLS`，1 至 24 |
 | 请求总时限 | 180 秒 | `AGENT_TIMEOUT_SECONDS`，10 至 180 |
-| 每次输入上下文预算 | 32768 单位 | `AGENT_CONTEXT_UNITS`，4096 至 200000 |
-| 每次输出预留 | 2048 tokens | `AGENT_OUTPUT_TOKENS`，256 至 8192 |
-| 单次模型调用超时 | 45 秒 | `AgentConfig` 默认值，嵌套全文调用还受其原配置限制 |
-| 全部模型调用数量 | 16 | `AgentConfig.max_model_calls` |
-| 累计输入预算 | 160000 单位 | `AgentConfig.max_input_units` |
-| 累计输出预留 | 16000 tokens | `AgentConfig.max_output_tokens` |
+| 每次输入上下文预算 | 65536 单位 | `AGENT_CONTEXT_UNITS`，4096 至 200000 |
+| 工具决策输出 / 超时 | 1024 tokens / 30 秒 | `AGENT_DECISION_OUTPUT_TOKENS` / `AGENT_DECISION_TIMEOUT_SECONDS` |
+| 最终回答输出 / 超时 | 4096 tokens / 60 秒 | `AGENT_OUTPUT_TOKENS` / `AGENT_ANSWER_TIMEOUT_SECONDS` |
+| 核验输出 / 超时 | 1024 tokens / 30 秒 | `AGENT_VERIFICATION_OUTPUT_TOKENS` / `AGENT_VERIFICATION_TIMEOUT_SECONDS` |
+| 修订输出 / 超时 | 4096 tokens / 60 秒 | `AGENT_REVISION_OUTPUT_TOKENS` / `AGENT_REVISION_TIMEOUT_SECONDS` |
+| 自动修订次数 | 1 | `VERIFICATION_MAX_REVISIONS`，0 至 3 |
+| 全部模型调用数量 | 12 | `AGENT_MAX_MODEL_CALLS`，包含工具内部模型调用 |
+| 累计输入预算 | 300000 单位 | `AGENT_MAX_TOTAL_INPUT_UNITS` |
+| 累计输出预算 | 20000 tokens | `AGENT_MAX_TOTAL_OUTPUT_TOKENS` |
 | 单个工具结果大小 | 18000 UTF-8 字节 | `AgentConfig.tool_result_bytes` |
 
 输入单位是序列化后的 UTF-8 字节数加固定开销，不是模型 tokenizer 测得的 tokens。消息、工具定义、工具调用参数及结果都参与检查。预算用于限制资源消耗，不能保证适配所有模型上下文窗口；应根据实际模型调小配置。
 
-超大工具结果会变成要求缩小范围的错误观察，相关新增来源不会被附到答案中。长文档应使用分层分析工具，而不是把大量原文不断塞入消息。
+工具决策只选择工具或返回 READY，完整答案在独立调用中生成，避免被决策阶段的小输出额度截断。
+探索阶段预留回答和一次核验的调用次数、输入、输出及时间；默认预留两次调用、131072 输入单位、5120 输出 tokens 和 90 秒。
+回答或修订阶段继续预留下一次核验；剩余额度不足以探索时直接进入回答阶段。各阶段超时是上限，仍受请求总时限约束。
+
+每次请求前按最大输出预留，响应后使用有效的 `usage.completion_tokens`（Ollama 为 `eval_count`）结算。
+缺失、零值或无效用量保留原预留额，不把短响应推算成零成本；输入预算仍使用本地 UTF-8 单位。
+核验缺少具体反馈、证据不足或无法为修订及复核提供预算时，保留已有答案和核验结论，不再循环生成。
+默认最多修订一次并复核，修订阶段不再调用工具。
+
+工具结果写入消息前会检查单条大小及下一次模型调用的上下文空间，并预留 1024 单位。
+检索和片段读取超预算时保留能容纳的完整片段，通过 `budget_limited`、`returned_count`
+和 `omitted_count` 说明限制，不截断片段正文；没有完整片段能容纳时返回要求缩小范围
+的错误观察。未提供给模型的新增来源不会附到答案中。其他超大工具结果仍返回错误。
 
 ## 权限和来源一致性
 
@@ -319,7 +355,10 @@ Docker 用户可按现有 Compose 方式重建后端和前端。更新前等待�
 
 2026-10-18 本轮验证：Agent 离线测试 **31 项通过**；聊天进度、来源、Markdown、
 超时及卸载测试 **19 项通过**；TypeScript/Vite 构建通过。
-本轮数据库集成测试因运行中后端容器缺少 `pytest` 未能执行，下面的历史结果不能视为本轮重跑结果。
+以上为早期进度功能的验证记录。2026-10-22 预算调整已重新运行：Agent/核验专项 74 项通过，
+前端进度测试 10 项通过，TypeScript/Vite 构建通过；后端完整集成测试 370 项通过、4 项既有 assessment 失败。
+其余离线测试 104 项通过、12 项既有文档聊天/分层摘要失败（与专项测试存在重叠，不应相加）。
+这些既有失败已在调整前的基线确认；本次测试未调用真实模型。
 
 ```powershell
 # 仓库根目录；使用现有后端容器，不访问真实模型或数据库
