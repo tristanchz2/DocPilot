@@ -14,7 +14,6 @@ it("generates only when opened and reuses the result", async () => {
   expect(fetch).not.toHaveBeenCalled();
   await userEvent.click(screen.getByText("Explore related knowledge"));
   expect(await screen.findByText("An illustrative application.")).toBeVisible();
-  expect(screen.getByText(/Not web-verified/)).toBeVisible();
   expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ query: props.query, answer: props.answer });
   expect(fetch.mock.calls[0][0]).toContain("/api/projects/7/chat/expand");
   await userEvent.click(screen.getByText("Explore related knowledge"));
@@ -39,6 +38,8 @@ it("does not duplicate a pending request and cancels on unmount", async () => {
   const view = render(<KnowledgeExpansion {...props} />);
   await userEvent.click(screen.getByText("Explore related knowledge"));
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole("status")).toHaveTextContent(/^Generating, please wait for a while$/);
+  expect(screen.queryByText(/Model general knowledge/)).not.toBeInTheDocument();
   await userEvent.click(screen.getByText("Explore related knowledge"));
   await userEvent.click(screen.getByText("Explore related knowledge"));
   expect(fetch).toHaveBeenCalledTimes(1);

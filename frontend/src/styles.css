@@ -1870,3 +1870,18 @@ button.req-add{display:inline-flex;align-items:center;gap:6px;align-self:flex-st
 .verification-body blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid #7793b3; }
 .verification-passage, .verification-body pre { white-space: pre-wrap; max-height: 280px; overflow: auto; }
 .chat-verification summary:focus-visible { outline: 2px solid #3577c8; outline-offset: 3px; }
+
+.study-function-card:disabled{opacity:.6;cursor:wait;transform:none;box-shadow:none}
+
+.study-review-status{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0;font-size:.85rem;color:#475569}
+.study-review-status button,.study-review-history button{border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;background:#f0fdfa;cursor:pointer}
+.study-review-status button:disabled{opacity:.5;cursor:wait}
+.study-review-history article{border:1px solid #e2e8f0;border-radius:12px;padding:14px;margin-bottom:12px}
+.study-review-history time{display:block;font-size:.8rem;color:#64748b;margin-top:4px}
+.study-review-history small{display:block;margin-bottom:10px;color:#64748b}
+
+.study-history-link,.panel-header button.study-history-link{margin-left:auto;flex:none;width:auto;height:auto;min-height:31px;max-width:100%;border:1px solid #cbd5e1;border-radius:8px;background:#f0fdfa;padding:7px 10px;color:#0f766e;cursor:pointer;font:inherit;font-size:.8rem;line-height:1.25;white-space:nowrap}
+.project-page .panel-header button.study-history-link:hover,.project-page .panel-header button.study-history-link:active{transform:none}
+.studio-panel>.panel-header,.studio-panel>.study-header-bar{height:auto;min-height:57px;flex-wrap:wrap;gap:8px;padding-block:10px}
+.study-header-title{min-width:0;overflow-wrap:anywhere}
+.study-embedded-head{flex-wrap:wrap}

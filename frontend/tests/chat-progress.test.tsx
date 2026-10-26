@@ -203,3 +203,52 @@ it("displays the final revised answer rather than the draft in progress events",
   expect(within(answer).getByText(finalAnswer)).toBeVisible();
   expect(within(answer).queryByText(draft)).not.toBeInTheDocument();
 });
+
+it.each([
+  ["Agent tool-call budget exhausted.", false],
+  ["Agent reached its reasoning-round limit. Narrow the request.", false],
+  ["LLM not configured: No LLM settings found.", true],
+  ["Configure the chat API key in Settings.", true],
+])("shows settings only for configuration errors: %s", async (detail, showSettings) => {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(url.endsWith("/chat")
+    ? response(new ReadableStream({ start(controller) {
+      controller.enqueue(encode({ type: "error", detail }));
+      controller.close();
+    } })) : { ok: true, status: 200, json: async () => [] })));
+  render(<ProjectPage user={makeUser()} project={makeProject()} onBack={() => undefined} onProjectUpdated={() => undefined} />);
+  await userEvent.type(screen.getByPlaceholderText("Ask your expert team..."), "Check contradictions{Enter}");
+  expect(await screen.findByText(detail)).toBeVisible();
+  const settings = screen.queryByRole("button", { name: "Configure LLM in Settings" });
+  if (showSettings) expect(settings).toBeVisible();
+  else expect(settings).not.toBeInTheDocument();
+});
+
+it("starts mistake review from Study once and preserves the chat draft", async () => {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const requests: { url: string; body: string }[] = [];
+  vi.stubGlobal("fetch", vi.fn((url: string, options?: RequestInit) => {
+    if (url.endsWith("/chat")) {
+      requests.push({ url, body: String(options?.body) });
+      return Promise.resolve(response(new ReadableStream({ start(stream) { controller = stream; } })));
+    }
+    return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+  }));
+  render(<ProjectPage user={makeUser()} project={makeProject()} onBack={() => undefined} onProjectUpdated={() => undefined} />);
+  const review = await screen.findByRole("button", { name: "Review mistakes" });
+  const input = screen.getByPlaceholderText("Ask your expert team...");
+  await userEvent.type(input, "My unfinished question");
+  await userEvent.click(review);
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0].url).toContain("/api/projects/1/chat");
+  expect(JSON.parse(requests[0].body).query).toContain("Flashcard, Quiz and Assessment mistakes");
+  expect(input).toHaveValue("My unfinished question");
+  expect(review).toBeDisabled();
+  await userEvent.click(review);
+  expect(requests).toHaveLength(1);
+  controller.enqueue(encode({ type: "result", data: reply }));
+  controller.close();
+  expect(await screen.findByText(reply.answer)).toBeVisible();
+  await waitFor(() => expect(review).toBeEnabled());
+});

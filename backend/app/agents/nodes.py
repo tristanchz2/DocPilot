@@ -91,7 +91,21 @@ def execute_tools(state: AgentState, *, ctx: AgentContext, tools: dict[str, Tool
     calls = messages[-1]["tool_calls"]
     schemas = [tool.schema() for tool in tools.values()]
     if ctx.tool_calls + len(calls) > ctx.config.max_tools:
-        raise AgentBudgetExceeded("Agent tool-call budget exhausted.")
+        # Reject the entire batch without exceeding the limit. Pair every requested
+        # call with an observation so the next model turn has valid tool history.
+        ctx.authorize()
+        ctx.stalled_steps = 2
+        text = json.dumps({
+            "error": "This tool batch exceeds the remaining tool-call budget and was not executed. "
+                     "Answer using existing evidence and state any coverage limitations.",
+            "error_code": "evidence_budget",
+        })
+        for call in calls:
+            messages.append({"role": "tool", "tool_call_id": call["id"],
+                             "name": call["function"]["name"], "content": text})
+        logger.info("Agent expert=%s skipped tool batch: requested=%s remaining=%s; preparing answer",
+                    ctx.expert, len(calls), ctx.config.max_tools - ctx.tool_calls)
+        return {"messages": messages}
     for call in calls:
         ctx.authorize()
         ctx.tool_calls += 1
