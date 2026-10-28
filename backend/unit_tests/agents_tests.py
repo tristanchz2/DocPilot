@@ -217,7 +217,7 @@ class AgentGraphTests(OfflineCase):
         self.stack.enter_context(patch.dict(os.environ, {
             "DOCUMENT_FULLTEXT_CHAT_ENABLED": "true", "DOCUMENT_CHAT_ROUTING_ENABLED": "true"}))
         document_names = {"list_documents", "search_knowledge", "read_passages", "read_document", "analyze_document"}
-        study_names = {"list_concepts", "read_concept", "get_learning_progress", "draft_practice"}
+        study_names = {"list_concepts", "read_concept", "get_learning_progress", "get_review_attempts", "list_mistakes", "draft_practice"}
         for name, expected in (("basic", document_names), ("academic", document_names | study_names)):
             with self.subTest(expert=name):
                 tools = make_tools(self.context(name), EXPERTS[name])
@@ -310,6 +310,46 @@ class AgentGraphTests(OfflineCase):
         self.chunks.return_value = [{**PASSAGE, "content": "changed"}]
         with self.assertRaisesRegex(RuntimeError, "passages changed"):
             ctx.validate_sources()
+
+    def test_review_attempts_include_recovery_and_are_read_only(self):
+        ctx = self.context("academic")
+        rows = [{"attempt_id": 9, "correct": True, "payload": {"answer": 0}, "response": {"selected": 0}},
+                {"attempt_id": 8, "correct": False, "payload": {"answer": 0}, "response": {"selected": 1}}]
+        with patch("app.database.find_concept", return_value={"id": 5, "name": "Regularization"}) as find, \
+             patch("app.database.list_quiz_review_attempts", return_value=rows) as read, \
+             patch("app.database.record_study_attempt") as save:
+            tool = make_tools(ctx, EXPERTS["academic"])["get_review_attempts"]
+            result = tool.run(tool.arguments(concept_id=5, limit=2))
+        find.assert_called_once_with(5, 3, 2)
+        read.assert_called_once_with(5, 3, 2, 2)
+        self.assertEqual(result["attempts"], rows)
+        self.assertEqual(result["returned_count"], 2)
+        save.assert_not_called()
+
+    def test_review_attempts_reject_inaccessible_concept_before_reading(self):
+        ctx = self.context("academic")
+        with patch("app.database.find_concept", return_value=None), \
+             patch("app.database.list_quiz_review_attempts") as read:
+            tool = make_tools(ctx, EXPERTS["academic"])["get_review_attempts"]
+            with self.assertRaises(LookupError):
+                tool.run(tool.arguments(concept_id=99))
+        read.assert_not_called()
+
+    def test_review_tool_is_academic_only_and_bounded(self):
+        from pydantic import ValidationError
+        for expert in ("basic", "requirement"):
+            self.assertNotIn("get_review_attempts", make_tools(self.context(expert), EXPERTS[expert]))
+        tool = make_tools(self.context("academic"), EXPERTS["academic"])["get_review_attempts"]
+        for invalid in (0, 13):
+            with self.assertRaises(ValidationError):
+                tool.arguments(concept_id=5, limit=invalid)
+        with self.assertRaises(ValidationError):
+            tool.arguments(concept_id=5, user_id=99)
+        with patch("app.database.find_concept", return_value={"name": "Concept"}), \
+             patch("app.database.list_quiz_review_attempts", return_value=[]):
+            result = tool.run(tool.arguments(concept_id=5))
+        self.assertEqual(result["attempts"], [])
+        self.assertEqual(result["returned_count"], 0)
 
     def test_progress_uses_actual_recent_attempts(self):
         ctx = self.context("academic")
@@ -750,6 +790,53 @@ class AgentHttpTests(OfflineCase):
 
 
 class PhaseBudgetTests(OfflineCase):
+    def test_oversized_tool_batch_finishes_with_existing_evidence(self):
+        for used in (0, 4, 8):
+            with self.subTest(used=used):
+                ctx = self.context(max_tools=8)
+                ctx.tool_calls = used
+                action = Mock()
+                batch = call("lookup")
+                batch["tool_calls"] = [call("lookup", call_id=f"call_{i}")["tool_calls"][0]
+                                       for i in range(9 - used)]
+                evidence = {"role": "user", "content": "Existing evidence; coverage is incomplete."}
+
+                def model(context, messages, schemas):
+                    self.assertEqual(schemas, [])
+                    self.assertEqual(context.phase, "answer")
+                    self.assertIn(evidence, messages)
+                    observations = [m for m in messages if m["role"] == "tool"]
+                    self.assertEqual([m["tool_call_id"] for m in observations],
+                                     [c["id"] for c in batch["tool_calls"]])
+                    self.assertTrue(all(json.loads(m["content"])["error_code"] == "evidence_budget"
+                                        for m in observations))
+                    self.assertIn("coverage limitations", messages[-1]["content"])
+                    return {"role": "assistant", "content": "Limited answer from existing evidence."}
+
+                from app.agents.nodes import execute_tools
+                tools = {"lookup": Tool("lookup", "Lookup", Arguments, action)}
+                state = execute_tools({"messages": [evidence, batch], "rounds": 1}, ctx=ctx, tools=tools)
+                result = build_agent(ctx, tools, model).invoke({**state, "rounds": 1})
+                action.assert_not_called()
+                self.assertEqual(ctx.tool_calls, used)
+                self.assertEqual(result["messages"][-1]["content"], "Limited answer from existing evidence.")
+
+    def test_tool_batch_at_limit_executes_then_answers(self):
+        ctx = self.context(max_tools=8)
+        ctx.tool_calls = 7
+        action = Mock(return_value={"fact": "Evidence"})
+        from app.agents.nodes import execute_tools
+        tools = {"lookup": Tool("lookup", "Lookup", Arguments, action)}
+        state = execute_tools({"messages": [call("lookup")], "rounds": 1}, ctx=ctx, tools=tools)
+        action.assert_called_once()
+        self.assertEqual(ctx.tool_calls, 8)
+        def model(context, messages, schemas):
+            self.assertEqual(schemas, [])
+            self.assertEqual(context.phase, "answer")
+            return {"role": "assistant", "content": "Answer"}
+        result = build_agent(ctx, tools, model).invoke({**state, "rounds": 1})
+        self.assertEqual(result["messages"][-1]["content"], "Answer")
+
     def test_exploration_preserves_answer_and_review_capacity(self):
         for config in ({"max_model_calls": 2}, {"max_output_tokens": 5120},
                        {"max_input_units": 100000}):

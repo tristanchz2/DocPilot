@@ -40,8 +40,7 @@ export function KnowledgeExpansion({ projectId, query, answer }: { projectId: nu
   }}>
     <summary><strong>Explore related knowledge</strong></summary>
     <div className="verification-body">
-      <p>Model general knowledge · Not web-verified. This supplement is separate from the document-based answer and its verification.</p>
-      {loading && <p role="status">Generating examples, comparisons and applications...</p>}
+      {loading && <p role="status">Generating, please wait for a while</p>}
       {error && <div role="alert"><p>{error}</p><button type="button" onClick={() => void generate()}>Retry expansion</button></div>}
       {content && <ChatMarkdown text={content} />}
     </div>

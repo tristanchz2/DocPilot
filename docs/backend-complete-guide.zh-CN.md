@@ -1,6 +1,6 @@
 # Backend 全量技术文档：架构、逐文件实现与维护指南
 
-本文解释当前工作区的 `backend/`，包括 Basic / Academic LangGraph Agent、强制 RAG 与实时执行进度。聊天相关章节核对日期为 **2026-10-18**。阅读对象是需要理解、维护、答辩或继续开发本项目的开发者。
+本文解释当前工作区的 `backend/`，包括 Basic / Academic / Requirement LangGraph Agent、强制 RAG 与实时执行进度。原聊天章节核对于 **2026-10-18**；**2026-10-27** 对照当前源码补充第 13–16 章，说明完整执行链路、上下文管理和 Skill。原逐文件附录未全部重新生成，其统计不代表当前代码规模。阅读对象是需要理解、维护、答辩或继续开发本项目的开发者。
 
 文档覆盖应用代码、SQL、镜像与依赖配置、集成测试、离线测试和验证脚本，并补充本轮新增的 `agent_progress.py`。`__pycache__`、`.pytest_cache`、`.pyc` 等运行产物不作为源文件；实际 `.env` 中的配置值与密钥不在本文中复制。所有“当前实现”均以本次工作区源码为准，不能理解为线上系统的运行状态或质量保证。
 
@@ -20,6 +20,10 @@
 10. [测试与验证文件逐文件说明](#10-测试与验证文件逐文件说明)
 11. [配置、部署、排错与实现边界](#11-配置部署排错与实现边界)
 12. [源码自动提取附录](#12-源码自动提取附录)
+13. [LangGraph 与完整请求流程](#13-langgraph-与完整请求流程)
+14. [Context compaction 与预算管理](#14-context-compaction-与预算管理)
+15. [Academic Skill 的实际机制](#15-academic-skill-的实际机制)
+16. [维护与验证说明](#16-维护与验证说明)
 
 ## 1. 系统功能与技术选型
 
@@ -135,17 +139,17 @@ rrf_score = dense_weight / (rrf_k + dense_rank)
 
 ### 2.4 Agent 对话
 
-Basic / Academic 的共同流程是：路由确认项目 → runtime 根据数据库中的 `projects.expert` 选择专家 → 建立请求上下文和工具白名单 → 服务端强制执行 search_knowledge → 把检索 observation 交给模型 → 模型按需提出 tool calls → 后端严格校验参数并执行工具 → 得到最终回答 → 再验证来源没有失效。
+Basic / Academic / Requirement 的共同流程是：路由确认项目 → runtime 根据数据库中的 `projects.expert` 选择专家 → 建立请求上下文和工具白名单 → 可选 Query Expansion → 强制 search_knowledge → Grader 评估与有条件补检索 → 模型按需调用工具 → 生成回答 → 核验及有限返工 → 再验证来源。详细分层图见第 13 章。
 
 ```mermaid
 flowchart LR
-    START --> agent[agent: 模型推理]
+    START --> agent[agent: 评分、决策与回答]
     agent -->|存在 tool_calls| tools[tools: 校验并执行]
     tools --> agent
-    agent -->|最终文本| END
+    agent -->|无 tool_calls| END
 ```
 
-上图表示首轮检索之后的 LangGraph 循环。首轮检索在 runtime 中通过已有 execute_tools 强制执行，计入工具预算，使用当前 query、top_k、mode 和当前授权项目。检索失败或工具结果超预算会阻止首次模型调用；成功但无来源时继续执行，提示词要求说明证据不足。随后模型仍可列文档、补充检索、读片段，或使用 Academic 学习工具。Basic 与 Academic 共用同一个图，差异在指令和允许调用的工具。
+上图表示首轮检索之后的 LangGraph 循环。首轮检索在 runtime 中通过已有 execute_tools 强制执行，计入工具预算，使用当前 query、mode 和当前授权项目，初始调用固定 top_k=5。检索失败或工具结果超预算会阻止进入主图回答（此前可能已经调用 Expansion 模型）；成功但无来源时继续执行，提示词要求说明证据不足。随后模型仍可列文档、补充检索、读片段，或使用 Academic 学习工具。Basic、Academic 与 Requirement 共用同一个图，差异在指令和允许调用的工具。
 
 `ctx.sources` 按文档及 chunk 编号去重；再次读取相同原文不会清除已有检索分数。分数是 RRF 排名分，不是答案正确率。无检索评分的原文保留 null。前端全文和 Agent 回答均可展开 evidence，数值显示四位小数。
 
@@ -153,7 +157,7 @@ flowchart LR
 
 回答语言由当前问题决定（明确指定其他输出语言时除外），不跟随历史或检索材料语言。此规则通过提示词实现，尚无生成后的语言检测或翻译重试。前端用 react-markdown/remark-gfm 渲染正常 assistant 回答，来源仍由 SourcesAccordion 独立展示。执行记录保存在当前页面消息中，刷新后不恢复。
 
-`AGENTS_ENABLED` 默认开启；项目是 basic/academic 时进入 Agent。其他专家名称目前没有对应 Agent 定义，或开关关闭时，继续走原有项目问答路径。请求历史由客户端提交；当前图没有 checkpointer、持久化会话状态或长期记忆。
+`AGENTS_ENABLED` 默认开启；项目是 basic/academic/requirement 时进入 Agent。其他专家名称，或开关关闭时，继续走原有项目问答路径。请求历史由客户端提交；当前图没有 checkpointer、持久化会话状态或长期记忆。
 
 ### 2.5 全文与长文档回答
 
@@ -382,7 +386,7 @@ SSL context 优先遵守 `SSL_VERIFY`，再读取自定义 CA (`SSL_CERT_FILE` �
 
 ### `backend/app/routers/chat.py`
 
-[源码](../backend/app/routers/chat.py)。项目聊天入口先查项目所有权、读取用户设置和请求历史。开启 Agents 且 expert 为 basic/academic 时，懒加载 runtime，通过 `execute_cancellable` 执行 Agent，并使用 Agent 总时间预算。关闭或不匹配时调用原 `execute_project_chat`；启用相应路由能力时也使用可取消包装。
+[源码](../backend/app/routers/chat.py)。项目聊天入口先查项目所有权、读取用户设置和请求历史。开启 Agents 且 expert 为 basic/academic/requirement 时，懒加载 runtime，通过 `execute_cancellable` 执行 Agent，并使用 Agent 总时间预算。关闭或不匹配时调用原 `execute_project_chat`；启用相应路由能力时也使用可取消包装。
 
 业务 RuntimeError 转 400，未知异常记录并返回受控错误。成功返回 `ChatResponse`，包含 answer、sources、model、provider，以及 answer_path/expert。这是一次完整 JSON 响应，不提供 SSE 或 WebSocket token 流。聊天历史从请求传入，没有数据库会话表。
 
@@ -615,7 +619,7 @@ OpenAI 路径解析 choices/message、finish_reason 和 tool_calls，要求 ID �
 
 [源码](../backend/app/agents/nodes.py)。`call_model` 检查授权与轮数，调用适配器，追加 assistant 消息并计轮数；`execute_tools` 按次序执行工具，每次检查授权和总工具次数，用参数模型验证 arguments，追加对应 tool message。
 
-未知工具和无效参数作为受控 observation 回给模型，让它在剩余预算内修正。业务执行失败会终止而非无条件循环。工具结果超过字节上限时返回缩小查询范围的错误，并恢复本次新增来源记录，避免没有真正交给模型的材料出现在最终来源中。
+未知工具和无效参数作为受控 observation 回给模型，让它在剩余预算内修正。业务执行失败会终止而非无条件循环。工具结果编码前先引用化重复原文；检索与片段读取超预算时尝试保留较少的完整片段，其他无法准入的结果返回 evidence_budget 并恢复新增来源。部分准入只保留实际接受的新来源，详见第 14 章。
 
 `next_step` 只根据最后消息是否含 tool_calls 决定 tools 或 END；业务专家差异不写在此处。
 
@@ -629,7 +633,7 @@ OpenAI 路径解析 choices/message、finish_reason 和 tool_calls，要求 ID �
 
 [源码](../backend/app/agents/runtime.py)。应用级入口 `execute_agent_chat` 校验项目/专家和模型配置，构建 ctx、专家系统消息、客户端历史及本次 query，设置模型 admission 上下文。先构造 initial_project_retrieval 调用并通过 execute_tools 执行 search_knowledge，确认结果无 error 后再编译并 invoke 图；模型不能跳过初始检索。
 
-客户端 history 中 system 被转为 user；后端专家系统消息保持唯一受控来源。图 recursion_limit 根据最大轮数设置，预算还有独立检查。结束后重新验证 sources，形成 answer_path=agent 的 ChatResponse；finally 恢复 ContextVar 并记录轮次/调用等计数，即使失败也清理请求状态。
+客户端 history 中 system 被转为 user；后端专家系统消息保持唯一受控来源。图 recursion_limit 根据最大轮数设置，预算还有独立检查。主图结束后执行 verify_answer（必要时进入无工具返工图），再重新验证 sources，形成包含 verification、retrieval_grading 且 answer_path=agent 的 ChatResponse；finally 恢复 ContextVar 并记录轮次/调用等计数，即使失败也清理请求状态。
 
 ## 8. 业务服务逐文件说明
 
@@ -3550,10 +3554,317 @@ CREATE TABLE IF NOT EXISTS document_fulltexts (
 
 </details>
 
-### 12.7 本次文档验证范围
+### 12.7 原文档生成时的验证范围
 
 - 全部 113 个纳入范围的 backend 文件均有独立正文说明及源文件链接。
 - 从 AST 提取 49 个业务路由；从初始化 SQL 提取 17 张业务表。
 - schema 字段、应用函数/类和测试名称从同一工作区提取，未导入应用。
 - 本次仅新增文档，未修改 backend 业务代码；源码哈希与生成前清单核对。
 - 本次未重跑应用测试、连接真实模型或部署服务；测试章节描述现有测试实现，不作为本次执行结果。
+
+## 13. LangGraph 与完整请求流程
+
+本章依据 2026-10-27 工作区源码。流程步骤与真正注册的 LangGraph 节点分别展示；图中一个方框不代表一个独立 Agent。
+
+### 13.1 从 HTTP 到响应
+
+入口为 [routers/chat.py](../backend/app/routers/chat.py)，编排为 [runtime.py](../backend/app/agents/runtime.py)。数据库 projects.expert 决定专家指令和工具白名单，不能由用户消息自行扩权。
+
+```mermaid
+flowchart TD
+    A["POST project chat"] --> B{"Agent 开关开启且专家受支持？"}
+    B -->|否| L["原有 document chat 路径"]
+    B -->|是| C["授权、配置、AgentContext、工具白名单"]
+    C --> D["可选 Query Expansion"]
+    D --> E["强制 search_knowledge：top_k = 5"]
+    E --> F{"初始结果含 error？"}
+    F -->|是| X["请求失败，不进入主图回答"]
+    F -->|否，包括空来源| G["LangGraph 主图"]
+    G --> H["verify_answer：核验与有限返工"]
+    H --> I["validate_sources：权限、版本、原文检查"]
+    I --> J["ChatResponse：答案、来源、核验、检索评分"]
+```
+
+runtime 先建立受控的专家 system message，再追加 history 和当前 query。客户端历史仅 assistant 保留该角色，其他角色转为 user，因此客户端 system 不会变为受信任系统指令。CURRENT_MODEL_ADMISSION / CURRENT_MODEL_SETTLEMENT 将嵌套模型调用纳入请求预算，finally 恢复这些 ContextVar。
+
+初始检索在图外通过 execute_tools 执行，固定请求 5 条，计入工具预算；不能把接口传入的 top_k 直接当作初始实际请求数量。返回数量还可能因命中不足或准入缩减而少于 5。模型不能跳过初始检索；空来源不等于工具失败。
+
+### 13.2 实际注册的 LangGraph 拓扑
+
+源码：[graph.py](../backend/app/agents/graph.py)、[nodes.py](../backend/app/agents/nodes.py)。
+
+```mermaid
+flowchart LR
+    S([START]) --> A["agent / call_model"]
+    A --> R{"next_step：末条消息有 tool_calls？"}
+    R -->|是| T["tools / execute_tools"]
+    T --> A
+    R -->|否| E([END])
+```
+
+仅注册 agent、tools 两个节点。Grader 是 agent 节点内部调用；首轮检索、最终核验由 runtime 编排，不是这个图中的独立节点。execute_tools 顺序执行批次，不是并行 ToolNode。
+
+| 对象 | 实际职责 |
+| --- | --- |
+| AgentState.messages | 当前消息列表；节点返回完整更新列表，没有 add_messages reducer |
+| AgentState.rounds | agent 节点轮数，不是模型调用数或工具次数 |
+| AgentState.phase | 可选阶段；revision 前缀启用返工行为 |
+| AgentContext | 请求级受控身份、设置、预算、来源、版本、缓存和 Grader 状态 |
+| next_step | 仅根据最后消息有无 tool_calls 返回 tools 或 END |
+| recursion_limit | max_rounds * 2 + 2，另有业务预算保护 |
+
+每请求构建图，没有 checkpointer、跨请求恢复或持久化图状态。一次 agent 节点可能只注入工具调用，也可能先调用决策模型再调用回答模型，不能将默认 6 轮解释为 6 次 LLM 调用。
+
+### 13.3 agent 节点的执行顺序与终止
+
+```mermaid
+flowchart TD
+    A["授权、轮数检查；移除旧评分反馈"] --> B{"revision 阶段？"}
+    B -->|否| C["Grader；预算允许时追加最新评分反馈"]
+    B -->|是| D["跳过 Grader"]
+    C --> E["计算 finishing"]
+    D --> E
+    E --> F{"满足一次自动补检索条件？"}
+    F -->|是| G["后端注入 search_knowledge tool_call"]
+    F -->|否| H{"finishing？"}
+    H -->|是| I["清空工具，调用 answer 或 revision 模型"]
+    H -->|否| J["decision：选择工具或准备回答"]
+    J --> K{"ready_to_answer？"}
+    K -->|是| L["无工具调用 answer 模型"]
+    K -->|否| M["保留模型 tool_calls"]
+    G --> N["返回状态；next_step 路由"]
+    I --> N
+    L --> N
+    M --> N
+```
+
+finishing 在以下任一情况成立：stalled_steps >= 2；到达最后允许轮次；工具次数达到上限；没有工具 schema；decision 的预算准入失败。超过 max_rounds 则直接抛 AgentBudgetExceeded。finishing 关闭工具并要求基于已有证据回答、说明缺口；模型仍请求工具会被拒绝。
+
+[model.py](../backend/app/agents/model.py) 在 decision 阶段要求只调用工具或回复 READY，但代码实际按“无 tool_calls”转换为 ready_to_answer，并非严格逐字核对 READY。call_model 随后在 answer 阶段单独生成答案，避免长答案占用默认 1024 的决策输出额度。
+
+模型输出影响常规探索；后端能强制补检索或关闭工具；Conditional Edge 执行最终路由。END 仅表示当前图退出，不保证证据充分或回答正确，主图退出后还有核验。
+
+### 13.4 Query Expansion、Evidence Grader 与补检索
+
+源码：[query_expansion_service.py](../backend/app/services/rag/query_expansion_service.py)、[retrieval_grader_service.py](../backend/app/services/rag/retrieval_grader_service.py)、[retrieval_grading.py](../backend/app/schemas/retrieval_grading.py)。详见 [检索专题](agentic-retrieval.md)。
+
+| 阶段 | 输入 | 结果与约束 |
+| --- | --- | --- |
+| 初始 Expansion | 原问题、授权概念关联提示 | 一次可选模型调用，最多 5 个英文相关词；最多 20 条关联及 4000 UTF-8 bytes 概念提示 |
+| Grader | 原问题、ctx.sources 原文 | LLM 返回 coverage、passages、missing_aspects、suggested_query |
+| 后端评分校验 | JSON 与实际证据 ID 集合 | Pydantic 结构检查、ID 精确匹配、无遗漏重复及部分一致性规则 |
+| 自动补检索 | 原问题和建议检索重点 | 后端最多注入一次调用，固定 top_k=5 |
+| 评分反馈 | 覆盖状态、缺失方面、无关片段 ID 等 | 作为可出错元数据提示主模型，不替换原文或检索分数 |
+
+Grader 使用所选 chat model 的独立调用，不是规则分类器；结构检查不能证明语义判定正确。coverage 包括 sufficient、partial、insufficient，技术失败或限额无法评分时用 unavailable，不视为通过。
+
+问题和证据集合的 SHA256 指纹相同时复用评分；每请求最多两次 Grader 模型调用。无来源时直接返回 insufficient，不调用模型。单次最多评估 20 个完整片段及 24000 UTF-8 bytes 序列化证据；有遗漏时将子集的 sufficient 降为 partial，不能假称全部证据已评估。
+
+自动补检索同时要求 coverage 为 partial/insufficient、suggested_query 非空、retrieval_retry_used 为 false、尚未 finishing、工具可用，以及新 query 长度 <=4000 且规范化后未查询过。拼接规则：
+
+```python
+query = ctx.question + "\nAdditional retrieval focus: " + report["suggested_query"].strip()
+# 服务端注入，而非再次要求主 LLM 决定是否执行
+arguments = {"query": query, "document_ids": scope, "top_k": 5}
+```
+
+scope 是最近一次合法 search_knowledge 的 document_ids。保留原问题、沿用文档范围并追加焦点，既不是原样重试，也不是自动递增 Top-K。补检索不重复执行初始 Expansion。Grader 提示词要求不得改变实体、否定或 must/may 约束；这些语义约束主要靠提示词，不能说代码完全保证无查询偏移。
+
+自动补检索最多一次不等于 Agent 后续只允许一次搜索。主模型仍可在剩余预算中自主检索；Search 允许 top_k 为 1–20。没有建议 Query 时也可能依据缺口反馈自行选择工具。
+
+### 13.5 回答核验及返工
+
+源码：[verification.py](../backend/app/agents/verification.py)。Grader 检查回答前的证据覆盖；Verifier 检查生成后的回答是否受来源支持。
+
+```mermaid
+flowchart TD
+    A["主图候选答案"] --> B["classify_answer：问题、答案、完整来源"]
+    B --> C{"核验结果"}
+    C -->|supported| Z["保留答案和报告"]
+    C -->|技术失败| U["status = unavailable"]
+    C -->|insufficient| V["停止：证据不足或已达返工上限"]
+    C -->|partially_supported / contradicted| D{"反馈、次数及预算允许？"}
+    D -->|否| Z
+    D -->|是| E["build_agent(ctx, {})：无工具返工"]
+    E --> F{"answer、changes 合法且答案已改变？"}
+    F -->|否| Z
+    F -->|是| G["携带原反馈与 changes 再核验"]
+    G --> B
+    U --> Z
+    V --> Z
+```
+
+默认最多一次返工，可配置 0–3。while 循环由 verification_revisions 与实际分支控制；不能因配置存在 verification_rounds/verification_tools 字段，就宣称当前 Verifier 会循环调用工具。核验 tools=[]；返工复用同一图构建器但传空工具字典，以 revision 阶段跳过 Grader。
+
+返工必须返回 JSON answer 和非空 changes。仅重复原答案会标记 revision_not_applied；下一次核验还要求 feedback_resolved=true 才允许 supported。changes 是待核对陈述，不是修复证明。无法核验时保留未验证状态；技术失败、证据不足、预算用尽和取消有不同语义。
+
+## 14. Context compaction 与预算管理
+
+### 14.1 当前能力与未实现能力
+
+**当前 Agent 没有调用 LLM 自动总结旧对话，再用摘要替换历史的机制。**这里的 compaction 主要是 [observations.py](../backend/app/agents/observations.py) 的确定性工具结果压缩，加上缓存和预算准入。
+
+| 能力 | 当前状态 |
+| --- | --- |
+| 重复来源正文仅完整出现一次，后续使用引用 | 已实现 |
+| 同参数工具结果复用请求内缓存 | 已实现 |
+| 超预算时保留较少的完整检索片段 | 已实现 |
+| 清除旧 retrieval_assessment 并尝试附加最新反馈 | 已实现 |
+| LLM 总结旧 user/assistant 对话历史 | 未实现 |
+| 滑动窗口删除旧轮次或逐消息截断 | 当前 Agent 路径未实现 |
+| checkpointer、跨请求摘要记忆和恢复 | 未实现 |
+| 文档摘要与层级读文档 | 属于其他业务流程，不等于对话 compaction |
+
+### 14.2 消息视图与完整证据视图
+
+AgentState.messages 是发送给模型的消息列表；AgentContext.sources 按 (document_id, chunk_index) 保存完整原文。known_sources 从历史 tool 消息中读取 sources，按 (document_id, chunk_index, content) 三元组判断原文重复；相同 ID 但内容不同不能直接折叠。
+
+compact_result 在新 observation 编码时保留首次原文；重复条目移除 content，写入 content_reference。同一批结果内部也去重，保留其他来源字段，不生成摘要、不改写原文。简化示例：
+
+```json
+{
+  "sources": [{
+    "document_id": 7,
+    "filename": "lesson.md",
+    "chunk_index": 0,
+    "content_reference": "Earlier tool evidence: [lesson.md | Chunk #0]"
+  }]
+}
+```
+
+该引用指向 messages 中之前已有的完整 tool 证据，不是外部 URL 或自动取回机制。ctx.sources 仍保留全文，供核验、权限检查和最终返回。因此未来若引入滑动窗口，不能直接删除引用所依赖的旧消息，否则模型只看到引用而无法看到原文。
+
+### 14.3 缓存、准入和片段缩减
+
+```mermaid
+flowchart TD
+    A["校验并规范化工具参数"] --> B{"请求内工具缓存命中？"}
+    B -->|是| C["复用结果并验证来源"]
+    B -->|否| D["执行工具"]
+    C --> E["compact_result：重复原文引用化"]
+    D --> E
+    E --> F{"结果字节数和下一轮上下文都符合预算？"}
+    F -->|是| J["追加 tool observation"]
+    F -->|否| G{"search_knowledge / read_passages？"}
+    G -->|是| H["尝试保留完整片段，记录遗漏"]
+    H --> I{"缩减后可准入？"}
+    I -->|是| J
+    I -->|否| K["evidence_budget 错误，恢复新增来源"]
+    G -->|否| K
+    J --> L["计算新增证据与 stalled_steps"]
+    K --> L
+```
+
+缓存 key 为工具名和规范化参数 JSON；search_knowledge 的 query 去除首尾空白、document_ids 排序去重、缺省 top_k 补为 ctx.top_k。缓存命中仍计入工具次数，可增加停滞计数，但不再次执行检索。成功且不含 sources 的缓存结果可变为 result_reference。
+
+admit_result 检查两个条件：编码后的单条工具结果 <=18000 UTF-8 bytes；全部现有 messages、新 observation 和工具 schema 能进入下一轮，并额外预留 1024。重复引用化在计算大小时已经生效。
+
+只有 search_knowledge/read_passages 有完整片段缩减路径。按原顺序逐条尝试，放不下则跳过，后面更小的片段仍可能加入；不截断正文，也不是再排序。返回 budget_limited、returned_count、omitted_count。Top-K 是请求数，不保证模型最终获得该数量。
+
+无法准入则返回 evidence_budget，execute_tools 恢复本次新增 sources/requirements。部分准入成功时仅保留原有来源及本次实际接收的新增来源，避免把未交给模型的新增材料放进最终引用列表。
+
+### 14.4 上下文 units 与真实 tokens 的区别
+
+源码：[context.py](../backend/app/agents/context.py)、[document_chat.py](../backend/app/core/document_chat.py)、[config.py](../backend/app/agents/config.py)。
+
+输入计量是保守 UTF-8 字节准入单位，不是精确 tokenizer 或供应商 input token usage。messages、工具 schema、tool-call arguments 一并序列化计量；input_units 还加入 framing 余量。概念公式：
+
+```text
+输入估算单位 + 本阶段输出配额 + safety 余量 <= context 配额
+```
+
+基础 safety=512。ctx.fits 在其上追加 reserve；工具结果 reserve=1024，评分反馈 reserve=512。fits 使用默认回答输出额度；实际模型调用还由 _admit 根据 phase_limits 检查。中文多字节文本消耗更多输入单位，因此不能将 units 直接解释为真实 token 数。
+
+| 配置 | 默认值 | 含义 |
+| --- | --- | --- |
+| AGENT_CONTEXT_UNITS | 65536 | 单次上下文准入配额 |
+| AGENT_OUTPUT_TOKENS | 4096 | 正常答案输出 |
+| AGENT_DECISION_OUTPUT_TOKENS | 1024 | 工具决策输出 |
+| AGENT_MAX_ROUNDS | 6 | 主图 agent 节点轮数 |
+| AGENT_MAX_TOOL_CALLS | 8 | 工具次数，包含初始检索 |
+| AGENT_MAX_MODEL_CALLS | 12 | 请求累计模型调用限制 |
+| AGENT_MAX_TOTAL_INPUT_UNITS | 300000 | 累计输入量；重复发送历史会重复计量 |
+| AGENT_MAX_TOTAL_OUTPUT_TOKENS | 20000 | 累计输出预留/结算限制 |
+| AGENT_TIMEOUT_SECONDS | 180 | 请求总时限 |
+| tool_result_bytes | 18000 | AgentConfig 字段，当前 load() 没有对应环境变量映射 |
+
+阶段默认输出/超时：Expansion 512/10 秒，Grading 1536/15 秒，Verification 1024/30 秒，Revision 4096/60 秒；正常 Answer 超时 60 秒。上述为源码默认值，未读取用户实际部署环境。
+
+### 14.5 预算预留、停滞和退出
+
+decision/tool/expansion/grading 为之后的回答和核验预留两次模型调用及相应输入、输出、时间预算；answer/revision 为核验预留一次。charge 在调用前计入请求数、输入量和最大输出；settle 仅在供应商返回有效正整数输出 usage 时以实际使用量替换该次预留。usage 缺失或不可信时不退款。
+
+因此总预算尚未耗尽也可能关闭探索，以保留回答和核验机会；这不保证后续调用一定成功。ctx.check 另外处理取消和总时限。
+
+工具失败、缓存复用，或 search_knowledge/read_passages 没新增证据时增加 stalled_steps；有进展则归零。连续两次停滞后进入 finishing，关闭工具并要求说明局限。权限或版本变化、取消等可以直接中止请求，不必经过 next_step 的正常 END。
+
+### 14.6 长对话的实际限制与后续扩展
+
+当前 history 不进行语义压缩。去重只减少新增冗余，不能让任意长历史进入固定窗口。初始历史已超长时可能无法准入初始结果或模型调用，返回预算错误，而不是偷偷总结后继续。
+
+response_truncated 是模型输出达到长度上限，和输入 compaction 不同。文档摘要、层级阅读的 notes 也不能证明已具备聊天自动压缩。
+
+若以后增加摘要，需要另外实现并验证：保留原问题和未决任务；维护 tool_call 与 tool_result 配对；摘要标记为可出错衍生信息；来源 ID 映射回原文；淘汰旧原文消息时重建引用；摘要调用计入预算。以上均是后续设计要求，不能作为当前功能宣传。
+
+## 15. Academic Skill 的实际机制
+
+### 15.1 专家路由与 Skill 加载
+
+[专家注册](../backend/app/agents/experts/__init__.py) 包含 Basic、Academic、Requirement。[工具注册](../backend/app/agents/tools/registry.py) 按专家白名单筛选并检查重复/未知工具，全文开关还能移除相关工具。
+
+Academic 通过 [skills/__init__.py](../backend/app/agents/skills/__init__.py) 从仓库固定路径读取 [review-mistakes/SKILL.md](../backend/app/agents/skills/review-mistakes/SKILL.md)，去掉 frontmatter，把正文拼入专家系统指令。当前不是后端按 description 动态检索并加载 Skill；name/description 没有被加载器用于匹配。模型根据已经注入的正文和请求决定何时执行复习流程，Skill 不能扩大工具权限。
+
+### 15.2 错题复习流程与 Diagnosis 边界
+
+```mermaid
+flowchart LR
+    A["学生要求复习错题"] --> B["list_mistakes 定位记录"]
+    B --> C["按需查询 progress / review attempts"]
+    C --> D["read_concept 或复用充分原文"]
+    D --> E{"题目、答案键、原文有争议？"}
+    E -->|有| F["指出可能题目问题"]
+    E -->|无| G["观察事实与暂定诊断"]
+    G --> H{"原因明确？"}
+    H -->|否| I["一个诊断问题；结束本轮等待学生"]
+    H -->|是| J["针对性讲解或未保存练习草稿"]
+```
+
+这是提示词指导的语义流程，不是新增的 LangGraph 节点；runtime 仍会先强制初始 RAG。Skill 的 Start with list_mistakes 表示错题复习行为的优先查询，并不覆盖后端启动顺序。
+
+Skill 明确要求区分自评困难、客观错误和部分得分；单次答错不能证明稳定误区；同题多次尝试不是独立掌握证据；后续正确回答应修正对早期错误的解释。未记录的作答时间、置信度、提示使用和动机不能推断。历史题目 payload 是当前存储题目，不保证不可变快照；答案键与模型核验也可能错误。
+
+当前 Diagnosis 是自然语言的观察、暂定解释、下一步及局限说明；此 Skill 路径没有独立结构化 Diagnosis schema、诊断持久化表或确定性误区分类器。检索评分 JSON 不能当作学生诊断结构。
+
+Study 尝试记录可跨会话重读；Skill 自己不保存诊断、聊天回答、复习计划或提醒。draft_practice 是未保存草稿，不能声称已记分或更新掌握度。提出问题等待学生后正常结束当前图，不代表教学任务永久完成。
+
+## 16. 维护与验证说明
+
+### 16.1 源码和现有测试对应
+
+| 行为 | 主要源码 | 现有测试 |
+| --- | --- | --- |
+| 图循环、模型决策与预算 | agents/graph.py、nodes.py、model.py、context.py | backend/unit_tests/agents_tests.py |
+| 原文引用化、完整片段缩减 | agents/observations.py | agents_tests.py |
+| Grader 两次上限、自动补检索一次 | retrieval_grader_service.py、nodes.py | backend/unit_tests/test_retrieval_grader.py |
+| 初始相关词生成与失败降级 | query_expansion_service.py | backend/unit_tests/test_query_expansion.py |
+| 答案核验、返工与失败状态 | agents/verification.py | backend/unit_tests/test_verification.py |
+
+已有相关用例包括 test_retrieval_admits_whole_passages_and_reports_omissions、test_new_tool_evidence_cannot_overflow_the_next_model_call、test_context_and_cumulative_budgets、test_low_budget_finishes_graph_without_another_tool_decision，以及 Grader 的 test_grader_routes_one_followup_with_original_question_and_document_scope。
+
+在安装好后端依赖的环境，从仓库根目录运行：
+
+```bash
+python -m pytest -c backend/pytest.ini backend/unit_tests/agents_tests.py backend/unit_tests/test_retrieval_grader.py backend/unit_tests/test_query_expansion.py backend/unit_tests/test_verification.py
+```
+
+以上为相关离线单元测试入口；数据库集成测试需要相应基础设施与配置。测试存在不等于本次文档更新已重新运行通过。
+
+### 16.2 技术评估不能替代学习效果实验
+
+[evaluation/README.md](../evaluation/README.md) 记录 RAG、Agent、Expansion、Reranker、Grader 的对照与消融方法。内部 Grader/Verifier 判断不是独立正确率标签。检索召回和回答支持性提升不等于学生保持、迁移或误区改善；后者需要以学习者为对象的对照实验。
+
+### 16.3 本次更新范围
+
+本次依据源码阅读更新 Agent 总览、runtime 说明，补充流程图、上下文压缩、Skill 和维护说明。未修改业务代码，没有新增自动摘要、持久化图记忆或结构化诊断。第 12 章保留历史生成的清单和统计，未将其冒称当前全量索引。
+
+文档使用 Mermaid 代码块，需支持 Mermaid 的 Markdown 查看器渲染。本次验证范围为文档结构、源码链接和关键行为对照；不包含真实模型调用、部署或学习效果验证。

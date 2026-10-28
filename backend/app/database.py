@@ -294,6 +294,18 @@ def initialize_database() -> None:
         connection.execute("CREATE INDEX IF NOT EXISTS study_items_concept_idx ON study_items (concept_id)")
         connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS starred BOOLEAN NOT NULL DEFAULT FALSE")
         connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS mistake BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ")
+        connection.execute("""CREATE TABLE IF NOT EXISTS study_review_events (
+            id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            item_id BIGINT REFERENCES study_items(id) ON DELETE SET NULL,
+            question TEXT NOT NULL,
+            concept_name TEXT NOT NULL,
+            reviewed BOOLEAN NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        connection.execute("CREATE INDEX IF NOT EXISTS study_review_events_scope_idx ON study_review_events(project_id,user_id,id DESC)")
         connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS verified BOOLEAN NOT NULL DEFAULT FALSE")
         connection.execute("ALTER TABLE study_items ADD COLUMN IF NOT EXISTS verification TEXT NOT NULL DEFAULT ''")
         connection.execute(
@@ -504,6 +516,16 @@ def initialize_database() -> None:
                 ON assessment_attempts (assessment_id, started_at DESC);
             """
         )
+        connection.execute("""CREATE TABLE IF NOT EXISTS mistake_review_status (
+            project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            source TEXT NOT NULL CHECK(source IN ('flashcard','quiz','assessment')),
+            attempt_id BIGINT NOT NULL,
+            question_id BIGINT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('not_reviewed','in_progress','reviewed')),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(project_id,user_id,source,attempt_id,question_id)
+        )""")
         # FR -> rule edges (business rules, non-functional requirements, constraints).
         # Independent from requirement_links because the relation semantics differ.
         connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS rule_checked_at TIMESTAMPTZ")
@@ -1391,7 +1413,7 @@ def list_study_items(
     with connect() as connection:
         return connection.execute(
             f"""SELECT i.id, i.project_id, i.concept_id, c.name AS concept_name, i.kind, i.payload,
-                       i.starred, i.mistake, i.verified, i.verification, i.created_at,
+                       i.starred, i.mistake, i.reviewed_at, i.verified, i.verification, i.created_at,
                        COALESCE((SELECT json_agg(json_build_object(
                                      'chunk_id', ch.id, 'document_id', ch.document_id, 'filename', d.filename,
                                      'chunk_index', ch.chunk_index, 'content', ch.content)
@@ -1466,6 +1488,24 @@ def list_wrong_attempts(concept_id: int, project_id: int, user_id: int, limit: i
                ORDER BY a.created_at DESC, a.id DESC
                LIMIT %s""",
             (concept_id, project_id, user_id, limit),
+        ).fetchall()
+
+
+def list_quiz_review_attempts(concept_id: int, project_id: int, user_id: int, limit: int) -> list[dict]:
+    """Bounded quiz evidence, including later successes, scoped to the owner."""
+    with connect() as connection:
+        return connection.execute(
+            """SELECT a.id AS attempt_id, i.id AS item_id, a.correct,
+                      i.payload, a.response, a.created_at
+               FROM study_attempts a
+               JOIN study_items i ON i.id = a.item_id
+               JOIN concepts c ON c.id = i.concept_id AND c.project_id = i.project_id
+               JOIN projects p ON p.id = i.project_id
+               WHERE i.concept_id = %s AND i.project_id = %s
+                 AND p.user_id = %s AND a.user_id = %s AND i.kind = 'quiz'
+               ORDER BY a.created_at DESC, a.id DESC
+               LIMIT %s""",
+            (concept_id, project_id, user_id, user_id, limit),
         ).fetchall()
 
 
@@ -2819,3 +2859,28 @@ def assessment_concepts_with_passages(project_id: int, user_id: int) -> list[dic
                ORDER BY chunk_count DESC, c.name ASC""",
             (project_id, user_id),
         ).fetchall()
+
+
+def set_quiz_reviewed(item_id: int, project_id: int, user_id: int, reviewed: bool) -> bool:
+    with connect() as connection:
+        row = connection.execute("""SELECT i.id,i.payload,i.reviewed_at,c.name AS concept_name
+            FROM study_items i JOIN projects p ON p.id=i.project_id JOIN concepts c ON c.id=i.concept_id
+            WHERE i.id=%s AND i.project_id=%s AND p.user_id=%s AND i.kind='quiz' FOR UPDATE OF i""",
+            (item_id, project_id, user_id)).fetchone()
+        if not row:
+            return False
+        if (row["reviewed_at"] is not None) == reviewed:
+            return True
+        connection.execute("UPDATE study_items SET reviewed_at=CASE WHEN %s THEN CURRENT_TIMESTAMP ELSE NULL END WHERE id=%s",
+                           (reviewed, item_id))
+        connection.execute("""INSERT INTO study_review_events(project_id,user_id,item_id,question,concept_name,reviewed)
+            VALUES(%s,%s,%s,%s,%s,%s)""", (project_id, user_id, item_id, row["payload"]["question"], row["concept_name"], reviewed))
+        return True
+
+
+def list_study_review_events(project_id: int, user_id: int, offset: int, limit: int) -> list[dict]:
+    with connect() as connection:
+        return connection.execute("""SELECT e.id,e.item_id,e.question,e.concept_name,e.reviewed,e.created_at
+            FROM study_review_events e JOIN projects p ON p.id=e.project_id
+            WHERE e.project_id=%s AND e.user_id=%s AND p.user_id=%s
+            ORDER BY e.id DESC LIMIT %s OFFSET %s""", (project_id,user_id,user_id,limit,offset)).fetchall()

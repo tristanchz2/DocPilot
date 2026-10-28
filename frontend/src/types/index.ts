@@ -289,6 +289,7 @@ type StudyItemBase = {
   stats: StudyItemStats;
   starred: boolean;
   mistake: boolean;
+  reviewed_at?: string | null;
   verified: boolean;
   verification: string;
   created_at: string;
