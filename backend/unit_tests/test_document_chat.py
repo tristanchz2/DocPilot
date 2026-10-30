@@ -518,7 +518,7 @@ class HttpCompatibilityTests(OfflineCase):
         with patch('app.routers.chat.find_project_by_id', return_value={'id': 3}), patch('app.routers.chat.execute_project_chat', return_value=chat._response('answer', SETTINGS, [ChatSourceItem(document_id=7, filename='a.md', chunk_index=0, content=TEXT, score=None)])) as service:
             response = self.client.post('/api/projects/3/chat', json={'query': 'q', 'history': [], 'top_k': 4, 'mode': 'hybrid'})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(set(response.json()), {'answer', 'sources', 'model', 'provider', 'answer_path', 'expert', 'verification', 'requirements'})
+        self.assertEqual(set(response.json()), {'answer', 'sources', 'model', 'provider', 'answer_path', 'expert', 'verification', 'requirements', 'retrieval_grading'})
         self.assertIsNone(response.json()['sources'][0]['score'])
         self.assertEqual(service.call_args.kwargs['top_k'], 4)
 
