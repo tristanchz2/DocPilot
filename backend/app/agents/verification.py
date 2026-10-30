@@ -165,8 +165,8 @@ def classify_answer(ctx, query, answer, model, version, previous_feedback=None):
             "If previous feedback was mistaken, explain the specific source evidence that "
             "disproves it instead of requiring an incorrect change."
         )
-    ctx.authorize()
     try:
+        ctx.authorize()
         with progress_step(f"verification-{version}", "validation", request=payload) as event:
             try:
                 with ctx.stage("verification"):

@@ -247,6 +247,21 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(report.rounds[0].decision.classification, "contradicted")
         self.assertEqual(report.revision_count, 1)
 
+    def test_total_deadline_keeps_the_answer_and_marks_review_unavailable(self):
+        self.ctx.config = replace(self.ctx.config, verification_revisions=3)
+        self.ctx.authorize = Mock(side_effect=AgentBudgetExceeded("Agent request reached its total deadline."))
+        answer, report, model = self.run_verification([verdict("contradicted")])
+        self.assertEqual(answer, "A improves accuracy.")
+        self.assertEqual(report.status, "unavailable")
+        self.assertEqual(report.termination_reason, "model_budget")
+        model.assert_not_called()
+
+    def test_expired_deadline_is_recoverable_in_the_context(self):
+        ctx = AgentContext(1, 1, "basic", {}, AgentConfig(total_seconds=10))
+        ctx.started -= 11
+        with self.assertRaises(AgentBudgetExceeded):
+            ctx.check()
+
     def test_access_and_cancellation_are_not_swallowed(self):
         for message in ("Access revoked", "Agent request cancelled."):
             self.ctx.authorize.side_effect = RuntimeError(message)

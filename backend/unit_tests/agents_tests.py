@@ -772,6 +772,20 @@ class AgentHttpTests(OfflineCase):
                 self.assertEqual([r["max_tokens"] for r in requests], [1024, 4096, 1024, 4096, 1024])
                 self.assertFalse(requests[3].get("tools"))
 
+    def test_verification_can_be_switched_off_for_ablation_runs(self):
+        with patch.dict(os.environ, {"VERIFICATION_ENABLED": "false"}), \
+             patch("app.agents.runtime.verify_answer") as verify, \
+             patch("app.agents.graph.invoke_model", return_value={"role": "assistant", "content": "Plain answer."}):
+            result = self.client.post("/api/projects/3/chat", json={"query": "what is hash"})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["answer"], "Plain answer.")
+        self.assertIsNone(result.json()["verification"])
+        verify.assert_not_called()
+        with patch.dict(os.environ, {"VERIFICATION_ENABLED": "maybe"}):
+            result = self.client.post("/api/projects/3/chat", json={"query": "what is hash"})
+        self.assertEqual(result.status_code, 400)
+        self.assertIn("VERIFICATION_ENABLED", result.json()["detail"])
+
     def test_explicit_rollback_and_other_experts(self):
         for flag, expert in (("false", "basic"), ("false", "requirement")):
             self.project.return_value = {"id": 3, "expert": expert}

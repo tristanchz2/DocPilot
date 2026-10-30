@@ -388,7 +388,7 @@ export function StudyPanel({
 
         <button type="button" className="study-function-card" onClick={() => { setActiveSet(null); setViewMode("mistake-history"); }}>
           <div className="study-function-icon quiz"><DocumentSvg /></div>
-          <div className="study-function-info"><h3>Mistake history</h3><p>Review mistakes from Flashcards, Quiz and Assessment.</p></div>
+          <div className="study-function-info"><h3>Mistake history</h3><p>Review mistakes across all study sessions.</p></div>
           <ChevronSvg direction="right" className="study-function-arrow" />
         </button>
 

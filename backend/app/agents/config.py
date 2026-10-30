@@ -5,11 +5,15 @@ from dataclasses import dataclass, field
 from ..core.document_chat import ModelLimits
 
 
-def enabled() -> bool:
-    value = os.getenv("AGENTS_ENABLED", "true").strip().lower()
+def flag(name: str) -> bool:
+    value = os.getenv(name, "true").strip().lower()
     if value not in ("true", "false"):
-        raise RuntimeError("AGENTS_ENABLED must be true or false.")
+        raise RuntimeError(f"{name} must be true or false.")
     return value == "true"
+
+
+def enabled() -> bool:
+    return flag("AGENTS_ENABLED")
 
 
 @dataclass(frozen=True)
@@ -21,6 +25,7 @@ class AgentConfig:
     max_output_tokens: int = 20000
     tool_result_bytes: int = 18000
     total_seconds: int = 180
+    verification_enabled: bool = True
     verification_rounds: int = 4
     verification_tools: int = 6
     verification_revisions: int = 1
@@ -64,6 +69,7 @@ class AgentConfig:
         if max(output, decision, verification, revision, expansion, grading) + 512 >= context:
             raise RuntimeError("AGENT_CONTEXT_UNITS must exceed output and safety reserves.")
         return cls(
+            verification_enabled=flag("VERIFICATION_ENABLED"),
             retrieval_grader_enabled=grader_enabled == "true",
             grading_output_tokens=grading,
             grading_timeout=number("RETRIEVAL_GRADER_TIMEOUT_SECONDS", 15, 1, 30),

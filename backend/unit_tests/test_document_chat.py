@@ -117,27 +117,31 @@ class ChatTests(OfflineCase):
         self.llm.side_effect = [route('local', 'project', [])]
         self.call(query='What is the fact?', top_k=6, mode='sparse')
         self.assertEqual(self.rag.call_args.args[4:], (6, 'sparse'))
-        self.assertIsNone(self.rag.call_args.kwargs['document_ids'])
+        self.assertIsNone(self.rag.call_args.kwargs.get('document_ids'))
+        self.assertIsNone(self.rag.call_args.kwargs.get('preferred_document_ids'))
 
-    def test_clarification_normal_chat_response(self):
+    def test_clarification_falls_back_to_project_retrieval(self):
         self.llm.side_effect = [route('clarify', 'unclear', [])]
         result = self.call(query='Summarize the file')
-        self.assertIn('Please specify', result.answer)
-        self.assertEqual(result.sources, [])
-        self.assertIsNone(result.answer_path)
+        self.assertEqual(result.answer, 'local answer')
         self.full.assert_not_called()
-        self.rag.assert_not_called()
+        self.rag.assert_called_once()
+        self.assertIsNone(self.rag.call_args.kwargs.get('document_ids'))
 
-    def test_multiple_files_clarify(self):
+    def test_multiple_files_answer_from_passages_with_a_notice(self):
         self.stack.enter_context(patch.object(chat, 'list_project_documents', return_value=[{'id': 7, 'filename': 'a.md'}, {'id': 8, 'filename': 'b.md'}]))
         self.llm.side_effect = [route(ids=[7, 8])]
-        self.assertIn('单文件', self.call(query='Summarize both').answer)
+        result = self.call(query='Summarize both')
+        self.assertTrue(result.answer.startswith('This answer is built from the best-matching passages'))
+        self.assertTrue(result.answer.endswith('local answer'))
         self.assertEqual(self.llm.call_count, 1)
+        self.assertEqual(self.rag.call_args.kwargs['preferred_document_ids'], [7, 8])
+        self.full.assert_not_called()
 
     def test_explicit_name_cannot_be_dropped(self):
         self.llm.side_effect = [route('local', 'project', [])]
-        self.assertIn('歧义', self.call().answer)
-        self.rag.assert_not_called()
+        self.assertEqual(self.call(query='First fact in a.md?').answer, 'local answer')
+        self.assertEqual(self.rag.call_args.kwargs['document_ids'], [7])
 
     def test_forged_file_id_denied(self):
         self.llm.side_effect = [route(ids=[999])]
@@ -173,12 +177,12 @@ class ChatTests(OfflineCase):
 
     def test_old_file_no_implicit_preprocessing(self):
         self.full.return_value = None
-        self.assertIn('不会自动', self.call().answer)
+        self.assertIn('no saved normalized full text', self.call().answer)
         self.assertEqual(self.llm.call_count, 1)
 
     def test_fulltext_flag_off_does_not_break_local_rag(self):
         with patch.dict(os.environ, {'DOCUMENT_FULLTEXT_CHAT_ENABLED': 'false'}):
-            self.assertIn('尚未启用', self.call().answer)
+            self.assertIn('not enabled', self.call().answer)
         self.assertEqual(self.llm.call_count, 1)
 
     def test_partial_unknown_conversion_rejected(self):
@@ -218,7 +222,7 @@ class ChatTests(OfflineCase):
         self.full.return_value = {**RECORD, 'markdown': text, 'sha256': fulltext.content_hash(text),
                                   'total_chunks': 1, 'source_ranges': [{'chunk_index': 0, 'start': 0, 'end': len(text)}]}
         result = self.call()
-        self.assertIn('不会截掉', result.answer)
+        self.assertIn('Exhaustive requests require the full text', result.answer)
         self.assertIsNone(result.answer_path)
         self.assertEqual(self.llm.call_count, 1)
 
@@ -394,14 +398,15 @@ class PersistenceTests(OfflineCase):
             summary = stack.enter_context(patch.object(documents, 'generate_document_summary', side_effect=lambda *a, **k: states.append('legacy_summary') or 'short'))
             stack.enter_context(patch.object(documents, 'generate_embeddings_for_chunks', return_value=[None]))
             stack.enter_context(patch.object(documents, 'save_document_chunks'))
-            stack.enter_context(patch.object(documents, 'extract_concepts', return_value=[]))
-            stack.enter_context(patch.object(documents, 'embed_concepts', return_value=[]))
-            stack.enter_context(patch.object(documents, 'save_document_concepts'))
+            stack.enter_context(patch.object(documents, 'find_project_by_id', return_value={'id': 3, 'expert': 'academic'}))
+            stack.enter_context(patch.object(documents, 'get_project_document', return_value={'id': 7, 'category': None}))
+            analysis = stack.enter_context(patch.object(documents, 'analyse_document'))
             status = stack.enter_context(patch.object(documents, 'update_project_document_status'))
             documents._process_document(7, 3, 2, 'original', 'a.md', 512)
         self.assertEqual(states, ['fulltext', 'ranges', 'legacy_summary'])
         preprocessing.assert_called_once()
         summary.assert_called_once()
+        analysis.assert_called_once()
         self.assertEqual(status.call_args.kwargs['status'], 'ready')
 
     def test_fulltext_storage_failure_marks_upload_failed(self):
@@ -469,7 +474,7 @@ class PersistenceTests(OfflineCase):
         from app.services.rag import rag_service
         retrieval = SimpleNamespace(chunks=[SimpleNamespace(document_id=7, filename='a.md', chunk_index=1, content='real fact', rrf_score=0.25)])
         limits = ModelLimits(8192, 1000, 10)
-        with patch.object(rag_service, 'get_user_settings', return_value=SETTINGS), patch.object(rag_service, 'retrieve_project_chunks', return_value=retrieval) as retrieve, patch.object(rag_service, 'check_llm_configured', return_value=(True, '')), patch.object(rag_service, 'bounded_chat', return_value='local grounded answer') as llm:
+        with patch.object(rag_service, 'get_user_settings', return_value={**SETTINGS, '_force_test_failure': True}), patch.object(rag_service, 'retrieve_project_chunks', return_value=retrieval) as retrieve, patch.object(rag_service, 'check_llm_configured', return_value=(True, '')), patch.object(rag_service, 'bounded_chat', return_value='local grounded answer') as llm:
             result = rag_service.execute_rag_chat(3, 2, 'fact?', top_k=2, document_ids=[7], limits=limits)
         self.assertEqual(retrieve.call_args.kwargs['document_ids'], [7])
         self.assertEqual(retrieve.call_args.kwargs['top_k'], 2)
@@ -513,7 +518,7 @@ class HttpCompatibilityTests(OfflineCase):
         with patch('app.routers.chat.find_project_by_id', return_value={'id': 3}), patch('app.routers.chat.execute_project_chat', return_value=chat._response('answer', SETTINGS, [ChatSourceItem(document_id=7, filename='a.md', chunk_index=0, content=TEXT, score=None)])) as service:
             response = self.client.post('/api/projects/3/chat', json={'query': 'q', 'history': [], 'top_k': 4, 'mode': 'hybrid'})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(set(response.json()), {'answer', 'sources', 'model', 'provider', 'answer_path', 'expert'})
+        self.assertEqual(set(response.json()), {'answer', 'sources', 'model', 'provider', 'answer_path', 'expert', 'verification', 'requirements', 'retrieval_grading'})
         self.assertIsNone(response.json()['sources'][0]['score'])
         self.assertEqual(service.call_args.kwargs['top_k'], 4)
 

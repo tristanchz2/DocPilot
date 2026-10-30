@@ -88,7 +88,7 @@ class AgentContext:
             raise RuntimeError("Agent request cancelled.")
         remaining = self.config.total_seconds - (time.monotonic() - self.started)
         if remaining <= 0:
-            raise RuntimeError("Agent request reached its total deadline.")
+            raise AgentBudgetExceeded("Agent request reached its total deadline.")
         return remaining
 
     def authorize(self):

@@ -59,7 +59,9 @@ def execute_agent_chat(project_id, user_id, query, history=None, top_k=5, mode="
         graph = build_agent(ctx, tools)
         result = graph.invoke({"messages": messages, "rounds": 0},
                               {"recursion_limit": ctx.config.max_rounds * 2 + 2})
-        answer, verification = verify_answer(ctx, tools, query, result)
+        answer, verification = result["messages"][-1]["content"], None
+        if ctx.config.verification_enabled:
+            answer, verification = verify_answer(ctx, tools, query, result)
         with progress_step("validate-sources", "validation"):
             ctx.validate_sources()
         return ChatResponse(answer=answer, sources=list(ctx.sources.values()),

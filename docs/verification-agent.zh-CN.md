@@ -1,4 +1,4 @@
-﻿# Verification 与 Thinking
+# Verification 与 Thinking
 
 ## Thinking
 
@@ -34,6 +34,10 @@
 - contradicted：交回原 agent 修正与来源冲突的内容，再验证。
 
 默认 VERIFICATION_MAX_REVISIONS=1，可配置 0–3；0 表示只验证不返工。每次返工执行“原 agent 修订 → 再验证”，任一轮 supported 即停止。设置为 3 时最多 4 次验证，仍受请求总预算约束。
+
+`VERIFICATION_ENABLED=false` 完全跳过验证：直接返回原 agent 的答案，响应中的 `verification` 为 null，前端不显示 Verification 面板。评测做 on/off 消融时用这个开关，两种设置都走同一条 agent 路径。
+
+验证和返工共用 agent 的总时限（`AGENT_TIMEOUT_SECONDS`）。时限在验证阶段用尽时不会丢掉已经生成的答案：首次验证超时显示 Review unavailable（termination_reason=model_budget），返工阶段超时保留最后一次已验证的答案及其分类（revision_budget）。只有访问撤销和用户取消仍然终止整个请求。
 
 修订保留原 agent 上下文，使用已有来源，不开放额外工具。每轮携带上一轮分类、具体问题和来源；不能靠删除原问题的重要部分来逃避验证。实际调用仍受累计模型、上下文和时间预算约束。
 

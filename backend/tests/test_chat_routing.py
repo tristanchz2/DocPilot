@@ -52,6 +52,11 @@ def test_natural_questions_still_match_sparse_and_nothing_is_padded(signed_in):
     assert nothing["total_retrieved"] == 0 and nothing["chunks"] == []
 
 
+@pytest.fixture(autouse=True)
+def legacy_chat_path(monkeypatch):
+    monkeypatch.setenv("AGENTS_ENABLED", "false")
+
+
 @pytest.fixture
 def routing(monkeypatch):
     monkeypatch.setenv("AGENTS_ENABLED", "false")
@@ -68,7 +73,7 @@ def routing(monkeypatch):
 
 
 def chat(client, project_id: int, query: str) -> dict:
-    response = client.post(f"/api/projects/{project_id}/chat", json={"query": query, "top_k": 2, "mode": "hybrid"})
+    response = client.post(f"/api/projects/{project_id}/chat", json={"query": query, "top_k": 3, "mode": "hybrid"})
     assert response.status_code == 200, response.text
     return response.json()
 

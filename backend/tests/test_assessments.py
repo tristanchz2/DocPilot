@@ -17,7 +17,7 @@ BLUEPRINT = {
 
 
 def create_project(client) -> int:
-    return client.post("/api/projects", json={"title": "Study"}).json()["id"]
+    return client.post("/api/projects", json={"title": "Study", "expert": "academic"}).json()["id"]
 
 
 def upload(client, project_id: int, filename: str, body: bytes) -> dict:
