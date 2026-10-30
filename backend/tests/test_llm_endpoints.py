@@ -5,9 +5,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from app.core.endpoints import openai_compatible_url
-from app.services.embedding_service import generate_single_embedding
-from app.services.llm_service import chat_complete
-from app.services.summary_service import generate_document_summary
+from app.services.rag.embedding_service import generate_single_embedding
+from app.services.llm.llm_service import chat_complete
+from app.services.documents.summary_service import generate_document_summary
 
 
 class FakeModelServer:

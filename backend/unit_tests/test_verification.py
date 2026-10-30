@@ -6,8 +6,9 @@ from dataclasses import replace
 from pydantic import ValidationError
 from app.agents.config import AgentConfig
 from app.agents.context import AgentContext, AgentBudgetExceeded
-from app.agents.model import AgentResponseTruncated
-from app.services.cancellable_chat_service import ModelServiceError
+from app.agents.model import AgentResponseError, AgentResponseTruncated
+from app.services.agent_progress import CURRENT_PROGRESS
+from app.services.llm.cancellable_chat_service import ModelServiceError
 from app.agents.verification import verify_answer
 from app.schemas.chat import ChatRequest, ChatSourceItem
 from app.schemas.retrieval import RetrievalQueryRequest
@@ -26,6 +27,35 @@ def revision(answer):
 
 
 class VerificationTests(unittest.TestCase):
+    def test_failures_keep_answer_and_emit_specific_safe_progress_without_retry(self):
+        cases = [
+            (AgentResponseTruncated("private detail"), "response_truncated"),
+            (AgentResponseError("private detail", code="empty_response"), "empty_response"),
+            (AgentResponseError("private detail"), "invalid_response_structure"),
+            (ModelServiceError("private detail", code="provider_timeout"), "provider_timeout"),
+            (ModelServiceError("private detail", code="provider_http_error", status_code=429), "provider_http_error"),
+            (AgentBudgetExceeded("private detail"), "model_budget"),
+            (verdict("maybe"), "invalid_model_response"),
+        ]
+        self.ctx.config = replace(self.ctx.config, verification_revisions=3)
+        for failure, code in cases:
+            events = []
+            token = CURRENT_PROGRESS.set(events.append)
+            try:
+                with self.subTest(code=code):
+                    answer, report, model = self.run_verification([failure])
+                    self.assertEqual(answer, "A improves accuracy.")
+                    self.assertEqual(report.termination_reason, code)
+                    self.assertEqual(report.status, "unavailable")
+                    self.assertIsNone(report.classification)
+                    self.assertIn("has not been verified", report.summary)
+                    self.assertNotIn("private detail", report.model_dump_json())
+                    self.assertEqual(model.call_count, 1)
+                    self.assertEqual(events[-1]["status"], "failed")
+                    self.assertEqual(json.loads(events[-1]["response"]), {"error_code": code})
+            finally:
+                CURRENT_PROGRESS.reset(token)
+
     def setUp(self):
         self.ctx = AgentContext(1, 1, "basic", {}, AgentConfig(verification_revisions=0))
         self.ctx.authorize = Mock()
@@ -100,9 +130,9 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(report.classification, "partially_supported")
         self.assertEqual(model.call_count, 1)
 
-    def test_each_non_supported_classification_returns_to_original_agent(self):
+    def test_actionable_classification_returns_to_original_agent(self):
         self.ctx.config = replace(self.ctx.config, verification_revisions=3)
-        for classification in ("partially_supported", "insufficient", "contradicted"):
+        for classification in ("partially_supported", "contradicted"):
             with self.subTest(classification=classification):
                 answer, report, model = self.run_verification([
                     verdict(classification, "The claimed guarantee is missing."),
@@ -118,7 +148,7 @@ class VerificationTests(unittest.TestCase):
 
     def test_three_revisions_stop_with_actual_classification_and_specific_issue(self):
         self.ctx.config = replace(self.ctx.config, verification_revisions=3)
-        for classification in ("partially_supported", "insufficient", "contradicted"):
+        for classification in ("partially_supported", "contradicted"):
             responses = [verdict(classification)]
             for number in range(3):
                 responses.extend([revision(f"Revised answer {number + 1}"),
@@ -131,6 +161,33 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(len(report.rounds), 4)
             self.assertEqual(report.termination_reason, "revision_limit")
             self.assertEqual(model.call_count, 7)
+
+    def test_default_allows_one_revision_and_recheck(self):
+        self.ctx.config = AgentConfig()
+        answer, report, model = self.run_verification([
+            verdict("contradicted"), revision("Qualified answer."), verdict("partially_supported")])
+        self.assertEqual(answer, "Qualified answer.")
+        self.assertEqual(report.termination_reason, "revision_limit")
+        self.assertEqual(report.revision_count, 1)
+        self.assertEqual(model.call_count, 3)
+
+    def test_insufficient_evidence_or_missing_feedback_does_not_generate_again(self):
+        self.ctx.config = AgentConfig()
+        for result, reason in ((verdict("insufficient"), "insufficient_evidence"),
+                               (reply({"classification": "contradicted"}), "missing_feedback")):
+            with self.subTest(reason=reason):
+                answer, report, model = self.run_verification([result])
+                self.assertEqual(answer, "A improves accuracy.")
+                self.assertEqual(report.termination_reason, reason)
+                self.assertEqual(model.call_count, 1)
+
+    def test_revision_skipped_when_no_time_remains_for_recheck(self):
+        self.ctx.config = AgentConfig()
+        self.ctx.check.return_value = 30
+        answer, report, model = self.run_verification([verdict("contradicted")])
+        self.assertEqual(answer, "A improves accuracy.")
+        self.assertEqual(report.termination_reason, "revision_budget")
+        self.assertEqual(model.call_count, 1)
 
     def test_reason_is_forwarded_verbatim_to_original_agent(self):
         self.ctx.config = replace(self.ctx.config, verification_revisions=3)
@@ -255,18 +312,20 @@ class VerificationTests(unittest.TestCase):
 
 class RetrievalMinimumTests(unittest.TestCase):
     def test_defaults_and_validation(self):
-        self.assertEqual(ChatRequest(query="q").top_k, 3)
+        self.assertEqual(ChatRequest(query="q").top_k, 5)
         for schema in (ChatRequest, RetrievalQueryRequest):
-            for count in (1, 2):
+            for count in (1, 2, 5, 20):
+                self.assertEqual(schema(query="q", top_k=count).top_k, count)
+            for count in (0, -1):
                 with self.assertRaises(ValidationError):
                     schema(query="q", top_k=count)
 
     def test_service_clamps_internal_calls_without_inventing_sources(self):
-        from app.services.retrieval_service import retrieve_project_chunks
-        with patch("app.services.retrieval_service.get_user_settings", return_value={}), \
-             patch("app.services.retrieval_service.hybrid_search_chunks", return_value=[]) as search:
+        from app.services.rag.retrieval_service import retrieve_project_chunks
+        with patch("app.services.rag.retrieval_service.get_user_settings", return_value={}), \
+             patch("app.services.rag.retrieval_service.hybrid_search_chunks", return_value=[]) as search:
             result = retrieve_project_chunks(1, 1, "q", top_k=1, mode="sparse")
-        self.assertEqual(search.call_args.kwargs["limit"], 3)
+        self.assertEqual(search.call_args.kwargs["limit"], 1)
         self.assertEqual(result.total_retrieved, 0)
 
 

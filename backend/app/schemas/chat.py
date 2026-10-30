@@ -1,6 +1,7 @@
 from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 from .verification import VerificationReport
+from .retrieval_grading import RetrievalGrade
 
 
 class ChatMessageItem(BaseModel):
@@ -11,7 +12,7 @@ class ChatMessageItem(BaseModel):
 class ChatRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=4000)
     history: Optional[List[ChatMessageItem]] = []
-    top_k: int = Field(default=3, ge=3, le=20)
+    top_k: int = Field(default=5, ge=1, le=20)
     mode: Literal["hybrid", "dense", "sparse"] = "hybrid"
 
 
@@ -51,3 +52,4 @@ class ChatResponse(BaseModel):
     answer_path: Optional[Literal["rag", "fulltext_direct", "fulltext_hierarchical", "agent"]] = None
     expert: Optional[Literal["basic", "academic", "requirement"]] = None
     verification: Optional[VerificationReport] = None
+    retrieval_grading: Optional[RetrievalGrade] = None

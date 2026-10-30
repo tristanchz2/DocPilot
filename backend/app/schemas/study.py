@@ -42,6 +42,7 @@ class StudyItemResponse(BaseModel):
     stats: StudyItemStats
     starred: bool = False
     mistake: bool = False
+    reviewed_at: Optional[datetime] = None
     verified: bool = False
     verification: str = ""
     created_at: datetime
@@ -92,3 +93,7 @@ class ConceptProgressResponse(BaseModel):
     correct: int
     mastery: Optional[float] = None
     last_attempt_at: Optional[datetime] = None
+
+
+class StudyReviewedRequest(BaseModel):
+    reviewed: bool = Field(strict=True)

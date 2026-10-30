@@ -3,7 +3,7 @@ from fastapi import APIRouter
 import psycopg
 import redis
 
-from ..services.storage_service import storage_service
+from ..services.documents.storage_service import storage_service
 
 router = APIRouter(prefix="/api", tags=["health"])
 

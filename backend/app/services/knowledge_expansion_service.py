@@ -3,8 +3,8 @@ import json
 
 from ..database import find_project_by_id, get_user_settings
 from ..core.document_chat import ModelLimits
-from .bounded_llm_service import bounded_chat
-from .summary_service import check_llm_configured
+from .llm.bounded_llm_service import bounded_chat
+from .documents.summary_service import check_llm_configured
 
 INSTRUCTION = """Provide an optional learning supplement to the user's question and answer.
 You may use your general knowledge beyond the project's uploaded documents.

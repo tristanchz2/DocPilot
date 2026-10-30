@@ -13,6 +13,28 @@ const reply = { answer: "A hash maps data.", sources: [], answer_path: "agent", 
     completeness_explanation: "Limited coverage.", unresolved: [], scope: "Project documents.",
     termination_reason: "decision", rounds: [], actions: [] } };
 const encode = (event: unknown) => new TextEncoder().encode(JSON.stringify(event) + "\n");
+
+it.each([
+  ["provider_timeout", "The verification model timed out."],
+  ["provider_http_error", "The verification provider rejected the request with an HTTP error."],
+  ["response_truncated", "The verification output reached its token limit before finishing."],
+  ["empty_response", "The verification model returned no review text."],
+  ["invalid_response_structure", "The verification model returned an unsupported or malformed response structure."],
+  ["invalid_model_response", "The verification output did not satisfy the required classification format."],
+  ["__proto__", "Verification could not finish."],
+])("explains verification failure %s without claiming a successful review", (code, message) => {
+  render(<AgentSteps live steps={[
+    { id: "verification-1", stage: "validation", status: "failed",
+      response: JSON.stringify({ error_code: code, error: "private provider detail" }) },
+    { id: "validate-sources", stage: "validation", status: "completed" },
+  ]} />);
+  expect(screen.getByText(`${message} The answer has not been verified.`)).toBeVisible();
+  expect(screen.getByText("Checking source access and versions")).toBeVisible();
+  expect(screen.getByText(/this does not assess answer correctness/)).toBeVisible();
+  expect(screen.queryByText("Checking the answer")).not.toBeInTheDocument();
+  expect(screen.queryByText(/private provider detail/)).not.toBeInTheDocument();
+});
+
 function response(body: ReadableStream<Uint8Array>) {
   return { ok: true, status: 200, headers: new Headers({ "content-type": "application/x-ndjson" }), body };
 }
@@ -80,6 +102,22 @@ it("shows concise stages without retrieved passages or tool payloads", async () 
   expect(screen.queryByRole("heading", { name: "Hash functions" })).not.toBeInTheDocument();
 });
 
+it("distinguishes tool decisions from answers and explains evidence limits safely", () => {
+  render(<AgentSteps live steps={[
+    { id: "model-1", stage: "model", status: "completed", response: "Requested tools: search_knowledge" },
+    { id: "model-2", stage: "model", status: "completed", response: "Evidence gathering complete. Preparing the final answer." },
+    { id: "tool-2", stage: "retrieval", status: "failed",
+      response: JSON.stringify({ error_code: "evidence_budget", error: "private provider payload" }) },
+  ]} />);
+  expect(screen.getByText("Choosing supporting material")).toBeVisible();
+  expect(screen.getByText("Additional evidence requested; the answer is still being prepared.")).toBeVisible();
+  expect(screen.getByText("Finishing source lookup")).toBeVisible();
+  expect(screen.getByText("Source lookup is complete. The answer will be written next.")).toBeVisible();
+  expect(screen.queryByText("Answer prepared for source checking.")).not.toBeInTheDocument();
+  expect(screen.getByText(/The evidence limit was reached/)).toBeVisible();
+  expect(screen.queryByText(/private provider payload/)).not.toBeInTheDocument();
+});
+
 it("shows one revision activity for its wrapper and nested model calls", () => {
   render(<AgentSteps live steps={[
     { id: "revision-1-model-1", stage: "model", status: "failed" },
@@ -87,6 +125,42 @@ it("shows one revision activity for its wrapper and nested model calls", () => {
   ]} />);
   expect(screen.getAllByText("Improving the answer · Revision 1")).toHaveLength(1);
   expect(screen.getAllByText("Failed")).toHaveLength(1);
+});
+
+it("shows query expansion separately from answer generation", () => {
+  const view = render(<AgentSteps live steps={[
+    { id: "query-expansion", stage: "model", status: "running" },
+  ]} />);
+  expect(screen.getByText("Preparing search terms...")).toBeVisible();
+  view.rerender(<AgentSteps live steps={[
+    { id: "query-expansion", stage: "model", status: "completed",
+      response: JSON.stringify({ outcome: "expanded", terms: ["object relational mapping"], private: "hidden prompt" }) },
+  ]} />);
+  expect(screen.getByText("Search terms added: object relational mapping")).toBeVisible();
+  expect(screen.queryByText("Answer prepared for source checking.")).not.toBeInTheDocument();
+  expect(screen.queryByText(/hidden prompt/)).not.toBeInTheDocument();
+});
+
+it.each(["fallback", "unchanged"])("shows original-question retrieval after expansion %s", (outcome) => {
+  render(<AgentSteps live steps={[
+    { id: "query-expansion", stage: "model", status: "completed", response: JSON.stringify({ outcome }) },
+  ]} />);
+  expect(screen.getByText("Using your original question for search.")).toBeVisible();
+  expect(screen.queryByText("Failed")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["sufficient", "Sufficient evidence"], ["partial", "Partial coverage"],
+  ["insufficient", "Insufficient evidence"], ["unavailable", "Assessment unavailable"],
+])("shows retrieval grading %s separately from answer verification", (coverage, label) => {
+  render(<AgentSteps live steps={[
+    { id: "retrieval-grade-1", stage: "validation", status: "completed",
+      response: JSON.stringify({ coverage, summary: "Evidence assessment.", private: "hidden passages" }) },
+  ]} />);
+  expect(screen.getByText("Assessing retrieved evidence")).toBeVisible();
+  expect(screen.getByText(`${label}: Evidence assessment.`)).toBeVisible();
+  expect(screen.queryByText(/hidden passages/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Verifying answer/)).not.toBeInTheDocument();
 });
 
 it("shows selected live results, review feedback and revision number", () => {
@@ -128,4 +202,53 @@ it("displays the final revised answer rather than the draft in progress events",
   const answer = await screen.findByRole("region", { name: "Answer" });
   expect(within(answer).getByText(finalAnswer)).toBeVisible();
   expect(within(answer).queryByText(draft)).not.toBeInTheDocument();
+});
+
+it.each([
+  ["Agent tool-call budget exhausted.", false],
+  ["Agent reached its reasoning-round limit. Narrow the request.", false],
+  ["LLM not configured: No LLM settings found.", true],
+  ["Configure the chat API key in Settings.", true],
+])("shows settings only for configuration errors: %s", async (detail, showSettings) => {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(url.endsWith("/chat")
+    ? response(new ReadableStream({ start(controller) {
+      controller.enqueue(encode({ type: "error", detail }));
+      controller.close();
+    } })) : { ok: true, status: 200, json: async () => [] })));
+  render(<ProjectPage user={makeUser()} project={makeProject()} onBack={() => undefined} onProjectUpdated={() => undefined} />);
+  await userEvent.type(screen.getByPlaceholderText("Ask your expert team..."), "Check contradictions{Enter}");
+  expect(await screen.findByText(detail)).toBeVisible();
+  const settings = screen.queryByRole("button", { name: "Configure LLM in Settings" });
+  if (showSettings) expect(settings).toBeVisible();
+  else expect(settings).not.toBeInTheDocument();
+});
+
+it("starts mistake review from Study once and preserves the chat draft", async () => {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const requests: { url: string; body: string }[] = [];
+  vi.stubGlobal("fetch", vi.fn((url: string, options?: RequestInit) => {
+    if (url.endsWith("/chat")) {
+      requests.push({ url, body: String(options?.body) });
+      return Promise.resolve(response(new ReadableStream({ start(stream) { controller = stream; } })));
+    }
+    return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+  }));
+  render(<ProjectPage user={makeUser()} project={makeProject()} onBack={() => undefined} onProjectUpdated={() => undefined} />);
+  const review = await screen.findByRole("button", { name: "Review mistakes" });
+  const input = screen.getByPlaceholderText("Ask your expert team...");
+  await userEvent.type(input, "My unfinished question");
+  await userEvent.click(review);
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0].url).toContain("/api/projects/1/chat");
+  expect(JSON.parse(requests[0].body).query).toContain("Flashcard, Quiz and Assessment mistakes");
+  expect(input).toHaveValue("My unfinished question");
+  expect(review).toBeDisabled();
+  await userEvent.click(review);
+  expect(requests).toHaveLength(1);
+  controller.enqueue(encode({ type: "result", data: reply }));
+  controller.close();
+  expect(await screen.findByText(reply.answer)).toBeVisible();
+  await waitFor(() => expect(review).toBeEnabled());
 });

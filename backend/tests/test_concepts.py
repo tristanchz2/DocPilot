@@ -7,8 +7,8 @@ import psycopg
 import pytest
 
 from app.database import find_concept, get_concept_chunks, list_project_concepts
-from app.services import concept_service
-from app.services.concept_service import (
+from app.services.academic import concept_service
+from app.services.academic.concept_service import (
     ConceptExtractionError,
     batch_chunks,
     extract_concepts,

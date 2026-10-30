@@ -5,8 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from ..database import find_project_by_id, get_user_settings
 from ..dependencies import current_user
 from ..schemas.chart import ChartRequest, ChartResponse, TableSummary
-from ..services.chart_service import NoTableError, build_chart
-from ..services.table_service import project_tables
+from ..services.visualization.chart_service import NoTableError, build_chart
+from ..services.visualization.table_service import project_tables
 
 logger = logging.getLogger(__name__)
 

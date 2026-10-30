@@ -145,6 +145,28 @@ You can verify the connection status under **Settings → Pre-processing** in th
 
 ---
 
+## Backend Service Organization
+
+`backend/app/services/` groups services by responsibility:
+
+| Package | Responsibility |
+| --- | --- |
+| `rag/` | Markdown chunking, embeddings, retrieval, and retrieval-augmented answers |
+| `academic/` | Concept extraction and trees, study items, assessments, and mistake reviews |
+| `requirements/` | Requirement extraction, links, rule matching, notes, wording checks, and Q&A |
+| `llm/` | Shared model clients, bounded/cancellable calls, JSON replies, and call tracing |
+| `documents/` | Original-file storage, full text, summaries, chat routing, and hierarchical reading |
+| `visualization/` | Table extraction and chart generation |
+| `preprocessing/` | File conversion and Markdown normalization |
+
+Cross-domain analysis orchestration (`analysis_service.py`), request progress
+(`agent_progress.py`), and general knowledge supplements
+(`knowledge_expansion_service.py`) remain at the service root.
+
+Import implementations from their owning package, for example
+`from app.services.rag.chunking_service import chunk_markdown_with_chonkie`.
+The existing function exports in `services/__init__.py` remain available.
+
 ## Useful Development Commands
 
 ```text

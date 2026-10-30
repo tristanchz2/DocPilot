@@ -1,6 +1,6 @@
 # Backend 全量技术文档：架构、逐文件实现与维护指南
 
-本文解释当前工作区的 `backend/`，包括 Basic / Academic LangGraph Agent、强制 RAG 与实时执行进度。聊天相关章节核对日期为 **2026-10-18**。阅读对象是需要理解、维护、答辩或继续开发本项目的开发者。
+本文解释当前工作区的 `backend/`，包括 Basic / Academic / Requirement LangGraph Agent、强制 RAG 与实时执行进度。原聊天章节核对于 **2026-10-18**；**2026-10-27** 对照当前源码补充第 13–16 章，说明完整执行链路、上下文管理和 Skill。原逐文件附录未全部重新生成，其统计不代表当前代码规模。阅读对象是需要理解、维护、答辩或继续开发本项目的开发者。
 
 文档覆盖应用代码、SQL、镜像与依赖配置、集成测试、离线测试和验证脚本，并补充本轮新增的 `agent_progress.py`。`__pycache__`、`.pytest_cache`、`.pyc` 等运行产物不作为源文件；实际 `.env` 中的配置值与密钥不在本文中复制。所有“当前实现”均以本次工作区源码为准，不能理解为线上系统的运行状态或质量保证。
 
@@ -20,6 +20,10 @@
 10. [测试与验证文件逐文件说明](#10-测试与验证文件逐文件说明)
 11. [配置、部署、排错与实现边界](#11-配置部署排错与实现边界)
 12. [源码自动提取附录](#12-源码自动提取附录)
+13. [LangGraph 与完整请求流程](#13-langgraph-与完整请求流程)
+14. [Context compaction 与预算管理](#14-context-compaction-与预算管理)
+15. [Academic Skill 的实际机制](#15-academic-skill-的实际机制)
+16. [维护与验证说明](#16-维护与验证说明)
 
 ## 1. 系统功能与技术选型
 
@@ -135,17 +139,17 @@ rrf_score = dense_weight / (rrf_k + dense_rank)
 
 ### 2.4 Agent 对话
 
-Basic / Academic 的共同流程是：路由确认项目 → runtime 根据数据库中的 `projects.expert` 选择专家 → 建立请求上下文和工具白名单 → 服务端强制执行 search_knowledge → 把检索 observation 交给模型 → 模型按需提出 tool calls → 后端严格校验参数并执行工具 → 得到最终回答 → 再验证来源没有失效。
+Basic / Academic / Requirement 的共同流程是：路由确认项目 → runtime 根据数据库中的 `projects.expert` 选择专家 → 建立请求上下文和工具白名单 → 可选 Query Expansion → 强制 search_knowledge → Grader 评估与有条件补检索 → 模型按需调用工具 → 生成回答 → 核验及有限返工 → 再验证来源。详细分层图见第 13 章。
 
 ```mermaid
 flowchart LR
-    START --> agent[agent: 模型推理]
+    START --> agent[agent: 评分、决策与回答]
     agent -->|存在 tool_calls| tools[tools: 校验并执行]
     tools --> agent
-    agent -->|最终文本| END
+    agent -->|无 tool_calls| END
 ```
 
-上图表示首轮检索之后的 LangGraph 循环。首轮检索在 runtime 中通过已有 execute_tools 强制执行，计入工具预算，使用当前 query、top_k、mode 和当前授权项目。检索失败或工具结果超预算会阻止首次模型调用；成功但无来源时继续执行，提示词要求说明证据不足。随后模型仍可列文档、补充检索、读片段，或使用 Academic 学习工具。Basic 与 Academic 共用同一个图，差异在指令和允许调用的工具。
+上图表示首轮检索之后的 LangGraph 循环。首轮检索在 runtime 中通过已有 execute_tools 强制执行，计入工具预算，使用当前 query、mode 和当前授权项目，初始调用固定 top_k=5。检索失败或工具结果超预算会阻止进入主图回答（此前可能已经调用 Expansion 模型）；成功但无来源时继续执行，提示词要求说明证据不足。随后模型仍可列文档、补充检索、读片段，或使用 Academic 学习工具。Basic、Academic 与 Requirement 共用同一个图，差异在指令和允许调用的工具。
 
 `ctx.sources` 按文档及 chunk 编号去重；再次读取相同原文不会清除已有检索分数。分数是 RRF 排名分，不是答案正确率。无检索评分的原文保留 null。前端全文和 Agent 回答均可展开 evidence，数值显示四位小数。
 
@@ -153,7 +157,7 @@ flowchart LR
 
 回答语言由当前问题决定（明确指定其他输出语言时除外），不跟随历史或检索材料语言。此规则通过提示词实现，尚无生成后的语言检测或翻译重试。前端用 react-markdown/remark-gfm 渲染正常 assistant 回答，来源仍由 SourcesAccordion 独立展示。执行记录保存在当前页面消息中，刷新后不恢复。
 
-`AGENTS_ENABLED` 默认开启；项目是 basic/academic 时进入 Agent。其他专家名称目前没有对应 Agent 定义，或开关关闭时，继续走原有项目问答路径。请求历史由客户端提交；当前图没有 checkpointer、持久化会话状态或长期记忆。
+`AGENTS_ENABLED` 默认开启；项目是 basic/academic/requirement 时进入 Agent。其他专家名称，或开关关闭时，继续走原有项目问答路径。请求历史由客户端提交；当前图没有 checkpointer、持久化会话状态或长期记忆。
 
 ### 2.5 全文与长文档回答
 
@@ -342,7 +346,7 @@ SSL context 优先遵守 `SSL_VERIFY`，再读取自定义 CA (`SSL_CERT_FILE` �
 
 级别由 `LOG_LEVEL` 决定，缺省 INFO；未显式设置且处于 pytest（`pytest` 已在 `sys.modules` 或存在 `PYTEST_CURRENT_TEST`）时降为 WARNING，保持测试输出安静。`LOG_FILE` 指定路径时会额外写文件（自动建目录）。同时把 httpx/urllib3/docker 等第三方 logger 压到 WARNING。
 
-它只负责把日志送出去，不负责采集调用次数；模型调用的逐条记录由 `services/llm_trace.py` 产生。
+它只负责把日志送出去，不负责采集调用次数；模型调用的逐条记录由 `services/llm/llm_trace.py` 产生。
 
 ## 5. HTTP 路由逐文件说明
 
@@ -382,7 +386,7 @@ SSL context 优先遵守 `SSL_VERIFY`，再读取自定义 CA (`SSL_CERT_FILE` �
 
 ### `backend/app/routers/chat.py`
 
-[源码](../backend/app/routers/chat.py)。项目聊天入口先查项目所有权、读取用户设置和请求历史。开启 Agents 且 expert 为 basic/academic 时，懒加载 runtime，通过 `execute_cancellable` 执行 Agent，并使用 Agent 总时间预算。关闭或不匹配时调用原 `execute_project_chat`；启用相应路由能力时也使用可取消包装。
+[源码](../backend/app/routers/chat.py)。项目聊天入口先查项目所有权、读取用户设置和请求历史。开启 Agents 且 expert 为 basic/academic/requirement 时，懒加载 runtime，通过 `execute_cancellable` 执行 Agent，并使用 Agent 总时间预算。关闭或不匹配时调用原 `execute_project_chat`；启用相应路由能力时也使用可取消包装。
 
 业务 RuntimeError 转 400，未知异常记录并返回受控错误。成功返回 `ChatResponse`，包含 answer、sources、model、provider，以及 answer_path/expert。这是一次完整 JSON 响应，不提供 SSE 或 WebSocket token 流。聊天历史从请求传入，没有数据库会话表。
 
@@ -615,7 +619,7 @@ OpenAI 路径解析 choices/message、finish_reason 和 tool_calls，要求 ID �
 
 [源码](../backend/app/agents/nodes.py)。`call_model` 检查授权与轮数，调用适配器，追加 assistant 消息并计轮数；`execute_tools` 按次序执行工具，每次检查授权和总工具次数，用参数模型验证 arguments，追加对应 tool message。
 
-未知工具和无效参数作为受控 observation 回给模型，让它在剩余预算内修正。业务执行失败会终止而非无条件循环。工具结果超过字节上限时返回缩小查询范围的错误，并恢复本次新增来源记录，避免没有真正交给模型的材料出现在最终来源中。
+未知工具和无效参数作为受控 observation 回给模型，让它在剩余预算内修正。业务执行失败会终止而非无条件循环。工具结果编码前先引用化重复原文；检索与片段读取超预算时尝试保留较少的完整片段，其他无法准入的结果返回 evidence_budget 并恢复新增来源。部分准入只保留实际接受的新来源，详见第 14 章。
 
 `next_step` 只根据最后消息是否含 tool_calls 决定 tools 或 END；业务专家差异不写在此处。
 
@@ -629,7 +633,7 @@ OpenAI 路径解析 choices/message、finish_reason 和 tool_calls，要求 ID �
 
 [源码](../backend/app/agents/runtime.py)。应用级入口 `execute_agent_chat` 校验项目/专家和模型配置，构建 ctx、专家系统消息、客户端历史及本次 query，设置模型 admission 上下文。先构造 initial_project_retrieval 调用并通过 execute_tools 执行 search_knowledge，确认结果无 error 后再编译并 invoke 图；模型不能跳过初始检索。
 
-客户端 history 中 system 被转为 user；后端专家系统消息保持唯一受控来源。图 recursion_limit 根据最大轮数设置，预算还有独立检查。结束后重新验证 sources，形成 answer_path=agent 的 ChatResponse；finally 恢复 ContextVar 并记录轮次/调用等计数，即使失败也清理请求状态。
+客户端 history 中 system 被转为 user；后端专家系统消息保持唯一受控来源。图 recursion_limit 根据最大轮数设置，预算还有独立检查。主图结束后执行 verify_answer（必要时进入无工具返工图），再重新验证 sources，形成包含 verification、retrieval_grading 且 answer_path=agent 的 ChatResponse；finally 恢复 ContextVar 并记录轮次/调用等计数，即使失败也清理请求状态。
 
 ## 8. 业务服务逐文件说明
 
@@ -652,89 +656,89 @@ execute_cancellable 回收 worker。认证及项目授权在流开始前检查�
 
 [源码](../backend/app/services/__init__.py)。重导出 Markdown 切块、chat/embedding 连接测试三个函数，供 main 兼容导入。它不是所有 service 的统一依赖容器；服务之间仍使用显式模块导入。
 
-### `backend/app/services/storage_service.py`
+### `backend/app/services/documents/storage_service.py`
 
-[源码](../backend/app/services/storage_service.py)。StorageService 提供 upload_file/download_file/delete_file/is_available，对外统一原文件操作，内部明确选择 `s3` 或 `local`。默认 S3，通过 boto3 SigV4 连接 endpoint；首次操作才建立客户端并检查/创建 bucket。
+[源码](../backend/app/services/documents/storage_service.py)。StorageService 提供 upload_file/download_file/delete_file/is_available，对外统一原文件操作，内部明确选择 `s3` 或 `local`。默认 S3，通过 boto3 SigV4 连接 endpoint；首次操作才建立客户端并检查/创建 bucket。
 
 S3 连接缓存和故障时间用 threading.Lock 保护；连接失败记 down 状态，15 秒内快速失败，之后允许重新建立连接。缺对象映射 FileNotFoundError，连接故障映射 StorageUnavailableError。S3 离线不会偷偷读写本地目录，避免同一 storage key 在两套存储中意义不同。
 
 本地路径先 resolve，再判断是否位于 local_dir 内，阻止 `../` 和绝对路径逃逸；写入通过 copyfileobj，读取返回完整 bytes，删除支持 missing_ok。模块末尾创建配置对象，但 S3 网络连接保持惰性。当前下载不是端到端流式传输，大文件会占用内存。
 
-### `backend/app/services/chunking_service.py`
+### `backend/app/services/rag/chunking_service.py`
 
-[源码](../backend/app/services/chunking_service.py)。入口 `chunk_markdown_with_chonkie` 先排除空文本，再建立 Chonkie RecursiveRules：Markdown 标题→空行→换行→句子分隔→空白。标题分隔符归下一块，尽量让标题与后文一起出现。
+[源码](../backend/app/services/rag/chunking_service.py)。入口 `chunk_markdown_with_chonkie` 先排除空文本，再建立 Chonkie RecursiveRules：Markdown 标题→空行→换行→句子分隔→空白。标题分隔符归下一块，尽量让标题与后文一起出现。
 
 优先 gpt2 tokenizer，初始化失败尝试 word，再失败使用 Chonkie 基础 RecursiveChunker。统一把库返回对象映射为 ChunkItem；缺索引时累计字符偏移，缺 token_count 时按空白词数估算。因此不同 tokenizer/回退条件可能得到不同块数，不能把此 token_count 当成所有模型一致的计费 token。
 
-### `backend/app/services/summary_service.py`
+### `backend/app/services/documents/summary_service.py`
 
-[源码](../backend/app/services/summary_service.py)。`check_llm_configured` 检查 provider/配置：在线兼容服务要求 key；Ollama 会用 `/api/tags` 检查服务与已安装模型。测试环境存在专用 shortcut，避免常规测试连接真实 Ollama。
+[源码](../backend/app/services/documents/summary_service.py)。`check_llm_configured` 检查 provider/配置：在线兼容服务要求 key；Ollama 会用 `/api/tags` 检查服务与已安装模型。测试环境存在专用 shortcut，避免常规测试连接真实 Ollama。
 
 `generate_document_summary` 对输入前 **4000 个字符**调用模型；OpenAI-compatible 用 chat/completions，Ollama 用 `/api/generate`。摘要用于文档显示与 Sparse 检索上下文，不代表对长文档所有内容的完整综述。空文档、缺配置、空模型响应或调用失败抛错，上传会记录对应失败。
 
 `_extractive_summary` 是提取标题/前段的辅助实现，并有测试，但当前正式生成函数不会在 LLM 失败时自动转它继续成功。阅读函数名和 docstring 时应以实际调用关系为准。
 
-### `backend/app/services/embedding_service.py`
+### `backend/app/services/rag/embedding_service.py`
 
-[源码](../backend/app/services/embedding_service.py)。`generate_single_embedding` 封装两种协议：Ollama 先试旧 `/api/embeddings` 的 prompt/embedding，再试 `/api/embed` 的 input/embeddings；在线模型用归一化 `/embeddings` 地址，读取 data[0].embedding。
+[源码](../backend/app/services/rag/embedding_service.py)。`generate_single_embedding` 封装两种协议：Ollama 先试旧 `/api/embeddings` 的 prompt/embedding，再试 `/api/embed` 的 input/embeddings；在线模型用归一化 `/embeddings` 地址，读取 data[0].embedding。
 
 `generate_embeddings_for_chunks` 按文本逐个同步调用，保持与 chunks 顺序对应，空文本和失败位置返回 None；没有批量向量请求或并发池。查询向量使用相同用户配置。失败允许进入关键词检索，所以文档 ready 不保证每块都存在 embedding。
 
 设置中的 embedding_dimension 并没有在此严格核验服务返回数组长度；更换模型也没有自动重建历史向量。维度不一致会影响向量 SQL，可能触发回退，不能把回退后的成功响应理解为向量工作正常。
 
-### `backend/app/services/retrieval_service.py`
+### `backend/app/services/rag/retrieval_service.py`
 
-[源码](../backend/app/services/retrieval_service.py)。读取用户设置、规范 query/mode、确定权重、按需生成查询向量，再调用 database.hybrid_search_chunks。dense 强制权重 1/0，sparse 为 0/1，未知 mode 归一为 hybrid；hybrid 对负权重做非负处理。
+[源码](../backend/app/services/rag/retrieval_service.py)。读取用户设置、规范 query/mode、确定权重、按需生成查询向量，再调用 database.hybrid_search_chunks。dense 强制权重 1/0，sparse 为 0/1，未知 mode 归一为 hybrid；hybrid 对负权重做非负处理。
 
 输出把 dense_rank/sparse_rank 映射为 dense_semantic/sparse_keyword，均不存在则为 fallback，保留实际返回的排名、距离、摘要与 RRF。供检索 API、旧 RAG 和 Agent search 工具复用。文档范围作为 document_ids 一直传到 SQL，不在拿到全局 Top-K 后补过滤。
 
-### `backend/app/services/rag_service.py`
+### `backend/app/services/rag/rag_service.py`
 
-[源码](../backend/app/services/rag_service.py)。旧 RAG 的完整实现：检索项目片段 → 组织含文件名和来源内容的上下文 → 追加历史及问题 → 根据用户 provider 调模型 → 返回回答和 ChatSourceItem。模型被要求基于给定资料回答，但引用正确性仍依赖模型输出。
+[源码](../backend/app/services/rag/rag_service.py)。旧 RAG 的完整实现：检索项目片段 → 组织含文件名和来源内容的上下文 → 追加历史及问题 → 根据用户 provider 调模型 → 返回回答和 ChatSourceItem。模型被要求基于给定资料回答，但引用正确性仍依赖模型输出。
 
 保留同步 urllib 的在线/Ollama 请求和测试环境替身；原普通路径只取有限历史，处于新可取消传输上下文时使用 bounded_chat。该服务仍是兼容回退的重要路径，不是引入 LangGraph 后删除的遗留死代码。
 
-### `backend/app/services/llm_service.py`
+### `backend/app/services/llm/llm_service.py`
 
-[源码](../backend/app/services/llm_service.py)。提供设置页的 test_embedding_connection、test_chat_connection，以及概念/练习等服务使用的 chat_complete。负责 provider 选择、URL 规范化、鉴权头、请求 JSON、响应文本提取及可理解的网络/格式错误。
+[源码](../backend/app/services/llm/llm_service.py)。提供设置页的 test_embedding_connection、test_chat_connection，以及概念/练习等服务使用的 chat_complete。负责 provider 选择、URL 规范化、鉴权头、请求 JSON、响应文本提取及可理解的网络/格式错误。
 
 Ollama chat 使用 `/api/chat`，在线模型使用兼容消息协议。它与 Agent model.py 的区别是：本服务的主要输出是普通文本，Agent 适配器必须保留原生 tool_calls 与完成原因。旧服务有各自超时，不等于全部经过新的单一请求预算。
 
 每次 `chat_complete` 都在 `app.llm` logger 上留一行请求和一行回复（型号、提示字符数、超时、耗时、回复字符数），失败时留 WARNING；HTTP 429 会额外把错误信息改写成“正在被限流”，提示减少并发或换更高配额的模型。日志本身不重试、不退避，只负责让问题可见。
 
-### `backend/app/services/llm_trace.py`
+### `backend/app/services/llm/llm_trace.py`
 
-[源码](../backend/app/services/llm_trace.py)。模型调用的统一打点：`log_request` / `log_reply` / `log_failure` 三件套，输出到 `app.llm`。这样一次文档上传能看出模型调用花在哪些阶段、每次多大、多久、哪一次被限流，而不是只看到最终的“处理失败”。
+[源码](../backend/app/services/llm/llm_trace.py)。模型调用的统一打点：`log_request` / `log_reply` / `log_failure` 三件套，输出到 `app.llm`。这样一次文档上传能看出模型调用花在哪些阶段、每次多大、多久、哪一次被限流，而不是只看到最终的“处理失败”。
 
 `call_context(label)` 用 ContextVar 给一段代码里的模型调用命名（例如 `requirement extraction p1/3`、`markdown normalization`），`ask_json` 在调用生成器时自动设置，因此重试也会带上 `retry` 后缀。自己拼 HTTP 请求、无法用上下文的服务（summary、rag）则显式传 `what=`。`name_or(fallback)` 在未设置上下文时给出一个更贴切的兜底名（如 `embeddings`）。
 
 它只记录，不改变任何调用行为、不收集指标、不落库。
 
-### `backend/app/services/llm_json.py`
+### `backend/app/services/llm/llm_json.py`
 
-[源码](../backend/app/services/llm_json.py)。`json_object` 从回复第一个 `{` 到最后一个 `}` 取对象并 JSON 解析，要求结果是 dict，允许模型在 JSON 外附少量说明；这不是任意 JSON 修复器。结构错误包装为 JsonReplyError。
+[源码](../backend/app/services/llm/llm_json.py)。`json_object` 从回复第一个 `{` 到最后一个 `}` 取对象并 JSON 解析，要求结果是 dict，允许模型在 JSON 外附少量说明；这不是任意 JSON 修复器。结构错误包装为 JsonReplyError。
 
 `ask_json` 调用生成器后执行提供的 parse 函数，仅 JsonReplyError 触发一次明确要求 JSON 的重试。网络错误、取消、预算耗尽等 RuntimeError 不会被当成格式错误反复重试。概念和练习复用这一机制，同时保留各自领域校验。
 
 调用前后用 `call_context` 标注阶段（`what` 加 `p{part}/{total}`），所以每次结构化抽取在日志里都能对应到具体阶段和分批位置，重试带 `retry` 后缀。
 
-### `backend/app/services/concept_service.py`
+### `backend/app/services/academic/concept_service.py`
 
-[源码](../backend/app/services/concept_service.py)。根据 chunk 原文生成概念，模型返回名称、简短描述和引用 chunk IDs。服务按输入字符量分批，限制输出数量与字段长度，过滤没有合法来源的概念，合并重复项，再为概念内容尝试生成向量。
+[源码](../backend/app/services/academic/concept_service.py)。根据 chunk 原文生成概念，模型返回名称、简短描述和引用 chunk IDs。服务按输入字符量分批，限制输出数量与字段长度，过滤没有合法来源的概念，合并重复项，再为概念内容尝试生成向量。
 
 `name_key` 使用 Unicode NFKC、casefold 和空白归一化，解决大小写、全角/半角及多余空格造成的重复。数据库以 `(project_id, name_key)` upsert，使两个文件提到同一概念时共享概念记录、各自建立来源链接。
 
 默认批次约 12000 字符，可由 CONCEPT_BATCH_CHARS 调整。模型 JSON 不合法有一次格式重试；不可用输出会使文档失败，用户可修配置后重试。概念不是在每次聊天时临时重新提取。
 
-### `backend/app/services/concept_tree_service.py`
+### `backend/app/services/academic/concept_tree_service.py`
 
-[源码](../backend/app/services/concept_tree_service.py)。把已有项目概念交给模型组织主题和父子关系。使用 Pydantic 递归节点模型与附加清理逻辑，只接受已知概念 ID，避免重复放置、无效层级或不受控深度；主题数量、名称和层级有上限。
+[源码](../backend/app/services/academic/concept_tree_service.py)。把已有项目概念交给模型组织主题和父子关系。使用 Pydantic 递归节点模型与附加清理逻辑，只接受已知概念 ID，避免重复放置、无效层级或不受控深度；主题数量、名称和层级有上限。
 
 生成结果经 `_place` 等逻辑转为可入库的结构，再调用 replace_concept_tree 事务替换主题/父节点/顺序。模型漏掉的概念保留在未排序区，不删除其来源或练习。自动调用由文档上传末尾协调，手动调用由 concepts router 提供。
 
-### `backend/app/services/study_service.py`
+### `backend/app/services/academic/study_service.py`
 
-[源码](../backend/app/services/study_service.py)。学习领域的核心模块，集中概念选择、来源收集、分批生成、JSON 解析、题目去重、来源核验、持久化包装、掌握度、答案隐藏和评分。
+[源码](../backend/app/services/academic/study_service.py)。学习领域的核心模块，集中概念选择、来源收集、分批生成、JSON 解析、题目去重、来源核验、持久化包装、掌握度、答案隐藏和评分。
 
 生成流程如下：
 
@@ -749,51 +753,51 @@ Ollama chat 使用 `/api/chat`，在线模型使用兼容消息协议。它与 A
 
 `public_payload` 去除普通 quiz 列表中的 answer/explanation；`grade` 根据 quiz 索引或 flashcard rating 判定；`mastery_score` 取最近 5 次正确率。生成数量最高 20，单次模型调用超时、字段长度、已有题目数量均有限制；Agent 草稿调用另受外层累计预算约束。普通学习 API 不能据此视为已有相同的请求级总 deadline。
 
-### `backend/app/services/review_service.py`
+### `backend/app/services/academic/review_service.py`
 
-[源码](../backend/app/services/review_service.py)。错题讲解服务先确认概念归属、至少存在错误作答，再读取总 attempts 与最近缓存。没有新作答且 force=False 时复用已有讲解，避免重复模型调用。
+[源码](../backend/app/services/academic/review_service.py)。错题讲解服务先确认概念归属、至少存在错误作答，再读取总 attempts 与最近缓存。没有新作答且 force=False 时复用已有讲解，避免重复模型调用。
 
 构造提示时最多取 12 条错误记录、6 个原文片段，每片段最多 1500 字符；Quiz 展示选错/正确选项文字，Flashcard 展示自评。调用 chat_complete 后拒绝空响应，最多存 2000 字符，记录 based_on 和 wrong_count。基于错误模式解释，不会自动更改掌握度或题目答案。
 
-### `backend/app/services/fulltext_service.py`
+### `backend/app/services/documents/fulltext_service.py`
 
-[源码](../backend/app/services/fulltext_service.py)。把预处理得到的完整规范化 Markdown 作为独立事实保存。`save_fulltext` 生成 UUID 版本、UTF-8 SHA-256，并 upsert 文本、工具、notes/completeness，同时清空旧 source_ranges。
+[源码](../backend/app/services/documents/fulltext_service.py)。把预处理得到的完整规范化 Markdown 作为独立事实保存。`save_fulltext` 生成 UUID 版本、UTF-8 SHA-256，并 upsert 文本、工具、notes/completeness，同时清空旧 source_ranges。
 
 `locate_chunks` 从游标开始精确搜索每块文本，重复文本也按顺序定位；找不到或空 chunk 直接失败，不能信任切分器估计偏移。`save_ranges` 带 version 条件更新，防止把旧切分结果写到新版本全文。
 
 `get_fulltext` 联表限制用户/项目/文档；`validate_fulltext` 检查 ready/completed、complete、非空、哈希、块数、索引、范围顺序及 `markdown[start:end] == chunk.content`。范围是 Python 字符偏移，不是 UTF-8 字节，也不是 PDF 页坐标；chunks 之间可以有空隙，不表示范围覆盖了所有 Markdown 字符。
 
-### `backend/app/services/document_chat_service.py`
+### `backend/app/services/documents/document_chat_service.py`
 
-[源码](../backend/app/services/document_chat_service.py)。现有非 Agent 问答路由器，同时被 analyze_document 工具复用。根据开关决定直接 legacy RAG，或调用模型判断问题意图、范围及目标文档，再进入局部检索、全文直接回答、层次分析或澄清。
+[源码](../backend/app/services/documents/document_chat_service.py)。现有非 Agent 问答路由器，同时被 analyze_document 工具复用。根据开关决定直接 legacy RAG，或调用模型判断问题意图、范围及目标文档，再进入局部检索、全文直接回答、层次分析或澄清。
 
 `parse_route` 严格检查 JSON 键和 ID 类型，拒绝 bool 假整数、额外键或无效枚举。授权函数要求文档属于当前用户和项目且处理完成。模型配置缺失、全文记录不存在、转换不完整、范围不明等情况各有受控处理，不能把局部 RAG 隐藏为完整分析。
 
 全文提示适合上下文时直接回答，否则只让适合概述/分析的问题进入 hierarchy；完整枚举及不明确多文件需求可能要求缩小范围。回答前重新读取全文版本/哈希和来源；JobBudget 覆盖该处理过程。Agent analyze 工具进一步要求返回路径必须为 fulltext_direct 或 fulltext_hierarchical。
 
-### `backend/app/services/document_structure_service.py`
+### `backend/app/services/documents/document_structure_service.py`
 
-[源码](../backend/app/services/document_structure_service.py)。为长文档划分连续原文范围，优先标题、段落、代码围栏、行等结构边界，必要时细化到字符，并结合传入的 fits predicate 判断当前组能否进入模型上下文。
+[源码](../backend/app/services/documents/document_structure_service.py)。为长文档划分连续原文范围，优先标题、段落、代码围栏、行等结构边界，必要时细化到字符，并结合传入的 fits predicate 判断当前组能否进入模型上下文。
 
 与普通检索切块不同，它需要从头到尾保留顺序与覆盖，包括空白及尾部内容，不能因为某部分不相关而静默省略。无法在最大组数/输入容量内完整划分时明确失败。返回的范围用于层次计划，而非替换 document_chunks 数据库。
 
-### `backend/app/services/hierarchical_document_service.py`
+### `backend/app/services/documents/hierarchical_document_service.py`
 
-[源码](../backend/app/services/hierarchical_document_service.py)。Node 记录笔记及对应原文区间，Plan 记录原始分组、合并宽度及最坏情况下的调用/输入/输出预算。`plan_hierarchy` 在实际发模型请求前估算完整流程，超预算立即拒绝。
+[源码](../backend/app/services/documents/hierarchical_document_service.py)。Node 记录笔记及对应原文区间，Plan 记录原始分组、合并宽度及最坏情况下的调用/输入/输出预算。`plan_hierarchy` 在实际发模型请求前估算完整流程，超预算立即拒绝。
 
 `answer_hierarchy` 为每个连续组生成与 query 相关的笔记，按顺序打包相邻节点递归合并，再用全部最终笔记形成回答；单节点不需要无意义合并。checked_note 限制空值、字节和压缩条件，JobBudget 为最终回答预留时间，并在阶段间调用 validate 检查文档没有改变。
 
 `selected_readback` 只对用户问题中真实出现的引号字符串做有限原文窗口回读，最多 3 个、周围约 256 字符；不接受模型凭空生成的任意回读查询。即使覆盖全部输入范围，笔记仍是摘要，不保证每一项事实保留，因此适用范围和拒绝路径都属于设计的一部分。
 
-### `backend/app/services/bounded_llm_service.py`
+### `backend/app/services/llm/bounded_llm_service.py`
 
-[源码](../backend/app/services/bounded_llm_service.py)。统一有限上下文、输出预留、请求超时、响应容量和正常结束检查。bounded_chat 先检查 fits_budget 和当前 hierarchy 任务预算；存在 CURRENT_TRANSPORT 时通过可取消传输执行，否则走同步 urllib 实现。
+[源码](../backend/app/services/llm/bounded_llm_service.py)。统一有限上下文、输出预留、请求超时、响应容量和正常结束检查。bounded_chat 先检查 fits_budget 和当前 hierarchy 任务预算；存在 CURRENT_TRANSPORT 时通过可取消传输执行，否则走同步 urllib 实现。
 
 同步路径用 semaphore 限制并发，等待和读响应受期限约束，返回体最大 2 MiB；协议响应必须正常完成，空文本、截断、错误结构抛错。不为了“总能返回”而接受不完整答案。它处理普通文本生成，Agent 工具协议解析仍在 agents/model.py。
 
-### `backend/app/services/cancellable_chat_service.py`
+### `backend/app/services/llm/cancellable_chat_service.py`
 
-[源码](../backend/app/services/cancellable_chat_service.py)。把同步图/业务代码与异步 HTTP 请求、客户端断开连接和数据库取消衔接起来，是请求生命周期控制中心。
+[源码](../backend/app/services/llm/cancellable_chat_service.py)。把同步图/业务代码与异步 HTTP 请求、客户端断开连接和数据库取消衔接起来，是请求生命周期控制中心。
 
 `execute_cancellable` 用 asyncio.to_thread 执行业务 worker，同时观察 request disconnect 和总时间。RequestTransport 在工作线程通过 run_coroutine_threadsafe 把 HTTP 请求提交回事件循环；底层 httpx 禁止重定向、分块读取并限制 2 MiB，超时覆盖排队、响应头和响应体。内部流式读用于控制内存与取消，不等于对外 token streaming。
 
@@ -1218,18 +1222,18 @@ python -m pytest
 | [backend/app/schemas/study.py](../backend/app/schemas/study.py) | 94 | — |
 | [backend/app/services/__init__.py](../backend/app/services/__init__.py) | 8 | — |
 | [backend/app/services/agent_progress.py](../backend/app/services/agent_progress.py) | 77 | — |
-| [backend/app/services/bounded_llm_service.py](../backend/app/services/bounded_llm_service.py) | 111 | — |
-| [backend/app/services/cancellable_chat_service.py](../backend/app/services/cancellable_chat_service.py) | 191 | — |
-| [backend/app/services/chunking_service.py](../backend/app/services/chunking_service.py) | 61 | — |
-| [backend/app/services/concept_service.py](../backend/app/services/concept_service.py) | 141 | — |
-| [backend/app/services/concept_tree_service.py](../backend/app/services/concept_tree_service.py) | 134 | — |
-| [backend/app/services/document_chat_service.py](../backend/app/services/document_chat_service.py) | 184 | — |
-| [backend/app/services/document_structure_service.py](../backend/app/services/document_structure_service.py) | 62 | — |
-| [backend/app/services/embedding_service.py](../backend/app/services/embedding_service.py) | 132 | — |
-| [backend/app/services/fulltext_service.py](../backend/app/services/fulltext_service.py) | 91 | — |
-| [backend/app/services/hierarchical_document_service.py](../backend/app/services/hierarchical_document_service.py) | 172 | — |
-| [backend/app/services/llm_json.py](../backend/app/services/llm_json.py) | 51 | — |
-| [backend/app/services/llm_service.py](../backend/app/services/llm_service.py) | 370 | 2 |
+| [backend/app/services/llm/bounded_llm_service.py](../backend/app/services/llm/bounded_llm_service.py) | 111 | — |
+| [backend/app/services/llm/cancellable_chat_service.py](../backend/app/services/llm/cancellable_chat_service.py) | 191 | — |
+| [backend/app/services/rag/chunking_service.py](../backend/app/services/rag/chunking_service.py) | 61 | — |
+| [backend/app/services/academic/concept_service.py](../backend/app/services/academic/concept_service.py) | 141 | — |
+| [backend/app/services/academic/concept_tree_service.py](../backend/app/services/academic/concept_tree_service.py) | 134 | — |
+| [backend/app/services/documents/document_chat_service.py](../backend/app/services/documents/document_chat_service.py) | 184 | — |
+| [backend/app/services/documents/document_structure_service.py](../backend/app/services/documents/document_structure_service.py) | 62 | — |
+| [backend/app/services/rag/embedding_service.py](../backend/app/services/rag/embedding_service.py) | 132 | — |
+| [backend/app/services/documents/fulltext_service.py](../backend/app/services/documents/fulltext_service.py) | 91 | — |
+| [backend/app/services/documents/hierarchical_document_service.py](../backend/app/services/documents/hierarchical_document_service.py) | 172 | — |
+| [backend/app/services/llm/llm_json.py](../backend/app/services/llm/llm_json.py) | 51 | — |
+| [backend/app/services/llm/llm_service.py](../backend/app/services/llm/llm_service.py) | 370 | 2 |
 | [backend/app/services/preprocessing/__init__.py](../backend/app/services/preprocessing/__init__.py) | 18 | — |
 | [backend/app/services/preprocessing/base.py](../backend/app/services/preprocessing/base.py) | 47 | — |
 | [backend/app/services/preprocessing/docling.py](../backend/app/services/preprocessing/docling.py) | 179 | — |
@@ -1238,12 +1242,12 @@ python -m pytest
 | [backend/app/services/preprocessing/original_markdown.py](../backend/app/services/preprocessing/original_markdown.py) | 14 | — |
 | [backend/app/services/preprocessing/registry.py](../backend/app/services/preprocessing/registry.py) | 52 | — |
 | [backend/app/services/preprocessing/service.py](../backend/app/services/preprocessing/service.py) | 57 | — |
-| [backend/app/services/rag_service.py](../backend/app/services/rag_service.py) | 208 | — |
-| [backend/app/services/retrieval_service.py](../backend/app/services/retrieval_service.py) | 100 | — |
-| [backend/app/services/review_service.py](../backend/app/services/review_service.py) | 81 | — |
-| [backend/app/services/storage_service.py](../backend/app/services/storage_service.py) | 167 | — |
-| [backend/app/services/study_service.py](../backend/app/services/study_service.py) | 431 | — |
-| [backend/app/services/summary_service.py](../backend/app/services/summary_service.py) | 199 | — |
+| [backend/app/services/rag/rag_service.py](../backend/app/services/rag/rag_service.py) | 208 | — |
+| [backend/app/services/rag/retrieval_service.py](../backend/app/services/rag/retrieval_service.py) | 100 | — |
+| [backend/app/services/academic/review_service.py](../backend/app/services/academic/review_service.py) | 81 | — |
+| [backend/app/services/documents/storage_service.py](../backend/app/services/documents/storage_service.py) | 167 | — |
+| [backend/app/services/academic/study_service.py](../backend/app/services/academic/study_service.py) | 431 | — |
+| [backend/app/services/documents/summary_service.py](../backend/app/services/documents/summary_service.py) | 199 | — |
 | [backend/database/init.sql](../backend/database/init.sql) | 234 | — |
 | [backend/pytest.ini](../backend/pytest.ini) | 4 | — |
 | [backend/requirements-dev.txt](../backend/requirements-dev.txt) | 2 | — |
@@ -2763,139 +2767,139 @@ CREATE TABLE IF NOT EXISTS document_fulltexts (
 </details>
 
 <details>
-<summary>backend/app/services/bounded_llm_service.py</summary>
+<summary>backend/app/services/llm/bounded_llm_service.py</summary>
 
-- [_sync_bounded_chat](../backend/app/services/bounded_llm_service.py#L20)：`_sync_bounded_chat(messages: list[dict], settings: dict, limits: ModelLimits) -> str`
-- [bounded_chat](../backend/app/services/bounded_llm_service.py#L102)：`bounded_chat(messages: list[dict], settings: dict, limits: ModelLimits) -> str`
-
-</details>
-
-<details>
-<summary>backend/app/services/cancellable_chat_service.py</summary>
-
-- [request_parts](../backend/app/services/cancellable_chat_service.py#L22)：`request_parts(messages, settings, limits)`
-- [completion](../backend/app/services/cancellable_chat_service.py#L44)：`completion(payload, provider)`
-- [async_bounded_chat](../backend/app/services/cancellable_chat_service.py#L59)：`async_bounded_chat(messages, settings, limits, tools=None)`（async）
-- 类 [RequestTransport](../backend/app/services/cancellable_chat_service.py#L100)，父类：`object`。
-- [RequestTransport.__init__](../backend/app/services/cancellable_chat_service.py#L101)：`RequestTransport.__init__(self, loop)`
-- [RequestTransport.run](../backend/app/services/cancellable_chat_service.py#L109)：`RequestTransport.run(self, messages, settings, limits, tools=None)`（async）
-- [RequestTransport.call](../backend/app/services/cancellable_chat_service.py#L121)：`RequestTransport.call(self, messages, settings, limits, tools=None)`
-- [RequestTransport.register_connection](../backend/app/services/cancellable_chat_service.py#L138)：`RequestTransport.register_connection(self, connection)`
-- [RequestTransport.stop](../backend/app/services/cancellable_chat_service.py#L145)：`RequestTransport.stop(self)`（async）
-- [execute_cancellable](../backend/app/services/cancellable_chat_service.py#L165)：`execute_cancellable(operation, disconnected, timeout=180)`（async）
+- [_sync_bounded_chat](../backend/app/services/llm/bounded_llm_service.py#L20)：`_sync_bounded_chat(messages: list[dict], settings: dict, limits: ModelLimits) -> str`
+- [bounded_chat](../backend/app/services/llm/bounded_llm_service.py#L102)：`bounded_chat(messages: list[dict], settings: dict, limits: ModelLimits) -> str`
 
 </details>
 
 <details>
-<summary>backend/app/services/chunking_service.py</summary>
+<summary>backend/app/services/llm/cancellable_chat_service.py</summary>
 
-- [chunk_markdown_with_chonkie](../backend/app/services/chunking_service.py#L7)：`chunk_markdown_with_chonkie(content: str, chunk_size: int=512) -> list[ChunkItem]`
-
-</details>
-
-<details>
-<summary>backend/app/services/concept_service.py</summary>
-
-- 类 [ConceptExtractionError](../backend/app/services/concept_service.py#L33)，父类：`JsonReplyError`。
-- 类 [ConceptItem](../backend/app/services/concept_service.py#L37)，父类：`BaseModel`。
-- 类 [ConceptReply](../backend/app/services/concept_service.py#L43)，父类：`BaseModel`。
-- 类 [ExtractedConcept](../backend/app/services/concept_service.py#L48)，父类：`object`。
-- [ExtractedConcept.key](../backend/app/services/concept_service.py#L54)：`ExtractedConcept.key(self) -> str`
-- [name_key](../backend/app/services/concept_service.py#L58)：`name_key(name: str) -> str`
-- [batch_chunks](../backend/app/services/concept_service.py#L62)：`batch_chunks(texts: list[str], budget: int \| None=None) -> list[list[int]]`
-- [build_prompt](../backend/app/services/concept_service.py#L78)：`build_prompt(texts: list[str], indices: list[int]) -> str`
-- [parse_reply](../backend/app/services/concept_service.py#L83)：`parse_reply(reply: str, allowed: set[int]) -> list[ExtractedConcept]`
-- [extract_concepts](../backend/app/services/concept_service.py#L108)：`extract_concepts(texts: list[str], user_settings: dict \| None, complete=None) -> list[ExtractedConcept]`
-- [embed_concepts](../backend/app/services/concept_service.py#L139)：`embed_concepts(concepts: list[ExtractedConcept], user_settings: dict \| None) -> list[list[float] \| None]`
+- [request_parts](../backend/app/services/llm/cancellable_chat_service.py#L22)：`request_parts(messages, settings, limits)`
+- [completion](../backend/app/services/llm/cancellable_chat_service.py#L44)：`completion(payload, provider)`
+- [async_bounded_chat](../backend/app/services/llm/cancellable_chat_service.py#L59)：`async_bounded_chat(messages, settings, limits, tools=None)`（async）
+- 类 [RequestTransport](../backend/app/services/llm/cancellable_chat_service.py#L100)，父类：`object`。
+- [RequestTransport.__init__](../backend/app/services/llm/cancellable_chat_service.py#L101)：`RequestTransport.__init__(self, loop)`
+- [RequestTransport.run](../backend/app/services/llm/cancellable_chat_service.py#L109)：`RequestTransport.run(self, messages, settings, limits, tools=None)`（async）
+- [RequestTransport.call](../backend/app/services/llm/cancellable_chat_service.py#L121)：`RequestTransport.call(self, messages, settings, limits, tools=None)`
+- [RequestTransport.register_connection](../backend/app/services/llm/cancellable_chat_service.py#L138)：`RequestTransport.register_connection(self, connection)`
+- [RequestTransport.stop](../backend/app/services/llm/cancellable_chat_service.py#L145)：`RequestTransport.stop(self)`（async）
+- [execute_cancellable](../backend/app/services/llm/cancellable_chat_service.py#L165)：`execute_cancellable(operation, disconnected, timeout=180)`（async）
 
 </details>
 
 <details>
-<summary>backend/app/services/concept_tree_service.py</summary>
+<summary>backend/app/services/rag/chunking_service.py</summary>
 
-- 类 [ConceptTreeError](../backend/app/services/concept_tree_service.py#L25)，父类：`JsonReplyError`。
-- 类 [TreeNodeItem](../backend/app/services/concept_tree_service.py#L29)，父类：`BaseModel`。
-- 类 [TopicItem](../backend/app/services/concept_tree_service.py#L34)，父类：`BaseModel`。
-- 类 [TreeReply](../backend/app/services/concept_tree_service.py#L39)，父类：`BaseModel`。
-- 类 [TopicPlan](../backend/app/services/concept_tree_service.py#L44)，父类：`object`。
-- [build_prompt](../backend/app/services/concept_tree_service.py#L49)：`build_prompt(concepts: list[dict]) -> str`
-- [parse_reply](../backend/app/services/concept_tree_service.py#L59)：`parse_reply(reply: str, known: set[int]) -> list[TopicPlan]`
-- [_place](../backend/app/services/concept_tree_service.py#L82)：`_place(node: TreeNodeItem, parent_id: int \| None, depth: int, known: set[int], placed: set[int], plan: TopicPlan) -> None`
-- [_number](../backend/app/services/concept_tree_service.py#L94)：`_number(placements: list[dict]) -> None`
-- [organise_concepts](../backend/app/services/concept_tree_service.py#L101)：`organise_concepts(project_id: int, user_id: int, user_settings: dict \| None, complete=None) -> dict`
+- [chunk_markdown_with_chonkie](../backend/app/services/rag/chunking_service.py#L7)：`chunk_markdown_with_chonkie(content: str, chunk_size: int=512) -> list[ChunkItem]`
 
 </details>
 
 <details>
-<summary>backend/app/services/document_chat_service.py</summary>
+<summary>backend/app/services/academic/concept_service.py</summary>
 
-- [_response](../backend/app/services/document_chat_service.py#L27)：`_response(answer: str, settings: dict, sources=None, answer_path=None) -> ChatResponse`
-- [parse_route](../backend/app/services/document_chat_service.py#L33)：`parse_route(text: str) -> dict`
-- [_authorized_documents](../backend/app/services/document_chat_service.py#L53)：`_authorized_documents(ids: list[int], project_id: int, user_id: int) -> None`
-- [_execute_project_chat](../backend/app/services/document_chat_service.py#L62)：`_execute_project_chat(project_id: int, user_id: int, query: str, history=None, top_k: int=4, mode: str='hybrid') -> ChatResponse`
-- [execute_project_chat](../backend/app/services/document_chat_service.py#L162)：`execute_project_chat(project_id: int, user_id: int, query: str, history=None, top_k: int=4, mode: str='hybrid') -> ChatResponse`
-
-</details>
-
-<details>
-<summary>backend/app/services/document_structure_service.py</summary>
-
-- 类 [SourceRange](../backend/app/services/document_structure_service.py#L7)，父类：`object`。
-- [structure_boundaries](../backend/app/services/document_structure_service.py#L12)：`structure_boundaries(markdown)`
-- [group_markdown](../backend/app/services/document_structure_service.py#L32)：`group_markdown(markdown, fits, max_groups)`
+- 类 [ConceptExtractionError](../backend/app/services/academic/concept_service.py#L33)，父类：`JsonReplyError`。
+- 类 [ConceptItem](../backend/app/services/academic/concept_service.py#L37)，父类：`BaseModel`。
+- 类 [ConceptReply](../backend/app/services/academic/concept_service.py#L43)，父类：`BaseModel`。
+- 类 [ExtractedConcept](../backend/app/services/academic/concept_service.py#L48)，父类：`object`。
+- [ExtractedConcept.key](../backend/app/services/academic/concept_service.py#L54)：`ExtractedConcept.key(self) -> str`
+- [name_key](../backend/app/services/academic/concept_service.py#L58)：`name_key(name: str) -> str`
+- [batch_chunks](../backend/app/services/academic/concept_service.py#L62)：`batch_chunks(texts: list[str], budget: int \| None=None) -> list[list[int]]`
+- [build_prompt](../backend/app/services/academic/concept_service.py#L78)：`build_prompt(texts: list[str], indices: list[int]) -> str`
+- [parse_reply](../backend/app/services/academic/concept_service.py#L83)：`parse_reply(reply: str, allowed: set[int]) -> list[ExtractedConcept]`
+- [extract_concepts](../backend/app/services/academic/concept_service.py#L108)：`extract_concepts(texts: list[str], user_settings: dict \| None, complete=None) -> list[ExtractedConcept]`
+- [embed_concepts](../backend/app/services/academic/concept_service.py#L139)：`embed_concepts(concepts: list[ExtractedConcept], user_settings: dict \| None) -> list[list[float] \| None]`
 
 </details>
 
 <details>
-<summary>backend/app/services/embedding_service.py</summary>
+<summary>backend/app/services/academic/concept_tree_service.py</summary>
 
-- [generate_single_embedding](../backend/app/services/embedding_service.py#L13)：`generate_single_embedding(text: str, provider: str, base_url: str, model: str, api_key: str='') -> Optional[List[float]]`
-- [generate_embeddings_for_chunks](../backend/app/services/embedding_service.py#L71)：`generate_embeddings_for_chunks(texts: List[str], user_settings: Optional[dict]=None) -> List[Optional[List[float]]]`
-- [generate_query_embedding](../backend/app/services/embedding_service.py#L107)：`generate_query_embedding(query: str, user_settings: Optional[dict]=None) -> Optional[List[float]]`
-
-</details>
-
-<details>
-<summary>backend/app/services/fulltext_service.py</summary>
-
-- [content_hash](../backend/app/services/fulltext_service.py#L12)：`content_hash(markdown: str) -> str`
-- [save_fulltext](../backend/app/services/fulltext_service.py#L16)：`save_fulltext(document_id: int, result) -> str`
-- [locate_chunks](../backend/app/services/fulltext_service.py#L34)：`locate_chunks(markdown: str, chunks) -> list[dict]`
-- [save_ranges](../backend/app/services/fulltext_service.py#L48)：`save_ranges(document_id: int, version: str, ranges: list[dict]) -> None`
-- [get_fulltext](../backend/app/services/fulltext_service.py#L59)：`get_fulltext(document_id: int, project_id: int, user_id: int) -> dict \| None`
-- [validate_fulltext](../backend/app/services/fulltext_service.py#L71)：`validate_fulltext(record: dict, chunks: list[dict]) -> None`
+- 类 [ConceptTreeError](../backend/app/services/academic/concept_tree_service.py#L25)，父类：`JsonReplyError`。
+- 类 [TreeNodeItem](../backend/app/services/academic/concept_tree_service.py#L29)，父类：`BaseModel`。
+- 类 [TopicItem](../backend/app/services/academic/concept_tree_service.py#L34)，父类：`BaseModel`。
+- 类 [TreeReply](../backend/app/services/academic/concept_tree_service.py#L39)，父类：`BaseModel`。
+- 类 [TopicPlan](../backend/app/services/academic/concept_tree_service.py#L44)，父类：`object`。
+- [build_prompt](../backend/app/services/academic/concept_tree_service.py#L49)：`build_prompt(concepts: list[dict]) -> str`
+- [parse_reply](../backend/app/services/academic/concept_tree_service.py#L59)：`parse_reply(reply: str, known: set[int]) -> list[TopicPlan]`
+- [_place](../backend/app/services/academic/concept_tree_service.py#L82)：`_place(node: TreeNodeItem, parent_id: int \| None, depth: int, known: set[int], placed: set[int], plan: TopicPlan) -> None`
+- [_number](../backend/app/services/academic/concept_tree_service.py#L94)：`_number(placements: list[dict]) -> None`
+- [organise_concepts](../backend/app/services/academic/concept_tree_service.py#L101)：`organise_concepts(project_id: int, user_id: int, user_settings: dict \| None, complete=None) -> dict`
 
 </details>
 
 <details>
-<summary>backend/app/services/hierarchical_document_service.py</summary>
+<summary>backend/app/services/documents/document_chat_service.py</summary>
 
-- 类 [Node](../backend/app/services/hierarchical_document_service.py#L13)，父类：`object`。
-- 类 [Plan](../backend/app/services/hierarchical_document_service.py#L21)，父类：`object`。
-- [messages](../backend/app/services/hierarchical_document_service.py#L29)：`messages(stage, query, history, filename, content)`
-- [pack_nodes](../backend/app/services/hierarchical_document_service.py#L46)：`pack_nodes(nodes, build, limits)`
-- [plan_hierarchy](../backend/app/services/hierarchical_document_service.py#L64)：`plan_hierarchy(markdown, query, history, filename, limits, config)`
-- [selected_readback](../backend/app/services/hierarchical_document_service.py#L91)：`selected_readback(markdown, query)`
-- [checked_note](../backend/app/services/hierarchical_document_service.py#L104)：`checked_note(content, config)`
-- [answer_hierarchy](../backend/app/services/hierarchical_document_service.py#L112)：`answer_hierarchy(record, query, history, settings, limits, validate)`
+- [_response](../backend/app/services/documents/document_chat_service.py#L27)：`_response(answer: str, settings: dict, sources=None, answer_path=None) -> ChatResponse`
+- [parse_route](../backend/app/services/documents/document_chat_service.py#L33)：`parse_route(text: str) -> dict`
+- [_authorized_documents](../backend/app/services/documents/document_chat_service.py#L53)：`_authorized_documents(ids: list[int], project_id: int, user_id: int) -> None`
+- [_execute_project_chat](../backend/app/services/documents/document_chat_service.py#L62)：`_execute_project_chat(project_id: int, user_id: int, query: str, history=None, top_k: int=4, mode: str='hybrid') -> ChatResponse`
+- [execute_project_chat](../backend/app/services/documents/document_chat_service.py#L162)：`execute_project_chat(project_id: int, user_id: int, query: str, history=None, top_k: int=4, mode: str='hybrid') -> ChatResponse`
 
 </details>
 
 <details>
-<summary>backend/app/services/llm_json.py</summary>
+<summary>backend/app/services/documents/document_structure_service.py</summary>
 
-- 类 [JsonReplyError](../backend/app/services/llm_json.py#L12)，父类：`RuntimeError`。
-- [json_object](../backend/app/services/llm_json.py#L16)：`json_object(reply: str) -> dict`
-- [ask_json](../backend/app/services/llm_json.py#L29)：`ask_json(system: str, prompt: str, user_settings: dict \| None, parse: Callable[[str], T], *, complete: Callable, timeout: float, part: int, total: int, what: str) -> T`
+- 类 [SourceRange](../backend/app/services/documents/document_structure_service.py#L7)，父类：`object`。
+- [structure_boundaries](../backend/app/services/documents/document_structure_service.py#L12)：`structure_boundaries(markdown)`
+- [group_markdown](../backend/app/services/documents/document_structure_service.py#L32)：`group_markdown(markdown, fits, max_groups)`
 
 </details>
 
 <details>
-<summary>backend/app/services/llm_service.py</summary>
+<summary>backend/app/services/rag/embedding_service.py</summary>
 
-- [test_embedding_connection](../backend/app/services/llm_service.py#L12)：`test_embedding_connection(payload: TestEmbeddingRequest) -> dict`
-- [test_chat_connection](../backend/app/services/llm_service.py#L223)：`test_chat_connection(payload: TestChatRequest) -> dict`
-- [chat_complete](../backend/app/services/llm_service.py#L324)：`chat_complete(system: str, user: str, user_settings: dict \| None, timeout: float=180) -> str`
+- [generate_single_embedding](../backend/app/services/rag/embedding_service.py#L13)：`generate_single_embedding(text: str, provider: str, base_url: str, model: str, api_key: str='') -> Optional[List[float]]`
+- [generate_embeddings_for_chunks](../backend/app/services/rag/embedding_service.py#L71)：`generate_embeddings_for_chunks(texts: List[str], user_settings: Optional[dict]=None) -> List[Optional[List[float]]]`
+- [generate_query_embedding](../backend/app/services/rag/embedding_service.py#L107)：`generate_query_embedding(query: str, user_settings: Optional[dict]=None) -> Optional[List[float]]`
+
+</details>
+
+<details>
+<summary>backend/app/services/documents/fulltext_service.py</summary>
+
+- [content_hash](../backend/app/services/documents/fulltext_service.py#L12)：`content_hash(markdown: str) -> str`
+- [save_fulltext](../backend/app/services/documents/fulltext_service.py#L16)：`save_fulltext(document_id: int, result) -> str`
+- [locate_chunks](../backend/app/services/documents/fulltext_service.py#L34)：`locate_chunks(markdown: str, chunks) -> list[dict]`
+- [save_ranges](../backend/app/services/documents/fulltext_service.py#L48)：`save_ranges(document_id: int, version: str, ranges: list[dict]) -> None`
+- [get_fulltext](../backend/app/services/documents/fulltext_service.py#L59)：`get_fulltext(document_id: int, project_id: int, user_id: int) -> dict \| None`
+- [validate_fulltext](../backend/app/services/documents/fulltext_service.py#L71)：`validate_fulltext(record: dict, chunks: list[dict]) -> None`
+
+</details>
+
+<details>
+<summary>backend/app/services/documents/hierarchical_document_service.py</summary>
+
+- 类 [Node](../backend/app/services/documents/hierarchical_document_service.py#L13)，父类：`object`。
+- 类 [Plan](../backend/app/services/documents/hierarchical_document_service.py#L21)，父类：`object`。
+- [messages](../backend/app/services/documents/hierarchical_document_service.py#L29)：`messages(stage, query, history, filename, content)`
+- [pack_nodes](../backend/app/services/documents/hierarchical_document_service.py#L46)：`pack_nodes(nodes, build, limits)`
+- [plan_hierarchy](../backend/app/services/documents/hierarchical_document_service.py#L64)：`plan_hierarchy(markdown, query, history, filename, limits, config)`
+- [selected_readback](../backend/app/services/documents/hierarchical_document_service.py#L91)：`selected_readback(markdown, query)`
+- [checked_note](../backend/app/services/documents/hierarchical_document_service.py#L104)：`checked_note(content, config)`
+- [answer_hierarchy](../backend/app/services/documents/hierarchical_document_service.py#L112)：`answer_hierarchy(record, query, history, settings, limits, validate)`
+
+</details>
+
+<details>
+<summary>backend/app/services/llm/llm_json.py</summary>
+
+- 类 [JsonReplyError](../backend/app/services/llm/llm_json.py#L12)，父类：`RuntimeError`。
+- [json_object](../backend/app/services/llm/llm_json.py#L16)：`json_object(reply: str) -> dict`
+- [ask_json](../backend/app/services/llm/llm_json.py#L29)：`ask_json(system: str, prompt: str, user_settings: dict \| None, parse: Callable[[str], T], *, complete: Callable, timeout: float, part: int, total: int, what: str) -> T`
+
+</details>
+
+<details>
+<summary>backend/app/services/llm/llm_service.py</summary>
+
+- [test_embedding_connection](../backend/app/services/llm/llm_service.py#L12)：`test_embedding_connection(payload: TestEmbeddingRequest) -> dict`
+- [test_chat_connection](../backend/app/services/llm/llm_service.py#L223)：`test_chat_connection(payload: TestChatRequest) -> dict`
+- [chat_complete](../backend/app/services/llm/llm_service.py#L324)：`chat_complete(system: str, user: str, user_settings: dict \| None, timeout: float=180) -> str`
 
 </details>
 
@@ -2987,91 +2991,91 @@ CREATE TABLE IF NOT EXISTS document_fulltexts (
 </details>
 
 <details>
-<summary>backend/app/services/rag_service.py</summary>
+<summary>backend/app/services/rag/rag_service.py</summary>
 
-- [execute_rag_chat](../backend/app/services/rag_service.py#L20)：`execute_rag_chat(project_id: int, user_id: int, query: str, history: Optional[List[ChatMessageItem]]=None, top_k: int=4, mode: str='hybrid', document_ids: list[int] \| None=None, limits: ModelLimits \| None=None) -> ChatResponse`
-
-</details>
-
-<details>
-<summary>backend/app/services/retrieval_service.py</summary>
-
-- [retrieve_project_chunks](../backend/app/services/retrieval_service.py#L11)：`retrieve_project_chunks(project_id: int, user_id: int, query: str, top_k: int=5, rrf_k: int=60, dense_weight: float=1.0, sparse_weight: float=1.0, mode: str='hybrid', document_ids: list[int] \| None=None) -> RetrievalResponse`
+- [execute_rag_chat](../backend/app/services/rag/rag_service.py#L20)：`execute_rag_chat(project_id: int, user_id: int, query: str, history: Optional[List[ChatMessageItem]]=None, top_k: int=4, mode: str='hybrid', document_ids: list[int] \| None=None, limits: ModelLimits \| None=None) -> ChatResponse`
 
 </details>
 
 <details>
-<summary>backend/app/services/review_service.py</summary>
+<summary>backend/app/services/rag/retrieval_service.py</summary>
 
-- 类 [ReviewError](../backend/app/services/review_service.py#L25)，父类：`RuntimeError`。
-- [build_prompt](../backend/app/services/review_service.py#L29)：`build_prompt(concept: dict, passages: list[dict], wrong: list[dict]) -> str`
-- [explain_mistakes](../backend/app/services/review_service.py#L54)：`explain_mistakes(project_id: int, user_id: int, concept_id: int, user_settings: dict \| None, force: bool=False, complete=None) -> dict`
+- [retrieve_project_chunks](../backend/app/services/rag/retrieval_service.py#L11)：`retrieve_project_chunks(project_id: int, user_id: int, query: str, top_k: int=5, rrf_k: int=60, dense_weight: float=1.0, sparse_weight: float=1.0, mode: str='hybrid', document_ids: list[int] \| None=None) -> RetrievalResponse`
 
 </details>
 
 <details>
-<summary>backend/app/services/storage_service.py</summary>
+<summary>backend/app/services/academic/review_service.py</summary>
 
-- 类 [StorageUnavailableError](../backend/app/services/storage_service.py#L26)，父类：`Exception`。
-- [_get_default_upload_dir](../backend/app/services/storage_service.py#L30)：`_get_default_upload_dir() -> Path`
-- [_error_code](../backend/app/services/storage_service.py#L41)：`_error_code(error: ClientError) -> str`
-- 类 [StorageService](../backend/app/services/storage_service.py#L45)，父类：`object`。
-- [StorageService.__init__](../backend/app/services/storage_service.py#L46)：`StorageService.__init__(self, backend: str=STORAGE_BACKEND, endpoint_url: str=S3_ENDPOINT_URL, bucket: str=S3_BUCKET_NAME, local_dir: Path \| None=None)`
-- [StorageService.upload_file](../backend/app/services/storage_service.py#L63)：`StorageService.upload_file(self, fileobj: BinaryIO, key: str, content_type: str='application/octet-stream') -> str`
-- [StorageService.download_file](../backend/app/services/storage_service.py#L75)：`StorageService.download_file(self, key: str) -> bytes`
-- [StorageService.delete_file](../backend/app/services/storage_service.py#L88)：`StorageService.delete_file(self, key: str) -> None`
-- [StorageService.is_available](../backend/app/services/storage_service.py#L96)：`StorageService.is_available(self) -> bool`
-- [StorageService._local_path](../backend/app/services/storage_service.py#L105)：`StorageService._local_path(self, key: str) -> Path \| None`
-- [StorageService._call](../backend/app/services/storage_service.py#L110)：`StorageService._call(self, operation: str, **params)`
-- [StorageService._connect](../backend/app/services/storage_service.py#L120)：`StorageService._connect(self)`
-- [StorageService._ensure_bucket](../backend/app/services/storage_service.py#L145)：`StorageService._ensure_bucket(self, client) -> None`
-- [StorageService._mark_down](../backend/app/services/storage_service.py#L153)：`StorageService._mark_down(self, error: Exception) -> None`
-- [StorageService._unreachable_message](../backend/app/services/storage_service.py#L163)：`StorageService._unreachable_message(self) -> str`
+- 类 [ReviewError](../backend/app/services/academic/review_service.py#L25)，父类：`RuntimeError`。
+- [build_prompt](../backend/app/services/academic/review_service.py#L29)：`build_prompt(concept: dict, passages: list[dict], wrong: list[dict]) -> str`
+- [explain_mistakes](../backend/app/services/academic/review_service.py#L54)：`explain_mistakes(project_id: int, user_id: int, concept_id: int, user_settings: dict \| None, force: bool=False, complete=None) -> dict`
 
 </details>
 
 <details>
-<summary>backend/app/services/study_service.py</summary>
+<summary>backend/app/services/documents/storage_service.py</summary>
 
-- 类 [StudyGenerationError](../backend/app/services/study_service.py#L64)，父类：`RuntimeError`。
-- 类 [UnknownConceptError](../backend/app/services/study_service.py#L68)，父类：`LookupError`。
-- 类 [FlashcardItem](../backend/app/services/study_service.py#L72)，父类：`BaseModel`。
-- 类 [QuizItem](../backend/app/services/study_service.py#L79)，父类：`BaseModel`。
-- 类 [FlashcardReply](../backend/app/services/study_service.py#L88)，父类：`BaseModel`。
-- 类 [QuizReply](../backend/app/services/study_service.py#L92)，父类：`BaseModel`。
-- 类 [VerdictItem](../backend/app/services/study_service.py#L96)，父类：`BaseModel`。
-- 类 [VerifyReply](../backend/app/services/study_service.py#L102)，父类：`BaseModel`。
-- 类 [ConceptBrief](../backend/app/services/study_service.py#L107)，父类：`object`。
-- [ConceptBrief.size](../backend/app/services/study_service.py#L115)：`ConceptBrief.size(self) -> int`
-- 类 [Generated](../backend/app/services/study_service.py#L120)，父类：`object`。
-- 类 [Prepared](../backend/app/services/study_service.py#L127)，父类：`object`。
-- [verification_enabled](../backend/app/services/study_service.py#L135)：`verification_enabled() -> bool`
-- [mastery_score](../backend/app/services/study_service.py#L139)：`mastery_score(results: list[bool]) -> float \| None`
-- [study_rank](../backend/app/services/study_service.py#L144)：`study_rank(row: dict, kind: str) -> tuple`
-- [choose_concepts](../backend/app/services/study_service.py#L158)：`choose_concepts(project_id: int, user_id: int, kind: str, count: int) -> list[int]`
-- [text_key](../backend/app/services/study_service.py#L163)：`text_key(text: str) -> str`
-- [clean](../backend/app/services/study_service.py#L167)：`clean(text: str, limit: int) -> str`
-- [noun](../backend/app/services/study_service.py#L171)：`noun(kind: str, count: int) -> str`
-- [batch_briefs](../backend/app/services/study_service.py#L176)：`batch_briefs(briefs: list[ConceptBrief], budget: int \| None=None) -> list[list[ConceptBrief]]`
-- [build_prompt](../backend/app/services/study_service.py#L192)：`build_prompt(kind: str, per_concept: int, briefs: list[ConceptBrief]) -> str`
-- [parse_reply](../backend/app/services/study_service.py#L210)：`parse_reply(kind: str, reply: str, briefs: dict[int, ConceptBrief], taken: dict[int, set[str]]) -> list[dict]`
-- [_payload](../backend/app/services/study_service.py#L235)：`_payload(kind: str, item) -> dict \| None`
-- [build_verify_prompt](../backend/app/services/study_service.py#L259)：`build_verify_prompt(kind: str, items: list[dict], briefs: dict[int, ConceptBrief]) -> str`
-- [parse_verdicts](../backend/app/services/study_service.py#L283)：`parse_verdicts(reply: str, count: int) -> dict[int, tuple[bool, str]]`
-- [verify_items](../backend/app/services/study_service.py#L295)：`verify_items(kind: str, items: list[dict], briefs: dict[int, ConceptBrief], user_settings: dict \| None, complete, part: int, total: int) -> tuple[list[dict], int, bool]`
-- [prepare_study_items](../backend/app/services/study_service.py#L328)：`prepare_study_items(project_id: int, user_id: int, kind: str, concept_ids: list[int] \| None, count: int, user_settings: dict \| None, complete=None) -> Prepared`
-- [generate_study_items](../backend/app/services/study_service.py#L410)：`generate_study_items(project_id, user_id, kind, concept_ids, count, user_settings, complete=None) -> Generated`
-- [public_payload](../backend/app/services/study_service.py#L416)：`public_payload(kind: str, payload: dict) -> dict`
-- [grade](../backend/app/services/study_service.py#L422)：`grade(kind: str, payload: dict, selected: int \| None, rating: str \| None) -> tuple[bool, dict]`
+- 类 [StorageUnavailableError](../backend/app/services/documents/storage_service.py#L26)，父类：`Exception`。
+- [_get_default_upload_dir](../backend/app/services/documents/storage_service.py#L30)：`_get_default_upload_dir() -> Path`
+- [_error_code](../backend/app/services/documents/storage_service.py#L41)：`_error_code(error: ClientError) -> str`
+- 类 [StorageService](../backend/app/services/documents/storage_service.py#L45)，父类：`object`。
+- [StorageService.__init__](../backend/app/services/documents/storage_service.py#L46)：`StorageService.__init__(self, backend: str=STORAGE_BACKEND, endpoint_url: str=S3_ENDPOINT_URL, bucket: str=S3_BUCKET_NAME, local_dir: Path \| None=None)`
+- [StorageService.upload_file](../backend/app/services/documents/storage_service.py#L63)：`StorageService.upload_file(self, fileobj: BinaryIO, key: str, content_type: str='application/octet-stream') -> str`
+- [StorageService.download_file](../backend/app/services/documents/storage_service.py#L75)：`StorageService.download_file(self, key: str) -> bytes`
+- [StorageService.delete_file](../backend/app/services/documents/storage_service.py#L88)：`StorageService.delete_file(self, key: str) -> None`
+- [StorageService.is_available](../backend/app/services/documents/storage_service.py#L96)：`StorageService.is_available(self) -> bool`
+- [StorageService._local_path](../backend/app/services/documents/storage_service.py#L105)：`StorageService._local_path(self, key: str) -> Path \| None`
+- [StorageService._call](../backend/app/services/documents/storage_service.py#L110)：`StorageService._call(self, operation: str, **params)`
+- [StorageService._connect](../backend/app/services/documents/storage_service.py#L120)：`StorageService._connect(self)`
+- [StorageService._ensure_bucket](../backend/app/services/documents/storage_service.py#L145)：`StorageService._ensure_bucket(self, client) -> None`
+- [StorageService._mark_down](../backend/app/services/documents/storage_service.py#L153)：`StorageService._mark_down(self, error: Exception) -> None`
+- [StorageService._unreachable_message](../backend/app/services/documents/storage_service.py#L163)：`StorageService._unreachable_message(self) -> str`
 
 </details>
 
 <details>
-<summary>backend/app/services/summary_service.py</summary>
+<summary>backend/app/services/academic/study_service.py</summary>
 
-- [_extractive_summary](../backend/app/services/summary_service.py#L15)：`_extractive_summary(content: str, filename: str='') -> str`
-- [check_llm_configured](../backend/app/services/summary_service.py#L46)：`check_llm_configured(user_settings: Optional[dict]) -> tuple[bool, str]`
-- [generate_document_summary](../backend/app/services/summary_service.py#L89)：`generate_document_summary(content: str, filename: str='', user_settings: Optional[dict]=None) -> str`
+- 类 [StudyGenerationError](../backend/app/services/academic/study_service.py#L64)，父类：`RuntimeError`。
+- 类 [UnknownConceptError](../backend/app/services/academic/study_service.py#L68)，父类：`LookupError`。
+- 类 [FlashcardItem](../backend/app/services/academic/study_service.py#L72)，父类：`BaseModel`。
+- 类 [QuizItem](../backend/app/services/academic/study_service.py#L79)，父类：`BaseModel`。
+- 类 [FlashcardReply](../backend/app/services/academic/study_service.py#L88)，父类：`BaseModel`。
+- 类 [QuizReply](../backend/app/services/academic/study_service.py#L92)，父类：`BaseModel`。
+- 类 [VerdictItem](../backend/app/services/academic/study_service.py#L96)，父类：`BaseModel`。
+- 类 [VerifyReply](../backend/app/services/academic/study_service.py#L102)，父类：`BaseModel`。
+- 类 [ConceptBrief](../backend/app/services/academic/study_service.py#L107)，父类：`object`。
+- [ConceptBrief.size](../backend/app/services/academic/study_service.py#L115)：`ConceptBrief.size(self) -> int`
+- 类 [Generated](../backend/app/services/academic/study_service.py#L120)，父类：`object`。
+- 类 [Prepared](../backend/app/services/academic/study_service.py#L127)，父类：`object`。
+- [verification_enabled](../backend/app/services/academic/study_service.py#L135)：`verification_enabled() -> bool`
+- [mastery_score](../backend/app/services/academic/study_service.py#L139)：`mastery_score(results: list[bool]) -> float \| None`
+- [study_rank](../backend/app/services/academic/study_service.py#L144)：`study_rank(row: dict, kind: str) -> tuple`
+- [choose_concepts](../backend/app/services/academic/study_service.py#L158)：`choose_concepts(project_id: int, user_id: int, kind: str, count: int) -> list[int]`
+- [text_key](../backend/app/services/academic/study_service.py#L163)：`text_key(text: str) -> str`
+- [clean](../backend/app/services/academic/study_service.py#L167)：`clean(text: str, limit: int) -> str`
+- [noun](../backend/app/services/academic/study_service.py#L171)：`noun(kind: str, count: int) -> str`
+- [batch_briefs](../backend/app/services/academic/study_service.py#L176)：`batch_briefs(briefs: list[ConceptBrief], budget: int \| None=None) -> list[list[ConceptBrief]]`
+- [build_prompt](../backend/app/services/academic/study_service.py#L192)：`build_prompt(kind: str, per_concept: int, briefs: list[ConceptBrief]) -> str`
+- [parse_reply](../backend/app/services/academic/study_service.py#L210)：`parse_reply(kind: str, reply: str, briefs: dict[int, ConceptBrief], taken: dict[int, set[str]]) -> list[dict]`
+- [_payload](../backend/app/services/academic/study_service.py#L235)：`_payload(kind: str, item) -> dict \| None`
+- [build_verify_prompt](../backend/app/services/academic/study_service.py#L259)：`build_verify_prompt(kind: str, items: list[dict], briefs: dict[int, ConceptBrief]) -> str`
+- [parse_verdicts](../backend/app/services/academic/study_service.py#L283)：`parse_verdicts(reply: str, count: int) -> dict[int, tuple[bool, str]]`
+- [verify_items](../backend/app/services/academic/study_service.py#L295)：`verify_items(kind: str, items: list[dict], briefs: dict[int, ConceptBrief], user_settings: dict \| None, complete, part: int, total: int) -> tuple[list[dict], int, bool]`
+- [prepare_study_items](../backend/app/services/academic/study_service.py#L328)：`prepare_study_items(project_id: int, user_id: int, kind: str, concept_ids: list[int] \| None, count: int, user_settings: dict \| None, complete=None) -> Prepared`
+- [generate_study_items](../backend/app/services/academic/study_service.py#L410)：`generate_study_items(project_id, user_id, kind, concept_ids, count, user_settings, complete=None) -> Generated`
+- [public_payload](../backend/app/services/academic/study_service.py#L416)：`public_payload(kind: str, payload: dict) -> dict`
+- [grade](../backend/app/services/academic/study_service.py#L422)：`grade(kind: str, payload: dict, selected: int \| None, rating: str \| None) -> tuple[bool, dict]`
+
+</details>
+
+<details>
+<summary>backend/app/services/documents/summary_service.py</summary>
+
+- [_extractive_summary](../backend/app/services/documents/summary_service.py#L15)：`_extractive_summary(content: str, filename: str='') -> str`
+- [check_llm_configured](../backend/app/services/documents/summary_service.py#L46)：`check_llm_configured(user_settings: Optional[dict]) -> tuple[bool, str]`
+- [generate_document_summary](../backend/app/services/documents/summary_service.py#L89)：`generate_document_summary(content: str, filename: str='', user_settings: Optional[dict]=None) -> str`
 
 </details>
 
@@ -3550,10 +3554,317 @@ CREATE TABLE IF NOT EXISTS document_fulltexts (
 
 </details>
 
-### 12.7 本次文档验证范围
+### 12.7 原文档生成时的验证范围
 
 - 全部 113 个纳入范围的 backend 文件均有独立正文说明及源文件链接。
 - 从 AST 提取 49 个业务路由；从初始化 SQL 提取 17 张业务表。
 - schema 字段、应用函数/类和测试名称从同一工作区提取，未导入应用。
 - 本次仅新增文档，未修改 backend 业务代码；源码哈希与生成前清单核对。
 - 本次未重跑应用测试、连接真实模型或部署服务；测试章节描述现有测试实现，不作为本次执行结果。
+
+## 13. LangGraph 与完整请求流程
+
+本章依据 2026-10-27 工作区源码。流程步骤与真正注册的 LangGraph 节点分别展示；图中一个方框不代表一个独立 Agent。
+
+### 13.1 从 HTTP 到响应
+
+入口为 [routers/chat.py](../backend/app/routers/chat.py)，编排为 [runtime.py](../backend/app/agents/runtime.py)。数据库 projects.expert 决定专家指令和工具白名单，不能由用户消息自行扩权。
+
+```mermaid
+flowchart TD
+    A["POST project chat"] --> B{"Agent 开关开启且专家受支持？"}
+    B -->|否| L["原有 document chat 路径"]
+    B -->|是| C["授权、配置、AgentContext、工具白名单"]
+    C --> D["可选 Query Expansion"]
+    D --> E["强制 search_knowledge：top_k = 5"]
+    E --> F{"初始结果含 error？"}
+    F -->|是| X["请求失败，不进入主图回答"]
+    F -->|否，包括空来源| G["LangGraph 主图"]
+    G --> H["verify_answer：核验与有限返工"]
+    H --> I["validate_sources：权限、版本、原文检查"]
+    I --> J["ChatResponse：答案、来源、核验、检索评分"]
+```
+
+runtime 先建立受控的专家 system message，再追加 history 和当前 query。客户端历史仅 assistant 保留该角色，其他角色转为 user，因此客户端 system 不会变为受信任系统指令。CURRENT_MODEL_ADMISSION / CURRENT_MODEL_SETTLEMENT 将嵌套模型调用纳入请求预算，finally 恢复这些 ContextVar。
+
+初始检索在图外通过 execute_tools 执行，固定请求 5 条，计入工具预算；不能把接口传入的 top_k 直接当作初始实际请求数量。返回数量还可能因命中不足或准入缩减而少于 5。模型不能跳过初始检索；空来源不等于工具失败。
+
+### 13.2 实际注册的 LangGraph 拓扑
+
+源码：[graph.py](../backend/app/agents/graph.py)、[nodes.py](../backend/app/agents/nodes.py)。
+
+```mermaid
+flowchart LR
+    S([START]) --> A["agent / call_model"]
+    A --> R{"next_step：末条消息有 tool_calls？"}
+    R -->|是| T["tools / execute_tools"]
+    T --> A
+    R -->|否| E([END])
+```
+
+仅注册 agent、tools 两个节点。Grader 是 agent 节点内部调用；首轮检索、最终核验由 runtime 编排，不是这个图中的独立节点。execute_tools 顺序执行批次，不是并行 ToolNode。
+
+| 对象 | 实际职责 |
+| --- | --- |
+| AgentState.messages | 当前消息列表；节点返回完整更新列表，没有 add_messages reducer |
+| AgentState.rounds | agent 节点轮数，不是模型调用数或工具次数 |
+| AgentState.phase | 可选阶段；revision 前缀启用返工行为 |
+| AgentContext | 请求级受控身份、设置、预算、来源、版本、缓存和 Grader 状态 |
+| next_step | 仅根据最后消息有无 tool_calls 返回 tools 或 END |
+| recursion_limit | max_rounds * 2 + 2，另有业务预算保护 |
+
+每请求构建图，没有 checkpointer、跨请求恢复或持久化图状态。一次 agent 节点可能只注入工具调用，也可能先调用决策模型再调用回答模型，不能将默认 6 轮解释为 6 次 LLM 调用。
+
+### 13.3 agent 节点的执行顺序与终止
+
+```mermaid
+flowchart TD
+    A["授权、轮数检查；移除旧评分反馈"] --> B{"revision 阶段？"}
+    B -->|否| C["Grader；预算允许时追加最新评分反馈"]
+    B -->|是| D["跳过 Grader"]
+    C --> E["计算 finishing"]
+    D --> E
+    E --> F{"满足一次自动补检索条件？"}
+    F -->|是| G["后端注入 search_knowledge tool_call"]
+    F -->|否| H{"finishing？"}
+    H -->|是| I["清空工具，调用 answer 或 revision 模型"]
+    H -->|否| J["decision：选择工具或准备回答"]
+    J --> K{"ready_to_answer？"}
+    K -->|是| L["无工具调用 answer 模型"]
+    K -->|否| M["保留模型 tool_calls"]
+    G --> N["返回状态；next_step 路由"]
+    I --> N
+    L --> N
+    M --> N
+```
+
+finishing 在以下任一情况成立：stalled_steps >= 2；到达最后允许轮次；工具次数达到上限；没有工具 schema；decision 的预算准入失败。超过 max_rounds 则直接抛 AgentBudgetExceeded。finishing 关闭工具并要求基于已有证据回答、说明缺口；模型仍请求工具会被拒绝。
+
+[model.py](../backend/app/agents/model.py) 在 decision 阶段要求只调用工具或回复 READY，但代码实际按“无 tool_calls”转换为 ready_to_answer，并非严格逐字核对 READY。call_model 随后在 answer 阶段单独生成答案，避免长答案占用默认 1024 的决策输出额度。
+
+模型输出影响常规探索；后端能强制补检索或关闭工具；Conditional Edge 执行最终路由。END 仅表示当前图退出，不保证证据充分或回答正确，主图退出后还有核验。
+
+### 13.4 Query Expansion、Evidence Grader 与补检索
+
+源码：[query_expansion_service.py](../backend/app/services/rag/query_expansion_service.py)、[retrieval_grader_service.py](../backend/app/services/rag/retrieval_grader_service.py)、[retrieval_grading.py](../backend/app/schemas/retrieval_grading.py)。详见 [检索专题](agentic-retrieval.md)。
+
+| 阶段 | 输入 | 结果与约束 |
+| --- | --- | --- |
+| 初始 Expansion | 原问题、授权概念关联提示 | 一次可选模型调用，最多 5 个英文相关词；最多 20 条关联及 4000 UTF-8 bytes 概念提示 |
+| Grader | 原问题、ctx.sources 原文 | LLM 返回 coverage、passages、missing_aspects、suggested_query |
+| 后端评分校验 | JSON 与实际证据 ID 集合 | Pydantic 结构检查、ID 精确匹配、无遗漏重复及部分一致性规则 |
+| 自动补检索 | 原问题和建议检索重点 | 后端最多注入一次调用，固定 top_k=5 |
+| 评分反馈 | 覆盖状态、缺失方面、无关片段 ID 等 | 作为可出错元数据提示主模型，不替换原文或检索分数 |
+
+Grader 使用所选 chat model 的独立调用，不是规则分类器；结构检查不能证明语义判定正确。coverage 包括 sufficient、partial、insufficient，技术失败或限额无法评分时用 unavailable，不视为通过。
+
+问题和证据集合的 SHA256 指纹相同时复用评分；每请求最多两次 Grader 模型调用。无来源时直接返回 insufficient，不调用模型。单次最多评估 20 个完整片段及 24000 UTF-8 bytes 序列化证据；有遗漏时将子集的 sufficient 降为 partial，不能假称全部证据已评估。
+
+自动补检索同时要求 coverage 为 partial/insufficient、suggested_query 非空、retrieval_retry_used 为 false、尚未 finishing、工具可用，以及新 query 长度 <=4000 且规范化后未查询过。拼接规则：
+
+```python
+query = ctx.question + "\nAdditional retrieval focus: " + report["suggested_query"].strip()
+# 服务端注入，而非再次要求主 LLM 决定是否执行
+arguments = {"query": query, "document_ids": scope, "top_k": 5}
+```
+
+scope 是最近一次合法 search_knowledge 的 document_ids。保留原问题、沿用文档范围并追加焦点，既不是原样重试，也不是自动递增 Top-K。补检索不重复执行初始 Expansion。Grader 提示词要求不得改变实体、否定或 must/may 约束；这些语义约束主要靠提示词，不能说代码完全保证无查询偏移。
+
+自动补检索最多一次不等于 Agent 后续只允许一次搜索。主模型仍可在剩余预算中自主检索；Search 允许 top_k 为 1–20。没有建议 Query 时也可能依据缺口反馈自行选择工具。
+
+### 13.5 回答核验及返工
+
+源码：[verification.py](../backend/app/agents/verification.py)。Grader 检查回答前的证据覆盖；Verifier 检查生成后的回答是否受来源支持。
+
+```mermaid
+flowchart TD
+    A["主图候选答案"] --> B["classify_answer：问题、答案、完整来源"]
+    B --> C{"核验结果"}
+    C -->|supported| Z["保留答案和报告"]
+    C -->|技术失败| U["status = unavailable"]
+    C -->|insufficient| V["停止：证据不足或已达返工上限"]
+    C -->|partially_supported / contradicted| D{"反馈、次数及预算允许？"}
+    D -->|否| Z
+    D -->|是| E["build_agent(ctx, {})：无工具返工"]
+    E --> F{"answer、changes 合法且答案已改变？"}
+    F -->|否| Z
+    F -->|是| G["携带原反馈与 changes 再核验"]
+    G --> B
+    U --> Z
+    V --> Z
+```
+
+默认最多一次返工，可配置 0–3。while 循环由 verification_revisions 与实际分支控制；不能因配置存在 verification_rounds/verification_tools 字段，就宣称当前 Verifier 会循环调用工具。核验 tools=[]；返工复用同一图构建器但传空工具字典，以 revision 阶段跳过 Grader。
+
+返工必须返回 JSON answer 和非空 changes。仅重复原答案会标记 revision_not_applied；下一次核验还要求 feedback_resolved=true 才允许 supported。changes 是待核对陈述，不是修复证明。无法核验时保留未验证状态；技术失败、证据不足、预算用尽和取消有不同语义。
+
+## 14. Context compaction 与预算管理
+
+### 14.1 当前能力与未实现能力
+
+**当前 Agent 没有调用 LLM 自动总结旧对话，再用摘要替换历史的机制。**这里的 compaction 主要是 [observations.py](../backend/app/agents/observations.py) 的确定性工具结果压缩，加上缓存和预算准入。
+
+| 能力 | 当前状态 |
+| --- | --- |
+| 重复来源正文仅完整出现一次，后续使用引用 | 已实现 |
+| 同参数工具结果复用请求内缓存 | 已实现 |
+| 超预算时保留较少的完整检索片段 | 已实现 |
+| 清除旧 retrieval_assessment 并尝试附加最新反馈 | 已实现 |
+| LLM 总结旧 user/assistant 对话历史 | 未实现 |
+| 滑动窗口删除旧轮次或逐消息截断 | 当前 Agent 路径未实现 |
+| checkpointer、跨请求摘要记忆和恢复 | 未实现 |
+| 文档摘要与层级读文档 | 属于其他业务流程，不等于对话 compaction |
+
+### 14.2 消息视图与完整证据视图
+
+AgentState.messages 是发送给模型的消息列表；AgentContext.sources 按 (document_id, chunk_index) 保存完整原文。known_sources 从历史 tool 消息中读取 sources，按 (document_id, chunk_index, content) 三元组判断原文重复；相同 ID 但内容不同不能直接折叠。
+
+compact_result 在新 observation 编码时保留首次原文；重复条目移除 content，写入 content_reference。同一批结果内部也去重，保留其他来源字段，不生成摘要、不改写原文。简化示例：
+
+```json
+{
+  "sources": [{
+    "document_id": 7,
+    "filename": "lesson.md",
+    "chunk_index": 0,
+    "content_reference": "Earlier tool evidence: [lesson.md | Chunk #0]"
+  }]
+}
+```
+
+该引用指向 messages 中之前已有的完整 tool 证据，不是外部 URL 或自动取回机制。ctx.sources 仍保留全文，供核验、权限检查和最终返回。因此未来若引入滑动窗口，不能直接删除引用所依赖的旧消息，否则模型只看到引用而无法看到原文。
+
+### 14.3 缓存、准入和片段缩减
+
+```mermaid
+flowchart TD
+    A["校验并规范化工具参数"] --> B{"请求内工具缓存命中？"}
+    B -->|是| C["复用结果并验证来源"]
+    B -->|否| D["执行工具"]
+    C --> E["compact_result：重复原文引用化"]
+    D --> E
+    E --> F{"结果字节数和下一轮上下文都符合预算？"}
+    F -->|是| J["追加 tool observation"]
+    F -->|否| G{"search_knowledge / read_passages？"}
+    G -->|是| H["尝试保留完整片段，记录遗漏"]
+    H --> I{"缩减后可准入？"}
+    I -->|是| J
+    I -->|否| K["evidence_budget 错误，恢复新增来源"]
+    G -->|否| K
+    J --> L["计算新增证据与 stalled_steps"]
+    K --> L
+```
+
+缓存 key 为工具名和规范化参数 JSON；search_knowledge 的 query 去除首尾空白、document_ids 排序去重、缺省 top_k 补为 ctx.top_k。缓存命中仍计入工具次数，可增加停滞计数，但不再次执行检索。成功且不含 sources 的缓存结果可变为 result_reference。
+
+admit_result 检查两个条件：编码后的单条工具结果 <=18000 UTF-8 bytes；全部现有 messages、新 observation 和工具 schema 能进入下一轮，并额外预留 1024。重复引用化在计算大小时已经生效。
+
+只有 search_knowledge/read_passages 有完整片段缩减路径。按原顺序逐条尝试，放不下则跳过，后面更小的片段仍可能加入；不截断正文，也不是再排序。返回 budget_limited、returned_count、omitted_count。Top-K 是请求数，不保证模型最终获得该数量。
+
+无法准入则返回 evidence_budget，execute_tools 恢复本次新增 sources/requirements。部分准入成功时仅保留原有来源及本次实际接收的新增来源，避免把未交给模型的新增材料放进最终引用列表。
+
+### 14.4 上下文 units 与真实 tokens 的区别
+
+源码：[context.py](../backend/app/agents/context.py)、[document_chat.py](../backend/app/core/document_chat.py)、[config.py](../backend/app/agents/config.py)。
+
+输入计量是保守 UTF-8 字节准入单位，不是精确 tokenizer 或供应商 input token usage。messages、工具 schema、tool-call arguments 一并序列化计量；input_units 还加入 framing 余量。概念公式：
+
+```text
+输入估算单位 + 本阶段输出配额 + safety 余量 <= context 配额
+```
+
+基础 safety=512。ctx.fits 在其上追加 reserve；工具结果 reserve=1024，评分反馈 reserve=512。fits 使用默认回答输出额度；实际模型调用还由 _admit 根据 phase_limits 检查。中文多字节文本消耗更多输入单位，因此不能将 units 直接解释为真实 token 数。
+
+| 配置 | 默认值 | 含义 |
+| --- | --- | --- |
+| AGENT_CONTEXT_UNITS | 65536 | 单次上下文准入配额 |
+| AGENT_OUTPUT_TOKENS | 4096 | 正常答案输出 |
+| AGENT_DECISION_OUTPUT_TOKENS | 1024 | 工具决策输出 |
+| AGENT_MAX_ROUNDS | 6 | 主图 agent 节点轮数 |
+| AGENT_MAX_TOOL_CALLS | 8 | 工具次数，包含初始检索 |
+| AGENT_MAX_MODEL_CALLS | 12 | 请求累计模型调用限制 |
+| AGENT_MAX_TOTAL_INPUT_UNITS | 300000 | 累计输入量；重复发送历史会重复计量 |
+| AGENT_MAX_TOTAL_OUTPUT_TOKENS | 20000 | 累计输出预留/结算限制 |
+| AGENT_TIMEOUT_SECONDS | 180 | 请求总时限 |
+| tool_result_bytes | 18000 | AgentConfig 字段，当前 load() 没有对应环境变量映射 |
+
+阶段默认输出/超时：Expansion 512/10 秒，Grading 1536/15 秒，Verification 1024/30 秒，Revision 4096/60 秒；正常 Answer 超时 60 秒。上述为源码默认值，未读取用户实际部署环境。
+
+### 14.5 预算预留、停滞和退出
+
+decision/tool/expansion/grading 为之后的回答和核验预留两次模型调用及相应输入、输出、时间预算；answer/revision 为核验预留一次。charge 在调用前计入请求数、输入量和最大输出；settle 仅在供应商返回有效正整数输出 usage 时以实际使用量替换该次预留。usage 缺失或不可信时不退款。
+
+因此总预算尚未耗尽也可能关闭探索，以保留回答和核验机会；这不保证后续调用一定成功。ctx.check 另外处理取消和总时限。
+
+工具失败、缓存复用，或 search_knowledge/read_passages 没新增证据时增加 stalled_steps；有进展则归零。连续两次停滞后进入 finishing，关闭工具并要求说明局限。权限或版本变化、取消等可以直接中止请求，不必经过 next_step 的正常 END。
+
+### 14.6 长对话的实际限制与后续扩展
+
+当前 history 不进行语义压缩。去重只减少新增冗余，不能让任意长历史进入固定窗口。初始历史已超长时可能无法准入初始结果或模型调用，返回预算错误，而不是偷偷总结后继续。
+
+response_truncated 是模型输出达到长度上限，和输入 compaction 不同。文档摘要、层级阅读的 notes 也不能证明已具备聊天自动压缩。
+
+若以后增加摘要，需要另外实现并验证：保留原问题和未决任务；维护 tool_call 与 tool_result 配对；摘要标记为可出错衍生信息；来源 ID 映射回原文；淘汰旧原文消息时重建引用；摘要调用计入预算。以上均是后续设计要求，不能作为当前功能宣传。
+
+## 15. Academic Skill 的实际机制
+
+### 15.1 专家路由与 Skill 加载
+
+[专家注册](../backend/app/agents/experts/__init__.py) 包含 Basic、Academic、Requirement。[工具注册](../backend/app/agents/tools/registry.py) 按专家白名单筛选并检查重复/未知工具，全文开关还能移除相关工具。
+
+Academic 通过 [skills/__init__.py](../backend/app/agents/skills/__init__.py) 从仓库固定路径读取 [review-mistakes/SKILL.md](../backend/app/agents/skills/review-mistakes/SKILL.md)，去掉 frontmatter，把正文拼入专家系统指令。当前不是后端按 description 动态检索并加载 Skill；name/description 没有被加载器用于匹配。模型根据已经注入的正文和请求决定何时执行复习流程，Skill 不能扩大工具权限。
+
+### 15.2 错题复习流程与 Diagnosis 边界
+
+```mermaid
+flowchart LR
+    A["学生要求复习错题"] --> B["list_mistakes 定位记录"]
+    B --> C["按需查询 progress / review attempts"]
+    C --> D["read_concept 或复用充分原文"]
+    D --> E{"题目、答案键、原文有争议？"}
+    E -->|有| F["指出可能题目问题"]
+    E -->|无| G["观察事实与暂定诊断"]
+    G --> H{"原因明确？"}
+    H -->|否| I["一个诊断问题；结束本轮等待学生"]
+    H -->|是| J["针对性讲解或未保存练习草稿"]
+```
+
+这是提示词指导的语义流程，不是新增的 LangGraph 节点；runtime 仍会先强制初始 RAG。Skill 的 Start with list_mistakes 表示错题复习行为的优先查询，并不覆盖后端启动顺序。
+
+Skill 明确要求区分自评困难、客观错误和部分得分；单次答错不能证明稳定误区；同题多次尝试不是独立掌握证据；后续正确回答应修正对早期错误的解释。未记录的作答时间、置信度、提示使用和动机不能推断。历史题目 payload 是当前存储题目，不保证不可变快照；答案键与模型核验也可能错误。
+
+当前 Diagnosis 是自然语言的观察、暂定解释、下一步及局限说明；此 Skill 路径没有独立结构化 Diagnosis schema、诊断持久化表或确定性误区分类器。检索评分 JSON 不能当作学生诊断结构。
+
+Study 尝试记录可跨会话重读；Skill 自己不保存诊断、聊天回答、复习计划或提醒。draft_practice 是未保存草稿，不能声称已记分或更新掌握度。提出问题等待学生后正常结束当前图，不代表教学任务永久完成。
+
+## 16. 维护与验证说明
+
+### 16.1 源码和现有测试对应
+
+| 行为 | 主要源码 | 现有测试 |
+| --- | --- | --- |
+| 图循环、模型决策与预算 | agents/graph.py、nodes.py、model.py、context.py | backend/unit_tests/agents_tests.py |
+| 原文引用化、完整片段缩减 | agents/observations.py | agents_tests.py |
+| Grader 两次上限、自动补检索一次 | retrieval_grader_service.py、nodes.py | backend/unit_tests/test_retrieval_grader.py |
+| 初始相关词生成与失败降级 | query_expansion_service.py | backend/unit_tests/test_query_expansion.py |
+| 答案核验、返工与失败状态 | agents/verification.py | backend/unit_tests/test_verification.py |
+
+已有相关用例包括 test_retrieval_admits_whole_passages_and_reports_omissions、test_new_tool_evidence_cannot_overflow_the_next_model_call、test_context_and_cumulative_budgets、test_low_budget_finishes_graph_without_another_tool_decision，以及 Grader 的 test_grader_routes_one_followup_with_original_question_and_document_scope。
+
+在安装好后端依赖的环境，从仓库根目录运行：
+
+```bash
+python -m pytest -c backend/pytest.ini backend/unit_tests/agents_tests.py backend/unit_tests/test_retrieval_grader.py backend/unit_tests/test_query_expansion.py backend/unit_tests/test_verification.py
+```
+
+以上为相关离线单元测试入口；数据库集成测试需要相应基础设施与配置。测试存在不等于本次文档更新已重新运行通过。
+
+### 16.2 技术评估不能替代学习效果实验
+
+[evaluation/README.md](../evaluation/README.md) 记录 RAG、Agent、Expansion、Reranker、Grader 的对照与消融方法。内部 Grader/Verifier 判断不是独立正确率标签。检索召回和回答支持性提升不等于学生保持、迁移或误区改善；后者需要以学习者为对象的对照实验。
+
+### 16.3 本次更新范围
+
+本次依据源码阅读更新 Agent 总览、runtime 说明，补充流程图、上下文压缩、Skill 和维护说明。未修改业务代码，没有新增自动摘要、持久化图记忆或结构化诊断。第 12 章保留历史生成的清单和统计，未将其冒称当前全量索引。
+
+文档使用 Mermaid 代码块，需支持 Mermaid 的 Markdown 查看器渲染。本次验证范围为文档结构、源码链接和关键行为对照；不包含真实模型调用、部署或学习效果验证。

@@ -72,10 +72,10 @@ from ..services.analysis_service import (
     run_link_analysis,
     run_rule_matching,
 )
-from ..services.requirement_chat_service import answer_question
-from ..services.requirement_link_service import sync_fr_rule_conflicts, words
-from ..services.requirement_note_service import add_note
-from ..services.requirement_wording_service import lint_requirement
+from ..services.requirements.requirement_chat_service import answer_question
+from ..services.requirements.requirement_link_service import sync_fr_rule_conflicts, words
+from ..services.requirements.requirement_note_service import add_note
+from ..services.requirements.requirement_wording_service import lint_requirement
 
 logger = logging.getLogger(__name__)
 

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from ..database import find_project_by_id
 from ..dependencies import current_user
 from ..schemas.retrieval import RetrievalQueryRequest, RetrievalResponse
-from ..services.retrieval_service import retrieve_project_chunks
+from ..services.rag.retrieval_service import retrieve_project_chunks
 
 logger = logging.getLogger(__name__)
 

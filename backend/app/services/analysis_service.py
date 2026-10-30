@@ -16,11 +16,11 @@ from ..database import (
     save_document_concepts,
     update_project_document_status,
 )
-from .concept_service import embed_concepts, extract_concepts
-from .concept_tree_service import organise_concepts
-from .requirement_link_service import analyse_links, sync_fr_rule_conflicts
-from .requirement_rule_service import match_rules
-from .requirement_service import embed_requirements, extract_requirements
+from .academic.concept_service import embed_concepts, extract_concepts
+from .academic.concept_tree_service import organise_concepts
+from .requirements.requirement_link_service import analyse_links, sync_fr_rule_conflicts
+from .requirements.requirement_rule_service import match_rules
+from .requirements.requirement_service import embed_requirements, extract_requirements
 
 logger = logging.getLogger(__name__)
 

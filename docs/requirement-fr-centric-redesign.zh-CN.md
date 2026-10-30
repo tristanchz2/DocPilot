@@ -4,7 +4,7 @@
 |---|---|
 | 状态 | 方案 + 已实现（P0、关系收敛、确定性召回、FR↔rule 与全局规则控制已落地） |
 | 日期 | 2026-10-20 |
-| 范围 | `backend/app/services/requirement_rule_service.py`、`backend/app/database.py`、`backend/app/routers/{frs,requirements}.py`、`backend/app/agents/{tools,experts}/requirement.py`、`frontend/src/components/requirements/` |
+| 范围 | `backend/app/services/requirements/requirement_rule_service.py`、`backend/app/database.py`、`backend/app/routers/{frs,requirements}.py`、`backend/app/agents/{tools,experts}/requirement.py`、`frontend/src/components/requirements/` |
 | 目标 | 每条 FR 一个完整的“实现时要遵守的规则”清单：项目级约定 + NFR + BR + API/约束 |
 
 ---
@@ -90,8 +90,8 @@ global 规则: 7 条
 
 ### 3.4 `other` 黑洞
 
-- `backend/app/services/requirement_service.py:17`：抽取允许 `kind='other'`。
-- `backend/app/services/requirement_rule_service.py:43`：`RULE_KINDS = ("non_functional", "business_rule", "constraint")`。
+- `backend/app/services/requirements/requirement_service.py:17`：抽取允许 `kind='other'`。
+- `backend/app/services/requirements/requirement_rule_service.py:43`：`RULE_KINDS = ("non_functional", "business_rule", "constraint")`。
 - `backend/app/database.py:2249`：同样的三分类。
 
 落进 `other` 的需求：不参与匹配、不出现在 FR 清单、也不在 `frs` 视图里（视图只显示 functional）。当前项目恰好 0 条，属潜在风险。
@@ -204,7 +204,7 @@ Specific(f) = requirement_rules where fr_id=f and scope='fr' and status='active'
 | 新增 `count_fr_rule_set`（可选） | 一次查询返回两种计数，供 `GET /frs` 批量使用 |
 | `RULE_KINDS`（:2249） | 决定是否纳入 `other`（见 §5.2） |
 
-### 5.2 `backend/app/services/requirement_rule_service.py`
+### 5.2 `backend/app/services/requirements/requirement_rule_service.py`
 
 | 位置 | 改动 |
 |---|---|

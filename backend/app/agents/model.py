@@ -2,9 +2,8 @@
 import json
 import logging
 import uuid
-import logging
 
-from ..services.cancellable_chat_service import CURRENT_TRANSPORT
+from ..services.llm.cancellable_chat_service import CURRENT_TRANSPORT
 
 logger = logging.getLogger(__name__)
 
@@ -12,13 +11,22 @@ logger = logging.getLogger(__name__)
 class AgentResponseError(RuntimeError):
     """Invalid model output, distinct from transport/access/cancellation failures."""
 
+    def __init__(self, message, *, code="invalid_response_structure"):
+        super().__init__(message)
+        self.code = code
+
 
 class AgentResponseTruncated(AgentResponseError):
-    pass
+    def __init__(self, message):
+        super().__init__(message, code="response_truncated")
 
 
 def parse_completion(payload, provider):
+    failure_code = "invalid_response_structure"
     try:
+        if isinstance(payload, dict) and payload.get("error") is not None:
+            failure_code = "provider_error"
+            raise ValueError()
         if provider == "ollama":
             if payload.get("done_reason") == "length":
                 logger.warning("Agent output truncated (provider=%s, reason=length)", provider)
@@ -28,10 +36,16 @@ def parse_completion(payload, provider):
             message = payload["message"]
         else:
             choice = payload["choices"][0]
+            if choice.get("error") is not None:
+                failure_code = "provider_error"
+                raise ValueError()
             if choice.get("finish_reason") == "length":
                 logger.warning("Agent output truncated (provider=%s, reason=length)", provider)
                 raise AgentResponseTruncated("Model output reached its token limit. Please request a shorter response.")
             message = choice["message"]
+            if choice.get("finish_reason") == "content_filter" or message.get("refusal"):
+                failure_code = "response_refused"
+                raise ValueError()
             reason = "tool_calls" if message.get("tool_calls") else "stop"
             if choice.get("finish_reason") != reason:
                 raise ValueError()
@@ -58,6 +72,7 @@ def parse_completion(payload, provider):
             calls.append({"id": call_id, "type": "function", "function": {
                 "name": name, "arguments": json.dumps(args, ensure_ascii=False)}})
         if not calls and not content.strip():
+            failure_code = "empty_response"
             raise ValueError()
         result = {"role": "assistant", "content": content}
         if calls:
@@ -66,15 +81,22 @@ def parse_completion(payload, provider):
     except (KeyError, IndexError, TypeError, ValueError, AttributeError):
         # Metadata only: never log answer/document content or model reasoning.
         envelope = payload if isinstance(payload, dict) else {}
-        raw_message = envelope.get("message") if provider == "ollama" else None
+        choices = envelope.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        raw_message = envelope.get("message") if provider == "ollama" else choice.get("message")
         raw_message = raw_message if isinstance(raw_message, dict) else {}
+        content = raw_message.get("content")
+        finish = envelope.get("done_reason") if provider == "ollama" else choice.get("finish_reason")
+        # Whitelist even metadata values: malformed responses may contain arbitrary text.
+        finish = finish if isinstance(finish, str) and finish in {"stop", "length", "tool_calls", "content_filter"} else "missing_or_unknown"
         logger.warning(
-            "Agent returned invalid response structure (provider=%s, done=%s, done_reason=%s, "
-            "content_chars=%s, has_tools=%s)",
-            provider, envelope.get("done"), envelope.get("done_reason"),
-            len(str(raw_message.get("content") or "")), bool(raw_message.get("tool_calls")),
+            "Agent response rejected (provider=%s, code=%s, finish_reason=%s, choices=%s, "
+            "content_type=%s, content_chars=%s, has_tools=%s)",
+            provider, failure_code, finish, len(choices) if isinstance(choices, list) else 0,
+            type(content).__name__, len(content) if isinstance(content, str) else 0,
+            bool(raw_message.get("tool_calls")),
         )
-        raise AgentResponseError("The model returned an empty or malformed response. Please retry.") from None
+        raise AgentResponseError("The model returned an unusable response.", code=failure_code) from None
 
 
 def wire_messages(messages, provider):
@@ -100,6 +122,14 @@ def invoke_model(ctx, messages, tools):
     if transport is None:
         raise RuntimeError("Agent execution requires the cancellable request transport.")
     provider = (ctx.settings.get("chat_provider") or "ollama").strip().lower()
-    messages = wire_messages(messages, provider)
-    payload = transport.call(messages, ctx.settings, ctx.config.limits, tools=tools)
-    return parse_completion(payload, provider)
+    deciding = ctx.phase == "decision" and bool(tools)
+    if deciding:
+        # Keep answer writing out of the small decision-output allowance.
+        messages = [*messages, {"role": "user", "content":
+            "This is a tool-selection step only. Call the available tools if more evidence is necessary. "
+            "Otherwise reply exactly READY. Do not draft the answer; a separate answer-writing step follows."}]
+    payload = transport.call(wire_messages(messages, provider), ctx.settings, ctx.phase_limits(), tools=tools)
+    reply = parse_completion(payload, provider)
+    if deciding and not reply.get("tool_calls"):
+        return {"role": "assistant", "content": "", "ready_to_answer": True}
+    return reply

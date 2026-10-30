@@ -1,7 +1,7 @@
 import logging
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 
 from ..database import (
     delete_study_item,
@@ -30,8 +30,8 @@ from ..schemas.study import (
     StudyItemUpdateRequest,
     StudyKind,
 )
-from ..services.review_service import explain_mistakes
-from ..services.study_service import (
+from ..services.academic.review_service import explain_mistakes
+from ..services.academic.study_service import (
     UnknownConceptError,
     generate_study_items,
     grade,
@@ -71,6 +71,7 @@ def _item_response(row: dict, reveal: bool = False) -> StudyItemResponse:
         ),
         starred=row["starred"],
         mistake=row["mistake"],
+        reviewed_at=row.get("reviewed_at"),
         verified=row["verified"],
         verification=row["verification"],
         created_at=row["created_at"],
@@ -223,3 +224,32 @@ def create_review(
         logger.warning("Mistake review failed for concept %s: %s", concept_id, exc)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     return _review_response(review)
+
+
+from typing import Literal
+from pydantic import BaseModel
+from ..services.academic import mistake_service
+
+
+class MistakeStatusRequest(BaseModel):
+    status: Literal["not_reviewed", "in_progress", "reviewed"]
+
+
+@router.get("/mistakes")
+def mistake_history(project_id: int, source: Literal["all", "flashcard", "quiz", "assessment"] = "all",
+                    offset: int = Query(default=0, ge=0), limit: int = Query(default=20, ge=1, le=100),
+                    user: dict = Depends(current_user)):
+    _verify_project_access(project_id, user["id"])
+    rows = mistake_service.list_mistakes(project_id,user["id"],source,offset,limit+1)
+    return {"items": rows[:limit], "next_offset": offset+limit if len(rows)>limit else None}
+
+
+@router.patch("/mistakes/{source}/{attempt_id}/{question_id}")
+def mark_mistake(project_id: int, source: Literal["flashcard", "quiz", "assessment"],
+                 attempt_id: ItemId, question_id: ItemId, payload: MistakeStatusRequest,
+                 user: dict = Depends(current_user)):
+    _verify_project_access(project_id,user["id"])
+    try:
+        return mistake_service.update_status(project_id,user["id"],source,attempt_id,question_id,payload.status)
+    except LookupError as exc:
+        raise HTTPException(404,str(exc)) from None

@@ -254,9 +254,9 @@ latency still require separately authorized validation.
 ## Modified files
 
 - `backend/app/core/document_chat.py`: feature switches, per-model limits and admission budget.
-- `backend/app/services/bounded_llm_service.py`: bounded HTTP transport, generation slot and stop checks.
-- `backend/app/services/document_chat_service.py`: silent routing, authorization, clarification and fulltext answers.
-- `backend/app/services/fulltext_service.py`: exact Markdown/hash/version storage and source validation.
+- `backend/app/services/llm/bounded_llm_service.py`: bounded HTTP transport, generation slot and stop checks.
+- `backend/app/services/documents/document_chat_service.py`: silent routing, authorization, clarification and fulltext answers.
+- `backend/app/services/documents/fulltext_service.py`: exact Markdown/hash/version storage and source validation.
 - `backend/app/fulltext_schema.sql`: additive standalone migration.
 - `backend/app/database.py`: opt-in startup migration, retry invalidation and pre-ranking file SQL filters.
 - `backend/database/init.sql`: fresh database schema.
@@ -266,8 +266,8 @@ latency still require separately authorized validation.
 - `backend/app/services/preprocessing/docling.py`: partial-success metadata.
 - `backend/app/services/preprocessing/original_markdown.py`: completed text conversion metadata.
 - `backend/app/services/preprocessing/llm_markdown.py`: completed normalization metadata.
-- `backend/app/services/retrieval_service.py`: selected IDs passed to SQL.
-- `backend/app/services/rag_service.py`: selected IDs and optional bounded answer transport.
+- `backend/app/services/rag/retrieval_service.py`: selected IDs passed to SQL.
+- `backend/app/services/rag/rag_service.py`: selected IDs and optional bounded answer transport.
 - `backend/app/schemas/chat.py`: nullable fulltext source score.
 - `frontend/src/types/index.ts`: matching nullable source score; no UI/layout change.
 - `backend/unit_tests/test_document_chat.py`: 56 offline mock/HTTP cases.

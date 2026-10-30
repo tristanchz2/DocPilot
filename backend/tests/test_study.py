@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from app.services import study_service
-from app.services.llm_json import JsonReplyError
-from app.services.study_service import ConceptBrief, batch_briefs, build_prompt, grade, parse_reply, public_payload
+from app.services.academic import study_service
+from app.services.llm.llm_json import JsonReplyError
+from app.services.academic.study_service import ConceptBrief, batch_briefs, build_prompt, grade, parse_reply, public_payload
 
 GRADIENT = b"# Gradient Descent\n\nGradient descent minimises the loss by stepping against the gradient."
 BACKPROP = b"# Backpropagation\n\nBackpropagation computes gradients layer by layer with the chain rule."
@@ -483,3 +483,77 @@ def test_grading_follows_the_item_kind():
         grade("quiz", quiz, None, "good")
     with pytest.raises(ValueError, match="Rate the card"):
         grade("flashcard", {"front": "F", "back": "B"}, 0, None)
+
+
+def test_quiz_review_evidence_is_scoped_bounded_and_includes_later_success(signed_in):
+    from app import database as db
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "review.md", GRADIENT)
+    question = generated(signed_in, project_id, "quiz", count=1)[0]
+    concept_id = question["concept_id"]
+    with db.connect() as connection:
+        user_id = connection.execute("SELECT user_id FROM projects WHERE id = %s", (project_id,)).fetchone()["user_id"]
+    assert attempt(signed_in, project_id, question["id"], selected=2).status_code == 200
+    assert attempt(signed_in, project_id, question["id"], selected=0).status_code == 200
+    card = generated(signed_in, project_id, "flashcard", count=1)[0]
+    assert attempt(signed_in, project_id, card["id"], rating="again").status_code == 200
+
+    rows = db.list_quiz_review_attempts(concept_id, project_id, user_id, 12)
+    assert [row["correct"] for row in rows] == [True, False]
+    assert [row["response"]["selected"] for row in rows] == [0, 2]
+    assert rows[0]["attempt_id"] > rows[1]["attempt_id"]
+    assert all(row["payload"]["answer"] == 0 for row in rows)
+    assert db.list_quiz_review_attempts(concept_id, project_id, user_id, 1) == rows[:1]
+    assert db.list_quiz_review_attempts(concept_id, project_id, user_id + 1000, 12) == []
+    another_project = create_project(signed_in, "Other project")
+    assert db.list_quiz_review_attempts(concept_id, another_project, user_id, 12) == []
+
+
+def test_mistake_history_combines_sources_and_keeps_independent_status(signed_in, other_user):
+    from app import database as db
+    from test_assessments import create, ready, base as assessment_base
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id, "mistakes.md", GRADIENT)
+    quiz = generated(signed_in, project_id, "quiz", count=1)[0]
+    card = generated(signed_in, project_id, "flashcard", count=1)[0]
+    attempt(signed_in, project_id, quiz["id"], selected=1)
+    attempt(signed_in, project_id, quiz["id"], selected=2)
+    attempt(signed_in, project_id, quiz["id"], selected=0)
+    attempt(signed_in, project_id, card["id"], rating="hard")
+    attempt(signed_in, project_id, card["id"], rating="good")
+    exam = create(signed_in, project_id, blueprint={"title": "Exam", "duration_minutes": 15,
+        "sections": [{"kind": "mcq", "count": 2, "marks": 2}]})
+    detail = ready(signed_in, project_id, exam["id"])
+    exam_attempt = signed_in.post(assessment_base(project_id) + f"/{exam['id']}/attempts").json()
+    q1, q2 = detail["questions"]
+    # Partial credit is a mistake, while a question with no verdict is not yet graded.
+    db.submit_attempt(exam_attempt["id"], {str(q1["id"]): "1"},
+        {str(q1["id"]): {"awarded": 1, "correct": False, "feedback": "Partial"}}, None, False, "Pending", "submitted")
+    base = f"/api/projects/{project_id}/study/mistakes"
+    response = signed_in.get(base)
+    assert response.status_code == 200, response.text
+    rows = response.json()["items"]
+    assert len(rows) == 4
+    assert {r["source"] for r in rows} == {"quiz", "flashcard", "assessment"}
+    exam_rows = [r for r in rows if r["source"] == "assessment"]
+    assert len(exam_rows) == 1 and exam_rows[0]["question_id"] == q1["id"]
+    assert exam_rows[0]["marking"]["awarded"] == 1
+    quizzes = [r for r in rows if r["source"] == "quiz"]
+    row = quizzes[0]
+    endpoint = base + f"/{row['source']}/{row['attempt_id']}/{row['question_id']}"
+    marked = signed_in.patch(endpoint, json={"status": "reviewed"})
+    assert marked.status_code == 200, marked.text
+    assert marked.json()["review_status"] == "reviewed"
+    assert signed_in.patch(endpoint, json={"status": "reviewed"}).json()["reviewed_updated_at"] == marked.json()["reviewed_updated_at"]
+    refreshed = signed_in.get(base + "?source=quiz").json()["items"]
+    assert [r["review_status"] for r in refreshed] == ["reviewed", "not_reviewed"]
+    assert signed_in.patch(endpoint, json={"status": "in_progress"}).json()["review_status"] == "in_progress"
+    assert signed_in.patch(endpoint, json={"status": "not_reviewed"}).json()["review_status"] == "not_reviewed"
+    assert signed_in.patch(endpoint, json={"status": "mastered"}).status_code == 422
+    assert signed_in.get(base + "?limit=1").json()["next_offset"] == 1
+    other_project = create_project(signed_in, "Other")
+    assert signed_in.get(f"/api/projects/{other_project}/study/mistakes").json()["items"] == []
+    assert signed_in.patch(endpoint.replace(f"projects/{project_id}", f"projects/{other_project}"), json={"status": "reviewed"}).status_code == 404
+    other_user()
+    assert signed_in.get(base).status_code == 404
+    assert signed_in.patch(endpoint, json={"status": "reviewed"}).status_code == 404

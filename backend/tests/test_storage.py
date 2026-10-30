@@ -3,8 +3,8 @@ import io
 import pytest
 from botocore.client import Config
 
-from app.services import storage_service as storage_module
-from app.services.storage_service import StorageService, StorageUnavailableError
+from app.services.documents import storage_service as storage_module
+from app.services.documents.storage_service import StorageService, StorageUnavailableError
 
 UNREACHABLE = "http://127.0.0.1:9"
 

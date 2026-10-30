@@ -1,4 +1,4 @@
-﻿# Verification 与 Thinking
+# Verification 与 Thinking
 
 ## Thinking
 
@@ -30,16 +30,16 @@
 
 - supported：停止，返回当前答案。
 - partially_supported：把具体未获支持的内容交回原 agent 修订。
-- insufficient：交回原 agent 补查来源或明确回答限制，再验证。
+- insufficient：停止返工，保留证据不足的判断和当前答案。
 - contradicted：交回原 agent 修正与来源冲突的内容，再验证。
 
-最多返工 3 次：初次验证后，最多执行 3 次“原 agent 修订 → 再验证”，因此最多 4 次验证。任一轮 supported 即停止。默认 VERIFICATION_MAX_REVISIONS=3，可配置 0–3；0 表示只验证不返工。
+默认 VERIFICATION_MAX_REVISIONS=1，可配置 0–3；0 表示只验证不返工。每次返工执行“原 agent 修订 → 再验证”，任一轮 supported 即停止。设置为 3 时最多 4 次验证，仍受请求总预算约束。
 
 `VERIFICATION_ENABLED=false` 完全跳过验证：直接返回原 agent 的答案，响应中的 `verification` 为 null，前端不显示 Verification 面板。评测做 on/off 消融时用这个开关，两种设置都走同一条 agent 路径。
 
 验证和返工共用 agent 的总时限（`AGENT_TIMEOUT_SECONDS`）。时限在验证阶段用尽时不会丢掉已经生成的答案：首次验证超时显示 Review unavailable（termination_reason=model_budget），返工阶段超时保留最后一次已验证的答案及其分类（revision_budget）。只有访问撤销和用户取消仍然终止整个请求。
 
-修订保留原 agent 上下文，只开放文档列表、检索与原文读取工具，不重复生成练习等动作。每轮携带上一轮分类、具体问题和来源；不能靠删除原问题的重要部分来逃避验证。实际调用仍受累计模型、工具、上下文和时间预算约束。
+修订保留原 agent 上下文，使用已有来源，不开放额外工具。每轮携带上一轮分类、具体问题和来源；不能靠删除原问题的重要部分来逃避验证。实际调用仍受累计模型、上下文和时间预算约束。
 
 返工必须返回 `{"answer":"修订后的正文","changes":["针对每条意见的具体改动及位置"]}`。不能只承诺修改、追加免责声明，或保留被指出的错误。后端只将 answer 展示为正文，changes 留在版本记录中，作为待核实的修改声明。
 
@@ -57,7 +57,17 @@ Verification 显示最后一次实际分类；展开显示具体原因、完成�
 
 ## RAG
 
-聊天默认请求 3 个 chunk；search_knowledge 可在 3–20 之间调整。实际可用片段不足时返回实际数量，不复制来源凑数。
+聊天默认首次请求 5 个 chunk；后续检索数量可调整。实际可用片段不足或证据预算有限时返回实际数量，不复制来源凑数。
+
+## 核验技术失败
+
+核验失败保留当前答案，classification 为 null，显示 Review unavailable，而不是判为证据不足或已通过。技术失败不会自动重试核验、重新检索或重新生成答案；权限和取消错误仍向上传播。
+
+termination_reason 区分 provider_http_error、provider_error（包括 HTTP 200 中的错误对象）、provider_timeout、provider_connection_error、response_truncated、response_refused、empty_response、invalid_response_structure、invalid_model_response（分类格式不合法）和 model_budget。Thinking 的失败事件携带相应 error_code，界面只展示固定英文说明。
+
+在线响应诊断读取 choices[0].message，记录结束原因、内容类型、字符数和工具是否存在，不记录正文、推理、密钥或供应商原始错误文本。无工具阶段不发送空 tools 数组，但仍保留 Agent 对原始响应的严格验证；不会把截断或异常结束的输出当成有效核验。
+
+最终 Checking source access and versions 仅检查文档权限和来源版本，不代表答案语义核验成功。旧记录没有保存原始响应，不能仅凭旧日志中的 content_chars=0 推断当时模型输出为空；新增诊断只对后续请求生效。
 
 ## 测试
 

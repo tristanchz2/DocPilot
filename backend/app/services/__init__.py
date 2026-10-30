@@ -1,5 +1,5 @@
-from .chunking_service import chunk_markdown_with_chonkie
-from .llm_service import test_chat_connection, test_embedding_connection
+from .rag.chunking_service import chunk_markdown_with_chonkie
+from .llm.llm_service import test_chat_connection, test_embedding_connection
 
 __all__ = [
     "chunk_markdown_with_chonkie",

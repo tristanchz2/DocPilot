@@ -12,12 +12,12 @@ os.environ['STORAGE_BACKEND'] = 'local'
 os.environ['LOCAL_UPLOAD_DIR'] = '/tmp/rui-unit-originals'
 from app.core.document_chat import ModelLimits, fits_budget, input_units, model_limits
 from app.schemas.chat import ChatRequest, ChatMessageItem
-from app.services import bounded_llm_service as transport
-from app.services import document_chat_service as chat
-from app.services import fulltext_service as fulltext
+from app.services.llm import bounded_llm_service as transport
+from app.services.documents import document_chat_service as chat
+from app.services.documents import fulltext_service as fulltext
 from app.services.preprocessing.base import PreprocessResult
 from app.services.preprocessing.docling import DoclingServePreprocessor
-from app.services.storage_service import StorageService
+from app.services.documents.storage_service import StorageService
 from app import database
 from app.routers import documents
 
@@ -471,7 +471,7 @@ class PersistenceTests(OfflineCase):
         self.assertEqual(s3.call_args_list[0].kwargs['Body'].getvalue(), b'original')
 
     def test_local_rag_keeps_retrieval_and_uses_bounded_transport(self):
-        from app.services import rag_service
+        from app.services.rag import rag_service
         retrieval = SimpleNamespace(chunks=[SimpleNamespace(document_id=7, filename='a.md', chunk_index=1, content='real fact', rrf_score=0.25)])
         limits = ModelLimits(8192, 1000, 10)
         with patch.object(rag_service, 'get_user_settings', return_value={**SETTINGS, '_force_test_failure': True}), patch.object(rag_service, 'retrieve_project_chunks', return_value=retrieval) as retrieve, patch.object(rag_service, 'check_llm_configured', return_value=(True, '')), patch.object(rag_service, 'bounded_chat', return_value='local grounded answer') as llm:

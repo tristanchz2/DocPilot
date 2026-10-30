@@ -6,10 +6,11 @@ import { CloseSvg, GearSvg, StarSvg, SparkSvg, ArrowLeftSvg, DocumentSvg, Chevro
 import { useAskDialog } from "../../hooks/useAskDialog";
 import { CountPicker } from "./CountPicker";
 import { FlashcardDeck } from "./FlashcardDeck";
+import { MistakeHistory } from "./MistakeHistory";
 import { QuizRunner } from "./QuizRunner";
 import { AssessmentPanel } from "./assessment/AssessmentPanel";
 
-type ViewMode = "hub" | "detail" | "assessment";
+type ViewMode = "hub" | "detail" | "assessment" | "mistake-history";
 
 type StudyBatch = {
   id: string;
@@ -110,6 +111,8 @@ export function StudyPanel({
   onOpenSettings,
   onActivity,
   sourceRevision,
+  onReviewMistakes,
+  reviewBusy = false,
 }: {
   projectId: number;
   conceptId?: number;
@@ -117,6 +120,8 @@ export function StudyPanel({
   onOpenSettings?: () => void;
   onActivity?: () => void;
   sourceRevision?: string;
+  onReviewMistakes?: (prompt?: string) => void;
+  reviewBusy?: boolean;
 }) {
   const [viewMode, setViewMode] = React.useState<ViewMode>("hub");
   const [kind, setKind] = React.useState<StudyKind>("flashcard");
@@ -381,6 +386,30 @@ export function StudyPanel({
           <ChevronSvg direction="right" className="study-function-arrow" />
         </button>
 
+        <button type="button" className="study-function-card" onClick={() => { setActiveSet(null); setViewMode("mistake-history"); }}>
+          <div className="study-function-icon quiz"><DocumentSvg /></div>
+          <div className="study-function-info"><h3>Mistake history</h3><p>Review mistakes from Flashcards, Quiz and Assessment.</p></div>
+          <ChevronSvg direction="right" className="study-function-arrow" />
+        </button>
+
+        {onReviewMistakes && (
+          <button
+            type="button"
+            className="study-function-card"
+            onClick={() => onReviewMistakes()}
+            disabled={reviewBusy}
+            aria-label="Review mistakes"
+            aria-busy={reviewBusy}
+          >
+            <div className="study-function-icon quiz"><SparkSvg /></div>
+            <div className="study-function-info">
+              <h3>Review mistakes</h3>
+              <p>{reviewBusy ? "Wait for the current answer to finish." : "Review Flashcard, Quiz and Assessment mistakes with your tutor, then practise one question at a time in chat."}</p>
+            </div>
+            <ChevronSvg direction="right" className="study-function-arrow" />
+          </button>
+        )}
+
         <button
           type="button"
           className="study-function-card"
@@ -587,6 +616,8 @@ export function StudyPanel({
     </div>
   );
 
+  const historyContent = <MistakeHistory projectId={projectId} onReview={onReviewMistakes} reviewBusy={reviewBusy} />;
+
   const header = viewMode === "hub" ? (
     <header className="panel-header">
       <h2>Study</h2>
@@ -609,7 +640,7 @@ export function StudyPanel({
         <span>Back</span>
       </button>
       <h3 className="study-header-title">
-        {viewMode === "assessment" ? "Assessment" : activeSet ? activeSet.title : active.label}
+        {viewMode === "mistake-history" ? "Mistake history" : viewMode === "assessment" ? "Assessment" : activeSet ? activeSet.title : active.label}
       </h3>
     </div>
   );
@@ -619,13 +650,13 @@ export function StudyPanel({
       <div className="study-embedded">
         <div className="study-embedded-head">
           <h4>Practise this concept</h4>
-          <div className="study-tabs" role="tablist" aria-label="Study modes">
+              <div className="study-tabs" role="tablist" aria-label="Study modes">
             {KINDS.map((entry) => (
               <button
                 type="button"
                 role="tab"
                 key={entry.kind}
-                aria-selected={kind === entry.kind}
+                aria-selected={viewMode !== "mistake-history" && kind === entry.kind}
                 onClick={() => {
                   setKind(entry.kind);
                   setActiveSet(null);
@@ -637,7 +668,7 @@ export function StudyPanel({
             ))}
           </div>
         </div>
-        {detailContent}
+        {viewMode === "mistake-history" ? historyContent : detailContent}
         {dialog}
       </div>
     );
@@ -652,6 +683,8 @@ export function StudyPanel({
         </div>
       ) : viewMode === "hub" ? (
         hubContent
+      ) : viewMode === "mistake-history" ? (
+        historyContent
       ) : viewMode === "assessment" ? (
         <AssessmentPanel projectId={projectId} confirm={confirm} onOpenSettings={onOpenSettings} />
       ) : (

@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from app.services.chart_service import ChartError, heuristic_form, parse_spec, pick_table
-from app.services.table_service import extract_tables, numeric_columns, parse_number
+from app.services.visualization.chart_service import ChartError, heuristic_form, parse_spec, pick_table
+from app.services.visualization.table_service import extract_tables, numeric_columns, parse_number
 
 REPORT = b"""# Quarterly report
 

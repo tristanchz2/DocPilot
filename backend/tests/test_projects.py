@@ -113,7 +113,7 @@ def test_deleting_a_project_removes_its_files_from_storage(signed_in):
 
     import pytest
 
-    from app.services.storage_service import storage_service
+    from app.services.documents.storage_service import storage_service
 
     project = create_project(signed_in)
     uploaded = signed_in.post(

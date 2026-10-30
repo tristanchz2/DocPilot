@@ -400,9 +400,9 @@ export function ProjectPage({
     setSources((current) => current.filter((item) => item.id !== source.id));
   }
 
-  async function sendMessage() {
-    const prompt = message.trim();
-    if (!prompt || isChatGenerating) return;
+  async function sendMessage(requestedPrompt?: string) {
+    const prompt = (requestedPrompt ?? message).trim();
+    if (!prompt || isChatGenerating || chatAbort.current) return;
 
     const userMsgId = Date.now();
     const assistantMsgId = userMsgId + 1;
@@ -411,8 +411,8 @@ export function ProjectPage({
       ...current,
       { id: userMsgId, role: "user", text: prompt },
     ]);
-    setMessage("");
-    if (textareaRef.current) {
+    if (requestedPrompt === undefined) setMessage("");
+    if (requestedPrompt === undefined && textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
     setIsChatGenerating(true);
@@ -458,7 +458,7 @@ export function ProjectPage({
         body: JSON.stringify({
           query: prompt,
           history: historyPayload,
-          top_k: 3,
+          top_k: 5,
           mode: "hybrid",
         }),
       }, (event) => {
@@ -791,7 +791,7 @@ export function ProjectPage({
                                   <ChatMarkdown text={item.text} />
                                 </section>
                               : <p>{item.text}</p>}
-                          {item.isError && (
+                          {item.isError && /LLM not configured|No LLM settings|(?:configure|add|enter).*Settings|API key.*missing|not configured/i.test(item.text) && (
                             <button
                               type="button"
                               className="chat-fix-btn"
@@ -898,7 +898,7 @@ export function ProjectPage({
                   <span>Hybrid retrieval</span>
                 </div>
                 <button
-                  onClick={sendMessage}
+                  onClick={() => void sendMessage()}
                   disabled={!message.trim() || isChatGenerating}
                   aria-label="Send message"
                 >
@@ -924,7 +924,16 @@ export function ProjectPage({
                 </div>
 
                 {expert === "academic" ? (
-                  <StudyPanel projectId={project.id} sourceRevision={sources.map(source => `${source.id}:${source.status}:${source.processing_stage}`).join("|")} onOpenSettings={() => setShowSettings(true)} />
+                  <StudyPanel
+                    projectId={project.id}
+                    sourceRevision={sources.map(source => `${source.id}:${source.status}:${source.processing_stage}`).join("|")}
+                    onOpenSettings={() => setShowSettings(true)}
+                    reviewBusy={isChatGenerating}
+                    onReviewMistakes={(prompt) => {
+                      switchView("chat");
+                      void sendMessage(prompt ?? "Help me review my saved Flashcard, Quiz and Assessment mistakes in this project. Check my actual attempts, including later correct answers, and use the course sources to diagnose one likely difficulty. Ask a diagnostic question if needed, then help me practise one question at a time without revealing the answer first. If there are no saved mistakes, tell me rather than inventing any.");
+                    }}
+                  />
                 ) : expert === "requirement" ? (
                   <RequirementPanel
                     projectId={project.id}

@@ -32,7 +32,7 @@ from ..services.analysis_service import (
     after_analysis,
     analysis_kind,
 )
-from ..services.requirement_link_service import sync_fr_rule_conflicts
+from ..services.requirements.requirement_link_service import sync_fr_rule_conflicts
 
 logger = logging.getLogger(__name__)
 

@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from app.services import study_service as study
+from app.services.academic import study_service as study
 
 
 class StudyRecoveryTests(unittest.TestCase):
@@ -17,13 +17,13 @@ class StudyRecoveryTests(unittest.TestCase):
                 self.assertEqual(recover.called, expected)
 
     def test_recovery_maps_indices_to_existing_chunks_and_checks_version(self):
-        from app.services.concept_service import ExtractedConcept
+        from app.services.academic.concept_service import ExtractedConcept
         with patch.object(study, "check_llm_configured", return_value=(True, "")), \
              patch.object(study, "list_project_documents", return_value=[
                  {"id": 7, "status": "failed", "processing_stage": "concepts"},
                  {"id": 8, "status": "ready", "processing_stage": "completed", "updated_at": "version"}]), \
              patch.object(study, "get_document_chunks", return_value=[{"id": 42, "content": "Hash"}]) as chunks, \
-             patch("app.services.concept_service.extract_concepts", return_value=[ExtractedConcept("Hash", "Definition", {0})]), \
+             patch("app.services.academic.concept_service.extract_concepts", return_value=[ExtractedConcept("Hash", "Definition", {0})]), \
              patch.object(study, "save_document_concepts") as save:
             study.recover_study_concepts(1, 2, {})
             chunks.assert_called_once_with(8, 2)
@@ -35,7 +35,7 @@ class StudyRecoveryTests(unittest.TestCase):
              patch.object(study, "list_project_documents", return_value=[
                  {"id": 8, "status": "ready", "processing_stage": "completed", "updated_at": "version"}]), \
              patch.object(study, "get_document_chunks", return_value=[{"id": i, "content": "Text"} for i in range(10)]), \
-             patch("app.services.concept_service.extract_concepts", return_value=[]) as extract, \
+             patch("app.services.academic.concept_service.extract_concepts", return_value=[]) as extract, \
              patch.object(study, "save_document_concepts") as save:
             with self.assertRaisesRegex(study.StudyGenerationError, "did not return usable"):
                 study.recover_study_concepts(1, 2, {})
