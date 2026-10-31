@@ -49,13 +49,12 @@ Leader election occurs when heartbeats time out. Log replication guarantees cons
     assert u1.status_code == 201
     assert u2.status_code == 201
 
-    # Verify document-level summary was generated on upload
+    # Verify document was processed on upload
     doc1_id = u1.json()["document"]["id"]
     doc1_get = signed_in.get(f"/api/projects/{project_id}/documents/{doc1_id}")
     assert doc1_get.status_code == 200
     doc1_data = doc1_get.json()
-    assert doc1_data["summary"] is not None
-    assert "Quantum" in doc1_data["summary"]
+    assert doc1_data["status"] == "ready"
 
     # 3. Test Hybrid Retrieval for quantum concepts
     res_hybrid = signed_in.post(
@@ -70,7 +69,6 @@ Leader election occurs when heartbeats time out. Log replication guarantees cons
 
     top_chunk = data["chunks"][0]
     assert top_chunk["filename"] == "quantum.md"
-    assert top_chunk["document_summary"] is not None
     assert top_chunk["rrf_score"] > 0
     assert len(top_chunk["match_sources"]) >= 1
 

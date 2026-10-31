@@ -20,6 +20,7 @@ class RetrievedChunk(BaseModel):
     content: str
     token_count: int
     document_summary: Optional[str] = None
+    chunk_summary: Optional[str] = None
     dense_rank: Optional[int] = None
     dense_distance: Optional[float] = None
     sparse_rank: Optional[int] = None

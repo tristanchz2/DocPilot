@@ -1618,7 +1618,7 @@ def search_project_chunks(
         try:
             return connection.execute(
                 """SELECT c.id, c.document_id, c.project_id, c.chunk_index,
-                          c.content, c.token_count, d.filename, d.summary AS document_summary,
+                          c.content, c.token_count, c.summary AS chunk_summary, d.filename, NULL AS document_summary,
                           (c.embedding <=> %s) AS distance
                    FROM document_chunks c
                    JOIN project_documents d ON d.id = c.document_id
@@ -1703,19 +1703,19 @@ def hybrid_search_chunks(
                     SELECT c.id,
                            ROW_NUMBER() OVER (
                                ORDER BY ts_rank_cd(
-                                   to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(d.summary, '')),
+                                   to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(c.summary, '')),
                                    to_tsquery('english', %s)
                                ) DESC
                            ) AS sparse_rank,
                            ts_rank_cd(
-                               to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(d.summary, '')),
+                               to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(c.summary, '')),
                                to_tsquery('english', %s)
                            ) AS sparse_score
                     FROM document_chunks c
                     JOIN project_documents d ON d.id = c.document_id
                     JOIN projects p ON p.id = d.project_id
                     WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
-                      AND to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
+                      AND to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(c.summary, '')) @@ to_tsquery('english', %s)
                     ORDER BY sparse_score DESC
                     LIMIT %s
                 ),
@@ -1731,8 +1731,9 @@ def hybrid_search_chunks(
                     c.chunk_index,
                     c.content,
                     c.token_count,
+                    c.summary AS chunk_summary,
                     d.filename,
-                    d.summary AS document_summary,
+                    NULL AS document_summary,
                     dm.dense_rank,
                     dm.dense_distance,
                     sm.sparse_rank,
@@ -1766,7 +1767,7 @@ def hybrid_search_chunks(
         try:
             all_chunks = connection.execute(
                 f"""SELECT c.id, c.document_id, c.project_id, c.chunk_index,
-                          c.content, c.token_count, c.context_header, d.filename, d.summary AS document_summary,
+                          c.content, c.token_count, c.context_header, c.summary AS chunk_summary, d.filename, NULL AS document_summary,
                           c.embedding
                    FROM document_chunks c
                    JOIN project_documents d ON d.id = c.document_id
@@ -1808,14 +1809,14 @@ def hybrid_search_chunks(
                     sparse_rows = connection.execute(
                         f"""SELECT c.id,
                                   ts_rank_cd(
-                                      to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(d.summary, '')),
+                                      to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(c.summary, '')),
                                       to_tsquery('english', %s)
                                   ) AS score
                            FROM document_chunks c
                            JOIN project_documents d ON d.id = c.document_id
                            JOIN projects p ON p.id = d.project_id
                            WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
-                             AND to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
+                             AND to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(c.summary, '')) @@ to_tsquery('english', %s)
                            ORDER BY score DESC
                            LIMIT %s""",
                         (clean_query, project_id, user_id, *scope_args, clean_query, candidate_limit),

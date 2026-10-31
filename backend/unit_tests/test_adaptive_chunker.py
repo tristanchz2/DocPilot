@@ -405,7 +405,6 @@ class PipelineCompatibilityTests(unittest.TestCase):
             ),
             patch.object(documents, "chunk_markdown_with_chonkie", return_value=raw_chunks),
             patch.object(documents, "check_llm_configured", return_value=(True, "")),
-            patch.object(documents, "generate_document_summary", return_value="summary"),
             patch.object(
                 documents,
                 "generate_embeddings_for_chunks",
@@ -429,6 +428,65 @@ class PipelineCompatibilityTests(unittest.TestCase):
         self.assertEqual(saved_payloads[0][0]["context_header"], "# Security Spec\n## Login")
         self.assertEqual(saved_payloads[0][0]["start_index"], 10)
         self.assertEqual(saved_payloads[0][0]["end_index"], 47)
+
+    def test_upload_pipeline_incorporates_chunk_summaries(self):
+        raw_chunks = [
+            SimpleNamespace(
+                text="## Login\nUsers authenticate with MFA.",
+                token_count=8,
+                start_index=10,
+                end_index=47,
+                context_header="# Security Spec\n## Login",
+            )
+        ]
+        embedded_inputs: list[list[str]] = []
+        saved_payloads: list[list[dict]] = []
+
+        with (
+            patch.object(documents, "get_user_settings", return_value={"chat_provider": "ollama", "chat_model": "m"}),
+            patch.object(documents.storage_service, "download_file", return_value=b"raw"),
+            patch.object(
+                documents,
+                "run_preprocessing",
+                return_value=SimpleNamespace(
+                    markdown="# Security Spec\n\n## Login\nUsers authenticate with MFA.",
+                    completeness="complete",
+                    tool="direct",
+                    notes=[],
+                ),
+            ),
+            patch.object(documents, "chunk_markdown_with_chonkie", return_value=raw_chunks),
+            patch.object(documents, "check_llm_configured", return_value=(True, "")),
+            patch.object(
+                documents,
+                "generate_chunk_summaries",
+                return_value=["Specifies user MFA requirements for SSO authentication."],
+            ),
+            patch.object(
+                documents,
+                "generate_embeddings_for_chunks",
+                side_effect=lambda texts, _s: embedded_inputs.append(texts) or [[0.1, 0.2]],
+            ),
+            patch.object(
+                documents,
+                "save_document_chunks",
+                side_effect=lambda _d, _p, payload: saved_payloads.append(payload) or [1],
+            ),
+            patch.object(documents, "find_project_by_id", return_value={"id": 3, "expert": "basic"}),
+            patch.object(documents, "update_project_document_status"),
+        ):
+            documents._process_document(7, 3, 2, "key", "spec.md", 512)
+
+        # 1. Embedding text must include the contextual summary prefix, section header, and chunk content
+        self.assertEqual(
+            embedded_inputs[0][0],
+            "【Context】Specifies user MFA requirements for SSO authentication.\n\n# Security Spec\n## Login\n\n## Login\nUsers authenticate with MFA.",
+        )
+        # 2. Saved chunk payload must preserve original verbatim content without modification
+        self.assertEqual(saved_payloads[0][0]["content"], "## Login\nUsers authenticate with MFA.")
+        # 3. Saved chunk payload must store the generated summary
+        self.assertEqual(saved_payloads[0][0]["summary"], "Specifies user MFA requirements for SSO authentication.")
+        self.assertEqual(saved_payloads[0][0]["context_header"], "# Security Spec\n## Login")
 
 
 if __name__ == "__main__":
