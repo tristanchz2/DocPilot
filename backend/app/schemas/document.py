@@ -29,6 +29,9 @@ class DocumentChunkResponse(BaseModel):
     chunk_index: int
     content: str
     token_count: int
+    start_index: Optional[int] = None
+    end_index: Optional[int] = None
+    context_header: str = ""
     summary: Optional[str] = None
     created_at: datetime
 

@@ -187,6 +187,10 @@ def _process_document(
         return
 
     chunk_texts = [c.text for c in raw_chunks]
+    embedding_texts = [
+        f"{ctx}\n\n{c.text.strip()}" if (ctx := (getattr(c, "context_header", "") or "").strip()) else c.text
+        for c in raw_chunks
+    ]
 
     # ── Stage 3: Summary ──
     update_project_document_status(
@@ -230,7 +234,7 @@ def _process_document(
     )
     try:
         with call_context("chunk embeddings"):
-            embeddings = generate_embeddings_for_chunks(chunk_texts, user_settings)
+            embeddings = generate_embeddings_for_chunks(embedding_texts, user_settings)
         chunks_to_insert = []
         for idx, c in enumerate(raw_chunks):
             emb = embeddings[idx] if idx < len(embeddings) else None
@@ -238,6 +242,9 @@ def _process_document(
                 "chunk_index": idx,
                 "content": c.text,
                 "token_count": c.token_count,
+                "start_index": getattr(c, "start_index", None),
+                "end_index": getattr(c, "end_index", None),
+                "context_header": getattr(c, "context_header", "") or "",
                 "embedding": emb,
                 "summary": None,
             })

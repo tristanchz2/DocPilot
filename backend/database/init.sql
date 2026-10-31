@@ -111,6 +111,9 @@ CREATE TABLE IF NOT EXISTS document_chunks (
     chunk_index INT NOT NULL,
     content TEXT NOT NULL,
     token_count INT NOT NULL DEFAULT 0,
+    start_index INT,
+    end_index INT,
+    context_header TEXT NOT NULL DEFAULT '',
     embedding vector,
     summary TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
