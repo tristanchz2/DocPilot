@@ -266,6 +266,8 @@ class FrResponse(BaseModel):
     filename: str = ""
     document_removed: bool = False
     confirmed_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    completed: bool = False
     created_at: datetime
     rule_count: int = 0
     # Project-wide rules apply to every FR without being stored as one edge per FR.
@@ -294,6 +296,7 @@ class FrUpdateRequest(BaseModel):
     title: Optional[str] = Field(default=None, max_length=120)
     code: Optional[str] = Field(default=None, max_length=40)
     priority: Optional[str] = Field(default=None, max_length=20)
+    completed: Optional[bool] = None
 
 
 class FrConfirmRequest(BaseModel):

@@ -508,6 +508,8 @@ export type Requirement = {
   chunk_ids: number[];
   wording: WordingIssue[];
   confirmed_at: string | null;
+  completed?: boolean;
+  completed_at?: string | null;
   created_at: string;
 };
 
@@ -572,6 +574,8 @@ export type Fr = {
   filename: string;
   document_removed: boolean;
   confirmed_at: string | null;
+  completed?: boolean;
+  completed_at?: string | null;
   created_at: string;
   rule_count: number;
   global_rule_count: number;
