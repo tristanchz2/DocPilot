@@ -7,7 +7,11 @@ import pytest
 from app.core.endpoints import openai_compatible_url
 from app.services.rag.embedding_service import generate_single_embedding
 from app.services.llm.llm_service import chat_complete
-from app.services.documents.summary_service import generate_document_summary
+from app.services.documents.summary_service import (
+    _parse_json_dict,
+    generate_chunk_summaries,
+    generate_document_summary,
+)
 
 
 class FakeModelServer:
@@ -137,3 +141,27 @@ def test_chat_complete_explains_a_reply_that_is_not_json(fake_model):
 def test_chat_complete_names_an_unreachable_address():
     with pytest.raises(RuntimeError, match="Can't reach the chat model at http://127.0.0.1:9"):
         chat_complete("rules", "text", {"chat_provider": "ollama", "chat_base_url": "http://127.0.0.1:9"})
+
+
+def test_parse_json_dict():
+    # Plain dict
+    assert _parse_json_dict('{"0": "summary A", "1": "summary B"}') == {"0": "summary A", "1": "summary B"}
+    # Markdown fence
+    assert _parse_json_dict('```json\n{"0": "summary A"}\n```') == {"0": "summary A"}
+    # Array of dicts
+    assert _parse_json_dict('[{"index": 0, "summary": "sum0"}, {"chunk_index": 1, "context": "sum1"}]') == {
+        "0": "sum0",
+        "1": "sum1",
+    }
+    # Fallback regex
+    assert _parse_json_dict('Here is the result:\n"0": "sum0"\n"1": "sum1"') == {"0": "sum0", "1": "sum1"}
+
+
+def test_chunk_summaries_mock_mode():
+    chunks = ["chunk 0 text", "chunk 1 text"]
+    settings = {"_mock_chunk_summaries": True}
+    res = generate_chunk_summaries("Full document content", chunks, "test.md", settings)
+    assert len(res) == 2
+    assert "Contextual summary for chunk 0" in res[0]
+    assert "Contextual summary for chunk 1" in res[1]
+
