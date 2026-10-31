@@ -20,7 +20,16 @@ def chunk_document(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unsupported file format. Only Markdown (.md) files are currently supported for chunking.",
         )
-    chunks = chunk_markdown_with_chonkie(request.content, chunk_size=request.chunk_size)
+    extra_kwargs = {}
+    if request.chunk_overlap is not None:
+        extra_kwargs["chunk_overlap"] = request.chunk_overlap
+    if request.strategy != "auto":
+        extra_kwargs["strategy"] = request.strategy
+    chunks = chunk_markdown_with_chonkie(
+        request.content,
+        chunk_size=request.chunk_size,
+        **extra_kwargs,
+    )
     return ChunkResponse(
         success=True,
         filename=filename,

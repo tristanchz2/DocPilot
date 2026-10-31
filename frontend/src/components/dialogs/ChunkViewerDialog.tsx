@@ -11,7 +11,7 @@ import { GearSvg, CloseSvg, CheckSvg, LoaderSvg, AlertSvg } from "../common/Icon
 
 const STAGES = [
   { key: "preprocessing", label: "Preprocessing", desc: "Format & Markdown Conversion" },
-  { key: "chunking", label: "Chunking", desc: "Chonkie Splitting" },
+  { key: "chunking", label: "Chunking", desc: "Adaptive Splitting" },
   { key: "summary", label: "Summary", desc: "LLM Document Summary" },
   { key: "embedding", label: "Embedding", desc: "Vector Generation" },
   { key: "analysis", label: "Analysis", desc: "Concept or Requirement Extraction" },
@@ -367,7 +367,7 @@ export function ChunkViewerDialog({
           ) : loading ? (
             <div className="chunk-loading" role="status">
               <div className="chunk-spinner" />
-              <p>Analyzing document with Chonkie Markdown Chef...</p>
+              <p>Analyzing document structure and splitting chunks...</p>
             </div>
           ) : error ? (
             <div className="chunk-error-banner" role="alert">

@@ -193,6 +193,9 @@ def initialize_database() -> None:
                     chunk_index INT NOT NULL,
                     content TEXT NOT NULL,
                     token_count INT NOT NULL DEFAULT 0,
+                    start_index INT,
+                    end_index INT,
+                    context_header TEXT NOT NULL DEFAULT '',
                     embedding vector,
                     summary TEXT,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -209,12 +212,18 @@ def initialize_database() -> None:
                     chunk_index INT NOT NULL,
                     content TEXT NOT NULL,
                     token_count INT NOT NULL DEFAULT 0,
+                    start_index INT,
+                    end_index INT,
+                    context_header TEXT NOT NULL DEFAULT '',
                     embedding TEXT,
                     summary TEXT,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
                 """
             )
+        connection.execute("ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS start_index INT")
+        connection.execute("ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS end_index INT")
+        connection.execute("ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS context_header TEXT NOT NULL DEFAULT ''")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS document_chunks_document_idx ON document_chunks (document_id, chunk_index)"
         )
@@ -1094,6 +1103,9 @@ def save_document_chunks(
             chunk_index = chunk.get("chunk_index", 0)
             content = chunk.get("content", "")
             token_count = chunk.get("token_count", 0)
+            start_index = chunk.get("start_index")
+            end_index = chunk.get("end_index")
+            context_header = chunk.get("context_header") or ""
             embedding = chunk.get("embedding")
             summary = chunk.get("summary")
 
@@ -1104,10 +1116,22 @@ def save_document_chunks(
 
             row = connection.execute(
                 """INSERT INTO document_chunks (
-                       document_id, project_id, chunk_index, content, token_count, embedding, summary
-                   ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                       document_id, project_id, chunk_index, content, token_count,
+                       start_index, end_index, context_header, embedding, summary
+                   ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    RETURNING id""",
-                (document_id, project_id, chunk_index, content, token_count, vec_str, summary),
+                (
+                    document_id,
+                    project_id,
+                    chunk_index,
+                    content,
+                    token_count,
+                    start_index,
+                    end_index,
+                    context_header,
+                    vec_str,
+                    summary,
+                ),
             ).fetchone()
             chunk_ids.append(row["id"])
     return chunk_ids
@@ -1572,7 +1596,8 @@ def get_document_chunks(document_id: int, user_id: int) -> list[dict]:
     with connect() as connection:
         return connection.execute(
             """SELECT c.id, c.document_id, c.project_id, c.chunk_index,
-                      c.content, c.token_count, c.summary, c.created_at
+                      c.content, c.token_count, c.start_index, c.end_index,
+                      c.context_header, c.summary, c.created_at
                FROM document_chunks c
                JOIN project_documents d ON d.id = c.document_id
                JOIN projects p ON p.id = d.project_id
@@ -1678,19 +1703,19 @@ def hybrid_search_chunks(
                     SELECT c.id,
                            ROW_NUMBER() OVER (
                                ORDER BY ts_rank_cd(
-                                   to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
+                                   to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(d.summary, '')),
                                    to_tsquery('english', %s)
                                ) DESC
                            ) AS sparse_rank,
                            ts_rank_cd(
-                               to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
+                               to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(d.summary, '')),
                                to_tsquery('english', %s)
                            ) AS sparse_score
                     FROM document_chunks c
                     JOIN project_documents d ON d.id = c.document_id
                     JOIN projects p ON p.id = d.project_id
                     WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
-                      AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
+                      AND to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
                     ORDER BY sparse_score DESC
                     LIMIT %s
                 ),
@@ -1741,7 +1766,7 @@ def hybrid_search_chunks(
         try:
             all_chunks = connection.execute(
                 f"""SELECT c.id, c.document_id, c.project_id, c.chunk_index,
-                          c.content, c.token_count, d.filename, d.summary AS document_summary,
+                          c.content, c.token_count, c.context_header, d.filename, d.summary AS document_summary,
                           c.embedding
                    FROM document_chunks c
                    JOIN project_documents d ON d.id = c.document_id
@@ -1783,14 +1808,14 @@ def hybrid_search_chunks(
                     sparse_rows = connection.execute(
                         f"""SELECT c.id,
                                   ts_rank_cd(
-                                      to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')),
+                                      to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(d.summary, '')),
                                       to_tsquery('english', %s)
                                   ) AS score
                            FROM document_chunks c
                            JOIN project_documents d ON d.id = c.document_id
                            JOIN projects p ON p.id = d.project_id
                            WHERE c.project_id = %s AND p.user_id = %s{scope_sql}
-                             AND to_tsvector('english', c.content || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
+                             AND to_tsvector('english', c.content || ' ' || COALESCE(c.context_header, '') || ' ' || COALESCE(d.summary, '')) @@ to_tsquery('english', %s)
                            ORDER BY score DESC
                            LIMIT %s""",
                         (clean_query, project_id, user_id, *scope_args, clean_query, candidate_limit),
@@ -1803,7 +1828,7 @@ def hybrid_search_chunks(
                     q_tokens = [t.lower() for t in clean_query.split() if len(t) > 1]
                     scored = []
                     for c in all_chunks:
-                        target = (c["content"] + " " + (c.get("document_summary") or "")).lower()
+                        target = (c["content"] + " " + (c.get("context_header") or "") + " " + (c.get("document_summary") or "")).lower()
                         count = sum(target.count(t) for t in q_tokens)
                         if count > 0:
                             scored.append((c["id"], count))

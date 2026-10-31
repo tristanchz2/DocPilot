@@ -52,6 +52,7 @@ from .schemas import (
     VerifyEmailRequest,
 )
 from .services import (
+    chunk_markdown,
     chunk_markdown_with_chonkie,
     test_chat_connection,
     test_embedding_connection,
@@ -103,6 +104,7 @@ __all__ = [
     "public_user",
     "get_ssl_context",
     "validate_password_strength",
+    "chunk_markdown",
     "chunk_markdown_with_chonkie",
     "test_embedding_connection",
     "test_chat_connection",

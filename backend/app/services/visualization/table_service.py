@@ -1,6 +1,7 @@
 import re
 
 from ...database import get_document_chunks, list_project_documents
+from ..rag.chunker import Chunk, restore_text_from_chunks
 
 MAX_TABLE_ROWS = 400
 NUMERIC_SHARE = 0.6
@@ -101,9 +102,31 @@ def numeric_columns(table: dict) -> dict[str, list[float | None]]:
     return columns
 
 
+def _reconstruct_document_markdown(chunks: list[dict]) -> str:
+    """Reconstruct lossless Markdown from chunks, stripping overlap & repeated table headers."""
+    if not chunks:
+        return ""
+    if all(
+        type(c.get("start_index")) is int and type(c.get("end_index")) is int
+        for c in chunks
+    ):
+        chunk_objs = [
+            Chunk(
+                content=c.get("content", ""),
+                context_header=c.get("context_header") or "",
+                seq=c.get("chunk_index", idx),
+                start=c["start_index"],
+                end=c["end_index"],
+            )
+            for idx, c in enumerate(chunks)
+        ]
+        return restore_text_from_chunks(chunk_objs, preserve_gaps_newline=True)
+    return "\n".join(chunk["content"] for chunk in chunks)
+
+
 def document_tables(document: dict, user_id: int) -> list[dict]:
     chunks = get_document_chunks(document["id"], user_id)
-    text = "\n".join(chunk["content"] for chunk in chunks)
+    text = _reconstruct_document_markdown(chunks)
     tables = []
     for position, table in enumerate(extract_tables(text)):
         header_line = "|".join(table["header"])

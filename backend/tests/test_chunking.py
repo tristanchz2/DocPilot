@@ -53,6 +53,41 @@ Recurrent models handle time-series vital measurements.
     assert first["index"] == 0
 
 
+def test_chunking_supports_semantic_overlap_and_context_headers(signed_in):
+    paragraphs = "\n\n".join(
+        f"Paragraph {i}. Distributed consensus protocols replicate state machines reliably across nodes. "
+        f"Leader election and log compaction ensure fault tolerance in cluster {i}."
+        for i in range(12)
+    )
+    response = signed_in.post(
+        "/api/chunking",
+        json={"filename": "consensus.md", "content": paragraphs, "chunk_size": 90},
+    )
+    assert response.status_code == 200
+    chunks = response.json()["chunks"]
+    assert len(chunks) >= 3
+    assert any(
+        chunks[i]["start_index"] < chunks[i - 1]["end_index"]
+        for i in range(1, len(chunks))
+    )
+
+    no_overlap_resp = signed_in.post(
+        "/api/chunking",
+        json={
+            "filename": "consensus.md",
+            "content": paragraphs,
+            "chunk_size": 90,
+            "chunk_overlap": 0,
+        },
+    )
+    assert no_overlap_resp.status_code == 200
+    no_overlap_chunks = no_overlap_resp.json()["chunks"]
+    assert all(
+        no_overlap_chunks[i]["start_index"] >= no_overlap_chunks[i - 1]["end_index"]
+        for i in range(1, len(no_overlap_chunks))
+    )
+
+
 def test_chunking_file_upload(signed_in):
     # Success with .md file upload
     file_bytes = b"# Guide\n\nStep 1: Install dependencies.\n\nStep 2: Run server."
