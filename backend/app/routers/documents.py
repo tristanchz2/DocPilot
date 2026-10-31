@@ -36,7 +36,6 @@ from ..services.documents.fulltext_service import save_fulltext, locate_chunks, 
 from ..services.documents.summary_service import (
     check_llm_configured,
     generate_chunk_summaries,
-    generate_document_summary,
 )
 
 logger = logging.getLogger(__name__)
@@ -212,19 +211,6 @@ def _process_document(
         return
 
     try:
-        doc_summary = generate_document_summary(content, filename=filename, user_settings=user_settings)
-    except Exception as e:
-        logger.exception("Summary generation failed for document %s: %s", document_id, e)
-        update_project_document_status(
-            document_id,
-            total_chunks=len(raw_chunks),
-            status="failed",
-            processing_stage="summary",
-            error_message=f"Summary generation failed: {e}",
-        )
-        return
-
-    try:
         chunk_summaries = generate_chunk_summaries(
             content,
             chunk_texts,
@@ -254,7 +240,6 @@ def _process_document(
         total_chunks=len(raw_chunks),
         status="processing",
         processing_stage="embedding",
-        summary=doc_summary,
     )
     try:
         with call_context("chunk embeddings"):
@@ -281,7 +266,6 @@ def _process_document(
             total_chunks=len(raw_chunks),
             status="failed",
             processing_stage="embedding",
-            summary=doc_summary,
             error_message=f"Embedding failed: {e}",
         )
         return
@@ -297,7 +281,6 @@ def _process_document(
             total_chunks=len(raw_chunks),
             status="processing",
             processing_stage=kind,
-            summary=doc_summary,
         )
         try:
             analyse_document(kind, document_id, project_id, chunk_ids, chunk_texts, user_settings, category=category)
@@ -311,7 +294,6 @@ def _process_document(
                 total_chunks=len(raw_chunks),
                 status="failed",
                 processing_stage=kind,
-                summary=doc_summary,
                 error_message=f"{LABELS[kind]} failed: {e}",
             )
             return
@@ -322,7 +304,6 @@ def _process_document(
         total_chunks=len(raw_chunks),
         status="ready",
         processing_stage="completed",
-        summary=doc_summary,
     )
     logger.info("Document %s (%s) is ready", document_id, filename)
 

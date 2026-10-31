@@ -405,7 +405,6 @@ class PipelineCompatibilityTests(unittest.TestCase):
             ),
             patch.object(documents, "chunk_markdown_with_chonkie", return_value=raw_chunks),
             patch.object(documents, "check_llm_configured", return_value=(True, "")),
-            patch.object(documents, "generate_document_summary", return_value="summary"),
             patch.object(
                 documents,
                 "generate_embeddings_for_chunks",
@@ -458,7 +457,6 @@ class PipelineCompatibilityTests(unittest.TestCase):
             ),
             patch.object(documents, "chunk_markdown_with_chonkie", return_value=raw_chunks),
             patch.object(documents, "check_llm_configured", return_value=(True, "")),
-            patch.object(documents, "generate_document_summary", return_value="Security overview summary"),
             patch.object(
                 documents,
                 "generate_chunk_summaries",

@@ -10,7 +10,6 @@ from app.services.llm.llm_service import chat_complete
 from app.services.documents.summary_service import (
     _parse_json_dict,
     generate_chunk_summaries,
-    generate_document_summary,
 )
 
 
@@ -81,8 +80,8 @@ def test_embeddings_endpoint_never_doubles_the_version():
 
 
 def test_summary_calls_the_same_url_as_the_settings_test(fake_model):
-    fake_model.reply = {"choices": [{"message": {"content": "A short summary."}}]}
-    assert generate_document_summary("# Doc\n\nBody.", "doc.md", online(fake_model)) == "A short summary."
+    fake_model.reply = {"choices": [{"message": {"content": '{"0": "A chunk summary."}'}}]}
+    assert generate_chunk_summaries("# Doc\n\nBody.", ["chunk 0"], "doc.md", online(fake_model)) == ["A chunk summary."]
     assert fake_model.requests[0]["path"] == "/v1/chat/completions"
 
 
