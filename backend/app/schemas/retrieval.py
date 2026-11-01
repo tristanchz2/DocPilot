@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Optional, Literal
 from pydantic import BaseModel, Field
 
 
@@ -26,6 +26,8 @@ class RetrievedChunk(BaseModel):
     sparse_rank: Optional[int] = None
     sparse_score: Optional[float] = None
     rrf_score: float
+    rerank_score: Optional[float] = None
+    rerank_rank: Optional[int] = None
     match_sources: List[str] = Field(default_factory=list)
 
 
@@ -35,3 +37,9 @@ class RetrievalResponse(BaseModel):
     mode: str
     total_retrieved: int
     chunks: List[RetrievedChunk]
+    status: Literal['ok', 'empty', 'degraded', 'failed'] = 'ok'
+    warnings: List[str] = Field(default_factory=list)
+    active_branches: List[str] = Field(default_factory=list)
+    candidate_counts: dict[str, int] = Field(default_factory=dict)
+    branch_status: dict[str, str] = Field(default_factory=dict)
+    reranking: dict = Field(default_factory=dict)

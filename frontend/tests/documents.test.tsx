@@ -34,6 +34,9 @@ function mockRetry(afterRetry: DocumentResponse = processingDocument(), chunks: 
       { method: "GET", path: "/api/projects/1/documents", body: () => [document] },
       { method: "GET", path: "/api/projects/1/documents/7", body: () => document },
       { method: "GET", path: "/api/projects/1/documents/7/chunks", body: makeChunks(afterRetry, chunks) },
+      { method: "GET", path: "/api/projects/1/documents/7/embedding-index", body: {
+        total_chunks: chunks.length, configured_model_chunks: chunks.length, reindex_required: false,
+      } },
     ],
   });
 }

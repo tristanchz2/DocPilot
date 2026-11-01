@@ -31,7 +31,7 @@ import { RequirementPanel } from "../../components/requirements/RequirementPanel
 import { FrPanel } from "../../components/requirements/FrPanel";
 import { ChartCard } from "../../components/charts/ChartCard";
 import { SourcesAccordion } from "./SourcesAccordion";
-import { VerificationAccordion } from "./VerificationAccordion";
+import { VerificationAccordion, VerificationNotice } from "./VerificationAccordion";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { KnowledgeExpansion } from "./KnowledgeExpansion";
 import { AgentSteps } from "./AgentSteps";
@@ -788,6 +788,7 @@ export function ProjectPage({
                             : item.role === "assistant" && !item.isError
                               ? <section className="chat-answer" aria-label="Answer">
                                   <div className="chat-section-label answer-label">Answer</div>
+                                  <VerificationNotice report={item.verification} />
                                   <ChatMarkdown text={item.text} />
                                 </section>
                               : <p>{item.text}</p>}

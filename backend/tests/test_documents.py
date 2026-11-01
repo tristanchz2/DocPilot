@@ -10,6 +10,25 @@ from fastapi.testclient import TestClient
 from app.core.upload_limit import RequestSizeLimit
 
 
+def test_delete_cleanup_failure_rolls_back_document_and_chunks(signed_in, monkeypatch):
+    from app import database as db
+
+    project_id = create_project(signed_in)
+    document = upload_markdown(signed_in, project_id)
+    before = fetch_chunks(signed_in, project_id, document['id'])
+    assert before
+
+    def fail_cleanup(connection, project_id):
+        raise RuntimeError('injected cleanup failure')
+
+    monkeypatch.setattr(db, '_apply_decisions', fail_cleanup)
+    with pytest.raises(RuntimeError, match='injected cleanup failure'):
+        db.delete_project_document(document['id'], document['user_id'])
+
+    assert fetch_document(signed_in, project_id, document['id'])['status'] == 'ready'
+    assert fetch_chunks(signed_in, project_id, document['id']) == before
+
+
 def test_documents_requires_auth(client):
     res = client.get("/api/projects/1/documents")
     assert res.status_code == 401
@@ -332,7 +351,7 @@ def test_unexpected_errors_never_leave_a_file_processing(signed_in, monkeypatch)
     def broken_settings(user_id):
         raise RuntimeError("settings table is locked")
 
-    monkeypatch.setattr("app.routers.documents.get_user_settings", broken_settings)
+    monkeypatch.setattr("app.services.documents.ingestion_service.get_user_settings", broken_settings)
     doc = upload_markdown(signed_in, project_id)
 
     failed = fetch_document(signed_in, project_id, doc["id"])

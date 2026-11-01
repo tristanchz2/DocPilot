@@ -1,13 +1,13 @@
-import json
 import logging
 import time
-import urllib.error
-import urllib.request
 from typing import List, Optional
 
 from ...core.endpoints import openai_compatible_url
+from ...core.embedding_identity import valid_vector
 from ...core.security import get_ssl_context
 from ..llm import llm_trace
+from ..llm.model_transport import post_json
+from ..llm.model_errors import ModelRequestCancelled
 
 logger = logging.getLogger(__name__)
 
@@ -30,20 +30,15 @@ def generate_single_embedding(
         ]
         for url, body in endpoints:
             try:
-                data_bytes = json.dumps(body).encode("utf-8")
-                req = urllib.request.Request(
-                    url,
-                    data=data_bytes,
-                    headers={"Content-Type": "application/json", "User-Agent": "KnowledgeHub/1.0"},
-                )
-                with urllib.request.urlopen(req, timeout=10) as response:
-                    res = json.loads(response.read().decode("utf-8"))
-                    if "embedding" in res and isinstance(res["embedding"], list):
-                        return res["embedding"]
-                    if "embeddings" in res and isinstance(res["embeddings"], list) and len(res["embeddings"]) > 0:
-                        return res["embeddings"][0]
+                res = post_json(url, body, {"Content-Type": "application/json", "User-Agent": "KnowledgeHub/1.0"}, 10)
+                if isinstance(res.get("embedding"), list):
+                    return res["embedding"]
+                if isinstance(res.get("embeddings"), list) and res["embeddings"]:
+                    return res["embeddings"][0]
+            except ModelRequestCancelled:
+                raise
             except Exception as e:
-                logger.debug("Ollama embedding attempt at %s failed: %s", url, e)
+                logger.debug("Ollama embedding attempt failed: %s", type(e).__name__)
         return None
 
     elif provider in ("openai", "custom", "online"):
@@ -56,15 +51,14 @@ def generate_single_embedding(
             headers["Authorization"] = f"Bearer {api_key}"
         body = {"model": model, "input": text}
         try:
-            data_bytes = json.dumps(body).encode("utf-8")
-            req = urllib.request.Request(endpoint, data=data_bytes, headers=headers)
-            with urllib.request.urlopen(req, timeout=15, context=get_ssl_context()) as response:
-                res = json.loads(response.read().decode("utf-8"))
-                data = res.get("data", [])
-                if data and isinstance(data, list) and "embedding" in data[0]:
-                    return data[0]["embedding"]
+            res = post_json(endpoint, body, headers, 15, context=get_ssl_context())
+            data = res.get("data", [])
+            if data and isinstance(data, list) and "embedding" in data[0]:
+                return data[0]["embedding"]
+        except ModelRequestCancelled:
+            raise
         except Exception as e:
-            logger.debug("OpenAI embedding attempt at %s failed: %s", endpoint, e)
+            logger.debug("Online embedding attempt failed: %s", type(e).__name__)
         return None
 
     return None
@@ -99,7 +93,9 @@ def generate_embeddings_for_chunks(
                 model=model,
                 api_key=api_key,
             )
-            embeddings.append(vec)
+            embeddings.append(vec if valid_vector(vec) else None)
+        except ModelRequestCancelled:
+            raise
         except Exception as e:
             logger.warning("Error generating embedding for chunk: %s", e)
             embeddings.append(None)
@@ -132,13 +128,16 @@ def generate_query_embedding(
     api_key = user_settings.get("embedding_api_key", "")
 
     try:
-        return generate_single_embedding(
+        vector = generate_single_embedding(
             text=query.strip(),
             provider=provider,
             base_url=base_url,
             model=model,
             api_key=api_key,
         )
+        return vector if valid_vector(vector) else None
+    except ModelRequestCancelled:
+        raise
     except Exception as e:
         logger.warning("Error generating embedding for query: %s", e)
         return None

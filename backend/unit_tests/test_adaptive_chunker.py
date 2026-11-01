@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app.routers import documents
+from app.services.documents import ingestion_service as documents
 from app.services.documents import fulltext_service as fulltext
 from app.services.rag.chunker import (
      DEFAULT_CHUNK_OVERLAP,
@@ -418,7 +418,7 @@ class PipelineCompatibilityTests(unittest.TestCase):
             patch.object(documents, "find_project_by_id", return_value={"id": 3, "expert": "basic"}),
             patch.object(documents, "update_project_document_status"),
         ):
-            documents._process_document(7, 3, 2, "key", "spec.md", 512)
+            documents.process_document(7, 3, 2, "key", "spec.md", 512)
 
         self.assertEqual(
             embedded_inputs[0][0],
@@ -475,7 +475,7 @@ class PipelineCompatibilityTests(unittest.TestCase):
             patch.object(documents, "find_project_by_id", return_value={"id": 3, "expert": "basic"}),
             patch.object(documents, "update_project_document_status"),
         ):
-            documents._process_document(7, 3, 2, "key", "spec.md", 512)
+            documents.process_document(7, 3, 2, "key", "spec.md", 512)
 
         # 1. Embedding text must include the contextual summary prefix, section header, and chunk content
         self.assertEqual(

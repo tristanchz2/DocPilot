@@ -66,13 +66,13 @@ class AgentContext:
 
     def reserves(self, phase):
         review = self.phase_limits("verification")
+        review_reserve = (1, review.context_tokens, review.max_output_tokens, review.timeout_seconds) if self.config.verification_enabled else (0, 0, 0, 0)
         if phase in {"decision", "tool", "expansion", "grading"}:
             answer = self.config.limits
-            return (2, answer.context_tokens + review.context_tokens,
-                    answer.max_output_tokens + review.max_output_tokens,
-                    answer.timeout_seconds + review.timeout_seconds)
+            return tuple(a + b for a, b in zip(
+                (1, answer.context_tokens, answer.max_output_tokens, answer.timeout_seconds), review_reserve))
         if phase in {"answer", "revision"}:
-            return 1, review.context_tokens, review.max_output_tokens, review.timeout_seconds
+            return review_reserve
         return 0, 0, 0, 0
 
     def can_start(self, phase, messages, tools=None):

@@ -62,7 +62,12 @@ REVIEW CRITERIA
    examples merely because a source contains them.
 4. Statements about sources: verify claims such as 'the sources do not define X'
    against all supplied passages. If a passage defines X, identify that conflict.
-5. Internal consistency: check that the introduction, body and conclusion agree.
+5. Conflicting sources: check both sides and their citations. An answer that faithfully
+   reports an unresolved source conflict can be supported; disagreement between sources
+   alone does not make that answer contradicted. Silently selecting or averaging claims
+   is not justified. A superseding rule needs explicit authority, scope and effective-date
+   evidence; filenames and upload order do not establish precedence.
+6. Internal consistency: check that the introduction, body and conclusion agree.
    A disclaimer at the end does not fix an unsupported statement left in the body.
 
 OVERALL CLASSIFICATION: choose exactly one

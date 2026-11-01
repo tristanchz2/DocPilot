@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it } from "vitest";
-import { VerificationAccordion } from "../src/pages/ProjectPage/VerificationAccordion";
+import { VerificationAccordion, VerificationNotice } from "../src/pages/ProjectPage/VerificationAccordion";
 import type { VerificationReport } from "../src/types";
 
 const report: VerificationReport = {
@@ -128,4 +128,50 @@ it("shows the question and never labels technical history as insufficient eviden
   expect(screen.queryByText(/Insufficient evidence/)).not.toBeInTheDocument();
   expect(screen.queryByText("{}")).not.toBeInTheDocument();
   expect(screen.getByText(/No arguments required/)).toBeVisible();
+});
+
+
+it.each([
+  ["insufficient", "Insufficient evidence", "entire project"],
+  ["partially_supported", "Only partly supported", "remaining issues"],
+  ["contradicted", "Answer conflicts with evidence", "retained below"],
+] as const)("shows %s beside the answer without opening details", (classification, title, explanation) => {
+  render(<VerificationNotice report={{ ...report, classification }} />);
+  expect(screen.getByRole("complementary", { name: "Answer verification status" })).toBeVisible();
+  expect(screen.getByText(title)).toBeVisible();
+  expect(screen.getByText(new RegExp(explanation))).toBeVisible();
+});
+
+it("keeps review outages distinct from missing evidence in the answer notice", () => {
+  render(<VerificationNotice report={{ ...report, classification: null, status: "unavailable",
+    termination_reason: "provider_timeout" }} />);
+  expect(screen.getByText("Verification unavailable")).toBeVisible();
+  expect(screen.getByText(/has not been verified/)).toBeVisible();
+  expect(screen.queryByText("Insufficient evidence")).not.toBeInTheDocument();
+});
+
+it("does not turn a supported account of source conflict into an answer warning", () => {
+  const { container } = render(<VerificationNotice report={{ ...report, status: "pass", classification: "supported",
+    summary: "The answer faithfully reports two conflicting sources." }} />);
+  expect(container).toBeEmptyDOMElement();
+});
+
+it("does not infer verification for an answer without a report", () => {
+  const { container } = render(<VerificationNotice />);
+  expect(container).toBeEmptyDOMElement();
+});
+
+it("keeps a failed revision's known contradiction visible", () => {
+  render(<VerificationNotice report={{ ...report, classification: "contradicted", status: "failed",
+    termination_reason: "revision_unavailable" }} />);
+  expect(screen.getByText("Answer conflicts with evidence")).toBeVisible();
+  expect(screen.queryByText("Verification unavailable")).not.toBeInTheDocument();
+});
+
+it("handles legacy provider failures consistently in the notice and details", () => {
+  render(<><VerificationNotice report={{ ...report, termination_reason: "provider_timeout" }} />
+    <VerificationAccordion report={{ ...report, termination_reason: "provider_timeout" }} sources={[]} /></>);
+  expect(screen.getByText("Verification unavailable")).toBeVisible();
+  expect(screen.getByText("Review unavailable")).toBeVisible();
+  expect(screen.queryByText("Insufficient evidence")).not.toBeInTheDocument();
 });
