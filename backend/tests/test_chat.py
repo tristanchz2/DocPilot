@@ -3,9 +3,10 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def legacy_chat_path(monkeypatch):
+def legacy_chat_path(monkeypatch, rag_model_transport):
     """This suite covers legacy RAG; unit_tests/test_agents.py covers native agents."""
     monkeypatch.setenv("AGENTS_ENABLED", "false")
+    return rag_model_transport
 
 
 def test_rag_chat_requires_auth(client):
@@ -18,7 +19,7 @@ def test_rag_chat_nonexistent_project(signed_in):
     assert res.status_code == 404
 
 
-def test_rag_chat_success_with_sources(signed_in):
+def test_rag_chat_success_with_sources(signed_in, legacy_chat_path):
     # 1. Create project
     create_res = signed_in.post("/api/projects", json={"title": "RAG Chat Project"})
     assert create_res.status_code == 201
@@ -53,6 +54,11 @@ Convolutional layers are widely used in computer vision.
     assert "backpropagation" in data["sources"][0]["content"].lower() or "gradient descent" in data["sources"][0]["content"].lower() or "neural" in data["sources"][0]["content"].lower()
     assert data["model"] != ""
     assert data["provider"] != ""
+    assert len(legacy_chat_path) == 1
+    messages = legacy_chat_path[0]["messages"]
+    assert "deep_learning.md" in messages[0]["content"]
+    assert "Backpropagation" in messages[0]["content"]
+    assert messages[-1]["content"] == "How do deep neural networks optimize weights?"
 
 
 def test_rag_chat_fails_when_llm_unconfigured(signed_in):

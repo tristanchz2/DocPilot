@@ -1,8 +1,6 @@
 """Async HTTP and cooperative synchronous orchestration; cancellation is joined."""
 import asyncio
 import concurrent.futures
-import json
-import os
 import threading
 import weakref
 from contextvars import ContextVar
@@ -10,60 +8,15 @@ from contextvars import ContextVar
 import httpx
 
 from ...core.document_chat import fits_budget
-from ...core.endpoints import openai_compatible_url
-from ...core.security import get_ssl_context
+from .chat_protocol import request_parts, completion
+from .model_errors import ModelServiceError, ModelRequestCancelled
+from .model_transport import async_post_json, async_request_json
 
 CURRENT_TRANSPORT = ContextVar('document_async_transport', default=None)
 CURRENT_MODEL_ADMISSION = ContextVar('model_admission', default=None)
 CURRENT_MODEL_SETTLEMENT = ContextVar('model_settlement', default=None)
 _SLOTS = weakref.WeakKeyDictionary()
 MAX_REPLY_BYTES = 2*1024*1024
-
-
-class ModelServiceError(RuntimeError):
-    """Recoverable provider failure, distinct from cancellation and access errors."""
-
-    def __init__(self, message, *, code="provider_error", status_code=None):
-        super().__init__(message)
-        self.code = code
-        self.status_code = status_code
-
-
-def request_parts(messages, settings, limits):
-    provider = (settings.get('chat_provider') or 'ollama').strip().lower()
-    model = (settings.get('chat_model') or '').strip()
-    base = (settings.get('chat_base_url') or '').strip().rstrip('/')
-    if not model or not base or model == 'unconfigured' or base == 'http://unconfigured':
-        raise RuntimeError('Configure the chat model and endpoint in Settings.')
-    headers = {'Content-Type': 'application/json', 'User-Agent': 'KnowledgeHub/1.0'}
-    if provider == 'ollama':
-        return provider, base+'/api/chat', headers, {
-            'model': model, 'messages': messages, 'stream': False,
-            'options': {'temperature': 0, 'num_ctx': limits.context_tokens,
-                        'num_predict': limits.max_output_tokens}}, True
-    if provider not in ('online', 'openai', 'custom'):
-        raise RuntimeError('Unsupported chat provider.')
-    key = (settings.get('chat_api_key') or os.environ.get('OPENAI_API_KEY', '')).strip()
-    if not key:
-        raise RuntimeError('Configure the chat API key in Settings.')
-    headers['Authorization'] = f'Bearer {key}'
-    return provider, openai_compatible_url(base, 'chat/completions'), headers, {
-        'model': model, 'messages': messages, 'temperature': 0, 'max_tokens': limits.max_output_tokens}, get_ssl_context()
-
-
-def completion(payload, provider):
-    if provider == 'ollama':
-        if payload.get('done') is not True or payload.get('done_reason') != 'stop':
-            raise RuntimeError('The chat model did not finish normally (possibly truncated).')
-        text = (payload.get('message') or {}).get('content')
-    else:
-        choices = payload.get('choices') or []
-        if not choices or choices[0].get('finish_reason') != 'stop':
-            raise RuntimeError('The chat model did not finish normally (possibly truncated).')
-        text = (choices[0].get('message') or {}).get('content')
-    if not isinstance(text, str) or not text.strip():
-        raise RuntimeError('The chat model returned an empty answer.')
-    return text.strip()
 
 
 async def async_bounded_chat(messages, settings, limits, tools=None):
@@ -77,21 +30,8 @@ async def async_bounded_chat(messages, settings, limits, tools=None):
     try:
         async with asyncio.timeout(limits.timeout_seconds):
             async with slot:
-                async with httpx.AsyncClient(verify=verify, timeout=limits.timeout_seconds, follow_redirects=False) as client:
-                    async with client.stream('POST', endpoint, headers=headers, json=body) as response:
-                        if response.status_code >= 300:
-                            raise ModelServiceError(f'The chat model returned HTTP {response.status_code}.',
-                                                    code='provider_http_error', status_code=response.status_code)
-                        data = bytearray()
-                        async for part in response.aiter_bytes():
-                            data.extend(part)
-                            if len(data) > MAX_REPLY_BYTES:
-                                raise ModelServiceError('The chat model response is too large.', code='invalid_response_structure')
-                payload = json.loads(data)
-                if not isinstance(payload, dict):
-                    raise ModelServiceError('The chat model returned an invalid response.', code='invalid_response_structure')
-                if payload.get('error') is not None:
-                    raise ModelServiceError('The chat provider reported an error.', code='provider_error')
+                payload = await async_post_json(endpoint, body, headers, limits.timeout_seconds,
+                                                verify=verify, max_reply_bytes=MAX_REPLY_BYTES)
                 settlement = CURRENT_MODEL_SETTLEMENT.get()
                 if settlement is not None:
                     settlement(limits, payload, provider)
@@ -142,15 +82,34 @@ class RequestTransport:
         admission = CURRENT_MODEL_ADMISSION.get()
         if admission is not None:
             limits = admission(messages, limits, tools)
+        return self._submit(lambda: self.run(messages, settings, limits, tools))
+
+    async def run_json(self, endpoint, body, headers, timeout, context, max_reply_bytes, method):
+        task = asyncio.current_task()
+        self.tasks.add(task)
+        try:
+            if self.stopped.is_set():
+                raise asyncio.CancelledError()
+            return await async_request_json(endpoint, body, headers, timeout, method=method,
+                                         verify=context if context is not None else True,
+                                         max_reply_bytes=max_reply_bytes)
+        finally:
+            self.tasks.discard(task)
+
+    def call_json(self, endpoint, body, headers, timeout, *, context=None, max_reply_bytes=MAX_REPLY_BYTES, method="POST"):
+        # Raw requests (e.g. embedding) share cancellation, not chat admission/settlement.
+        return self._submit(lambda: self.run_json(endpoint, body, headers, timeout, context, max_reply_bytes, method))
+
+    def _submit(self, operation):
         with self.lock:
             if self.stopped.is_set():
-                raise RuntimeError('Document chat was cancelled; no complete answer was returned.')
-            future = asyncio.run_coroutine_threadsafe(self.run(messages, settings, limits, tools), self.loop)
+                raise ModelRequestCancelled('Document chat was cancelled; no complete answer was returned.')
+            future = asyncio.run_coroutine_threadsafe(operation(), self.loop)
             self.futures.add(future)
         try:
             return future.result()
         except concurrent.futures.CancelledError:
-            raise RuntimeError('Document chat was cancelled; no complete answer was returned.') from None
+            raise ModelRequestCancelled('Document chat was cancelled; no complete answer was returned.') from None
         finally:
             with self.lock:
                 self.futures.discard(future)

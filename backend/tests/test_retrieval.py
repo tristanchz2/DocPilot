@@ -25,7 +25,9 @@ def test_retrieval_nonexistent_project(signed_in):
     assert res.status_code == 404
 
 
-def test_hybrid_retrieval_with_document_summary(signed_in):
+def test_hybrid_retrieval_with_document_summary(signed_in, monkeypatch):
+    # Exercise a real stored/query vector pair without requiring a model server.
+    monkeypatch.setattr('app.services.rag.embedding_service.generate_single_embedding', lambda *args, **kwargs: [1., 0.])
     # 1. Create project
     create_res = signed_in.post("/api/projects", json={"title": "RAG Project"})
     assert create_res.status_code == 201
@@ -91,3 +93,9 @@ Leader election occurs when heartbeats time out. Log replication guarantees cons
     )
     assert res_dense.status_code == 200
     assert res_dense.json()["success"] is True
+    assert res_dense.json()['chunks']
+    monkeypatch.setattr('app.services.rag.embedding_service.generate_single_embedding', lambda *args, **kwargs: None)
+    unavailable = signed_in.post(f'/api/projects/{project_id}/retrieval', json={'query': 'physics', 'mode': 'dense'})
+    assert unavailable.json()['status'] == 'failed'
+    assert unavailable.json()['success'] is False
+    assert 'dense_embedding_unavailable' in unavailable.json()['warnings']

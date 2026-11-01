@@ -19,7 +19,7 @@ from app.services.preprocessing.base import PreprocessResult
 from app.services.preprocessing.docling import DoclingServePreprocessor
 from app.services.documents.storage_service import StorageService
 from app import database
-from app.routers import documents
+from app.services.documents import ingestion_service as documents
 
 SETTINGS = {'chat_provider': 'ollama', 'chat_model': 'test', 'chat_base_url': 'http://mock.invalid'}
 PROFILE = json.dumps({'ollama/test': {'context_tokens': 12000, 'max_output_tokens': 1000, 'timeout_seconds': 20}})
@@ -308,7 +308,7 @@ class BudgetTransportTests(OfflineCase):
     def test_total_deadline_discards_late_response(self):
         response = self.response({'done': True, 'done_reason': 'stop', 'message': {'content': 'late'}})
         with patch('urllib.request.urlopen', return_value=response), patch.object(transport.time, 'monotonic', side_effect=[0, 0, 11]):
-            with self.assertRaisesRegex(RuntimeError, 'exceeded its timeout'):
+            with self.assertRaisesRegex(RuntimeError, 'timed out'):
                 transport.bounded_chat(self.messages, SETTINGS, self.limits)
 
     def test_generation_slot_busy_is_bounded(self):
@@ -402,7 +402,7 @@ class PersistenceTests(OfflineCase):
             stack.enter_context(patch.object(documents, 'get_project_document', return_value={'id': 7, 'category': None}))
             analysis = stack.enter_context(patch.object(documents, 'analyse_document'))
             status = stack.enter_context(patch.object(documents, 'update_project_document_status'))
-            documents._process_document(7, 3, 2, 'original', 'a.md', 512)
+            documents.process_document(7, 3, 2, 'original', 'a.md', 512)
         self.assertEqual(states, ['fulltext', 'ranges', 'chunk_summary'])
         preprocessing.assert_called_once()
         summary.assert_called_once()
@@ -416,30 +416,30 @@ class PersistenceTests(OfflineCase):
             stack.enter_context(patch.object(documents, 'run_preprocessing', return_value=PreprocessResult(TEXT, 'mock', completeness='complete')))
             stack.enter_context(patch.object(documents, 'save_fulltext', side_effect=RuntimeError('storage unavailable')))
             status = stack.enter_context(patch.object(documents, 'update_project_document_status'))
-            documents._process_document(7, 3, 2, 'original', 'a.md', 512)
+            documents.process_document(7, 3, 2, 'original', 'a.md', 512)
         self.assertEqual(status.call_args.kwargs['status'], 'failed')
         self.assertEqual(status.call_args.kwargs['processing_stage'], 'preprocessing')
 
     def test_scoped_native_sql_filters_before_order_limit(self):
         connection = MagicMock()
         connection.__enter__.return_value = connection
-        connection.execute.return_value.fetchall.return_value = [{'id': 1}]
+        connection.execute.return_value.fetchall.return_value = [{'id': 1, 'distance': .2, 'score': 1.}]
         with patch.object(database, 'connect', return_value=connection):
             database.hybrid_search_chunks(3, 2, 'fact', [1.0, 0.0], limit=1, document_ids=[7])
-        sql, params = connection.execute.call_args.args
-        self.assertEqual(sql.count('c.document_id = ANY(%s::bigint[])'), 2)
-        self.assertEqual(params.count([7]), 2)
-        for query in sql.split('sparse_matches AS')[:2]:
-            self.assertLess(query.index('c.document_id = ANY'), query.index('LIMIT'))
+        self.assertEqual(connection.execute.call_count, 2)
+        for call in connection.execute.call_args_list:
+            sql, params = call.args
+            self.assertEqual(sql.count('c.document_id = ANY(%s::bigint[])'), 1)
+            self.assertEqual(params.count([7]), 1)
+            self.assertLess(sql.index('c.document_id = ANY'), sql.index('LIMIT'))
 
     def test_scoped_fallback_never_uses_out_of_scope_chunks(self):
         connection = MagicMock()
         connection.__enter__.return_value = connection
-        result = SimpleNamespace(fetchall=lambda: [{**CHUNKS[0], 'id': 1, 'project_id': 3, 'filename': 'a.md', 'embedding': None, 'token_count': 5}])
-        connection.execute.side_effect = [result, RuntimeError('FTS unavailable')]
+        connection.execute.side_effect = database.psycopg.OperationalError('FTS unavailable')
         with patch.object(database, 'connect', return_value=connection):
-            rows = database.hybrid_search_chunks(3, 2, 'First', None, limit=1, document_ids=[7])
-        self.assertEqual(rows[0]['document_id'], 7)
+            with self.assertRaises(database.RetrievalSearchError):
+                database.hybrid_search_chunks(3, 2, 'First', None, limit=1, document_ids=[7])
         self.assertIn('c.document_id = ANY', connection.execute.call_args_list[0].args[0])
         self.assertIn([7], connection.execute.call_args_list[0].args[1])
         connection.rollback.assert_called_once()
@@ -474,7 +474,7 @@ class PersistenceTests(OfflineCase):
         from app.services.rag import rag_service
         retrieval = SimpleNamespace(chunks=[SimpleNamespace(document_id=7, filename='a.md', chunk_index=1, content='real fact', rrf_score=0.25)])
         limits = ModelLimits(8192, 1000, 10)
-        with patch.object(rag_service, 'get_user_settings', return_value={**SETTINGS, '_force_test_failure': True}), patch.object(rag_service, 'retrieve_project_chunks', return_value=retrieval) as retrieve, patch.object(rag_service, 'check_llm_configured', return_value=(True, '')), patch.object(rag_service, 'bounded_chat', return_value='local grounded answer') as llm:
+        with patch.object(rag_service, 'get_user_settings', return_value=SETTINGS), patch.object(rag_service, 'retrieve_project_chunks', return_value=retrieval) as retrieve, patch.object(rag_service, 'check_llm_configured', return_value=(True, '')), patch.object(rag_service, 'bounded_chat', return_value='local grounded answer') as llm:
             result = rag_service.execute_rag_chat(3, 2, 'fact?', top_k=2, document_ids=[7], limits=limits)
         self.assertEqual(retrieve.call_args.kwargs['document_ids'], [7])
         self.assertEqual(retrieve.call_args.kwargs['top_k'], 2)

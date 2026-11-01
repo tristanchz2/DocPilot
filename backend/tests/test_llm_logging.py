@@ -19,6 +19,7 @@ from app.services.llm.llm_service import chat_complete
 class _Reply:
     def __init__(self, payload: bytes) -> None:
         self._payload = payload
+        self.read1 = io.BytesIO(payload).read1
 
     def read(self) -> bytes:
         return self._payload
@@ -64,7 +65,7 @@ def test_a_rate_limit_is_logged_and_the_error_says_so(monkeypatch, caplog):
             chat_complete("system", "user", _online())
 
     assert "HTTP 429" in caplog.text
-    assert "rate limit exceeded" in caplog.text
+    assert "rate limit exceeded" not in caplog.text
 
 
 def test_ask_json_names_the_stage_for_every_call(caplog):

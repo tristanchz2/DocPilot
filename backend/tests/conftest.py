@@ -562,7 +562,23 @@ def fr_factory():
 
 
 @pytest.fixture()
-def client():
+def document_model_transport(monkeypatch):
+    """Only replace provider I/O; ingestion still builds/parses/bounds real summaries."""
+    calls = []
+    def send(endpoint, body, headers, timeout, **kwargs):
+        calls.append(body)
+        prompt = body["messages"][-1]["content"]
+        indices = re.findall(r'<chunk index="(\d+)"', prompt)
+        content = json.dumps({index: f"Context {index}" for index in indices})
+        return {"message": {"content": content}, "choices": [{"message": {"content": content}}]}
+    monkeypatch.setattr("app.services.documents.summary_service.post_json", send)
+    monkeypatch.setattr("app.services.documents.summary_service.get_json",
+                        lambda *args, **kwargs: {"models": [{"name": "llama3.2:latest"}]})
+    return calls
+
+
+@pytest.fixture()
+def client(document_model_transport):
     from app.main import app
 
     with TestClient(app) as test_client:
@@ -607,3 +623,18 @@ def other_user(client, mailbox):
         set_nickname(client, "Intruder")
 
     return switch
+
+
+@pytest.fixture
+def rag_model_transport(monkeypatch):
+    calls = []
+    def send(endpoint, body, headers, timeout, **kwargs):
+        calls.append(body)
+        return {"done": True, "done_reason": "stop", "message": {"content": "Grounded test answer [deep_learning.md]"},
+                "choices": [{"finish_reason": "stop", "message": {"content": "Grounded test answer [deep_learning.md]"}}]}
+    async def async_send(*args, **kwargs):
+        return send(*args, **kwargs)
+    monkeypatch.setattr("app.services.rag.rag_service.post_json", send)
+    monkeypatch.setattr("app.services.llm.bounded_llm_service.post_json", send)
+    monkeypatch.setattr("app.services.llm.cancellable_chat_service.async_post_json", async_send)
+    return calls

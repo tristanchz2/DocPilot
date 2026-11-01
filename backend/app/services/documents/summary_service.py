@@ -1,18 +1,45 @@
+import time
 import json
 import logging
 import os
 import re
-import urllib.error
-import urllib.request
 from typing import Optional
 
 from ...core.endpoints import openai_compatible_url
 from ...core.security import get_ssl_context
 from ..llm import llm_trace
+from ..llm.model_transport import post_json, get_json
+from ..llm.model_errors import ModelServiceError, ModelRequestCancelled
+from ..rag.chunker.tokens import approx_token_count, detect_language, CHARS_PER_TOKEN
 
 logger = logging.getLogger(__name__)
 
 WHAT_CHUNKS = "chunk summaries"
+
+
+def chunk_summary_budget(chunk: str) -> int:
+    """Ten percent of the body using the project's language-aware token estimate."""
+    body = chunk.strip()
+    return approx_token_count(body, detect_language(body)) // 10
+
+
+def limit_chunk_summary(summary: str, budget: int) -> str:
+    """Bound model output locally; never pad short summaries or add an ellipsis."""
+    text = summary.strip()
+    if budget <= 0 or not text:
+        return ""
+    language = detect_language(text)
+    if approx_token_count(text, language) <= budget:
+        return text
+    end = min(len(text), int(budget * CHARS_PER_TOKEN[language]))
+    # Avoid cutting a Latin word in half. CJK text may be cut between characters.
+    if 0 < end < len(text) and text[end - 1].isascii() and text[end - 1].isalnum() and text[end].isascii() and text[end].isalnum():
+        end = text.rfind(' ', 0, end) + 1
+    text = text[:end].strip()
+    # A shortened mixed-language prefix may have a different language estimate.
+    while text and approx_token_count(text, detect_language(text)) > budget:
+        text = text[:-1].rstrip()
+    return text
 
 
 def _extractive_summary(content: str, filename: str = "") -> str:
@@ -64,25 +91,17 @@ def check_llm_configured(user_settings: Optional[dict]) -> tuple[bool, str]:
     elif chat_provider == "ollama":
         if chat_model in ("unconfigured", "") or chat_base_url in ("http://unconfigured", ""):
             return False, "Ollama chat model or endpoint is not configured."
-        # If in pytest environment and not forcing failure, allow
-        if os.environ.get("PYTEST_CURRENT_TEST") and not user_settings.get("_force_test_failure"):
-            return True, ""
         # Check if Ollama is accessible and has the requested chat model installed
         try:
-            req = urllib.request.Request(f"{chat_base_url.rstrip('/')}/api/tags", headers={"User-Agent": "KnowledgeHub/1.0"})
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                if resp.status == 200:
-                    tags = json.loads(resp.read().decode("utf-8"))
-                    installed = [m.get("name", "") for m in tags.get("models", [])]
-                    model_found = any(
-                        m == chat_model or m.startswith(f"{chat_model}:")
-                        for m in installed
-                    )
-                    if not model_found:
-                        return False, f"Ollama model '{chat_model}' is not installed locally. Run 'ollama pull {chat_model}' or configure an online LLM (OpenAI) in Settings."
-                    return True, ""
-        except urllib.error.URLError:
-            return False, f"Cannot connect to local Ollama at {chat_base_url}. Please ensure Ollama is running ('ollama serve') or configure an online LLM (OpenAI) in Settings."
+            tags = get_json(f"{chat_base_url.rstrip('/')}/api/tags", {"User-Agent": "KnowledgeHub/1.0"}, 3)
+            installed = [m.get("name", "") for m in tags.get("models", [])]
+            if not any(m == chat_model or m.startswith(f"{chat_model}:") for m in installed):
+                return False, f"Ollama model '{chat_model}' is not installed locally. Run 'ollama pull {chat_model}' or configure an online LLM (OpenAI) in Settings."
+            return True, ""
+        except ModelServiceError as exc:
+            return False, str(exc)
+        except ModelRequestCancelled:
+            raise
         except Exception as e:
             return False, f"Failed to connect to Ollama at {chat_base_url}: {e}"
 
@@ -142,46 +161,24 @@ def _call_llm_for_chunk_json(
             "temperature": 0.2,
         }
         started = llm_trace.log_request("online", model, len(user_prompt), 30, what=WHAT_CHUNKS)
-        data_bytes = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
-            endpoint,
-            data=data_bytes,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-                "User-Agent": "KnowledgeHub/1.0",
-            },
-        )
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}", "User-Agent": "KnowledgeHub/1.0"}
+        deadline = time.monotonic() + 30
         try:
-            with urllib.request.urlopen(req, timeout=30, context=get_ssl_context()) as response:
-                res = json.loads(response.read().decode("utf-8"))
-                choices = res.get("choices", [])
-                if choices and "message" in choices[0] and "content" in choices[0]["message"]:
-                    raw_json = choices[0]["message"]["content"].strip()
-                    llm_trace.log_reply(started, "online", model, len(raw_json), what=WHAT_CHUNKS)
-                    return _parse_json_dict(raw_json)
-        except urllib.error.HTTPError as e:
-            llm_trace.log_failure(started, "online", model, f"HTTP {e.code}", what=WHAT_CHUNKS)
-            # If the endpoint doesn't support response_format={"type": "json_object"}, retry without it
-            if body.get("response_format"):
-                body.pop("response_format")
-                retry_bytes = json.dumps(body).encode("utf-8")
-                retry_req = urllib.request.Request(
-                    endpoint,
-                    data=retry_bytes,
-                    headers={
-                        "Content-Type": "application/json",
-                        "Authorization": f"Bearer {api_key}",
-                        "User-Agent": "KnowledgeHub/1.0",
-                    },
-                )
-                with urllib.request.urlopen(retry_req, timeout=30, context=get_ssl_context()) as retry_res:
-                    res = json.loads(retry_res.read().decode("utf-8"))
-                    choices = res.get("choices", [])
-                    if choices and "message" in choices[0] and "content" in choices[0]["message"]:
-                        raw_json = choices[0]["message"]["content"].strip()
-                        return _parse_json_dict(raw_json)
-            raise
+            res = post_json(endpoint, body, headers, 30, context=get_ssl_context(), deadline=deadline)
+        except ModelServiceError as exc:
+            llm_trace.log_failure(started, "online", model, str(exc), what=WHAT_CHUNKS)
+            # Some compatible endpoints reject JSON mode. Retry only validation errors,
+            # within the original deadline, never authentication/rate-limit/server errors.
+            if exc.status_code not in (400, 422):
+                raise
+            body.pop("response_format")
+            res = post_json(endpoint, body, headers, max(0, deadline - time.monotonic()),
+                            context=get_ssl_context(), deadline=deadline)
+        choices = res.get("choices", [])
+        if choices and "message" in choices[0] and "content" in choices[0]["message"]:
+            raw_json = choices[0]["message"]["content"].strip()
+            llm_trace.log_reply(started, "online", model, len(raw_json), what=WHAT_CHUNKS)
+            return _parse_json_dict(raw_json)
         raise RuntimeError("Empty response from LLM for chunk summaries.")
 
     elif provider == "ollama":
@@ -197,25 +194,14 @@ def _call_llm_for_chunk_json(
             "options": {"temperature": 0.2},
         }
         started = llm_trace.log_request("ollama", model, len(user_prompt), 30, what=WHAT_CHUNKS)
-        data_bytes = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=data_bytes,
-            headers={"Content-Type": "application/json", "User-Agent": "KnowledgeHub/1.0"},
-        )
         try:
-            with urllib.request.urlopen(req, timeout=30) as response:
-                res = json.loads(response.read().decode("utf-8"))
-                if "message" in res and "content" in res["message"]:
-                    raw_json = res["message"]["content"].strip()
-                    llm_trace.log_reply(started, "ollama", model, len(raw_json), what=WHAT_CHUNKS)
-                    return _parse_json_dict(raw_json)
-                elif "response" in res and res["response"].strip():
-                    raw_json = res["response"].strip()
-                    llm_trace.log_reply(started, "ollama", model, len(raw_json), what=WHAT_CHUNKS)
-                    return _parse_json_dict(raw_json)
-        except Exception as e:
-            llm_trace.log_failure(started, "ollama", model, e, what=WHAT_CHUNKS)
+            res = post_json(url, body, {"Content-Type": "application/json", "User-Agent": "KnowledgeHub/1.0"}, 30)
+            raw_json = ((res.get("message") or {}).get("content") or res.get("response") or "").strip()
+            if raw_json:
+                llm_trace.log_reply(started, "ollama", model, len(raw_json), what=WHAT_CHUNKS)
+                return _parse_json_dict(raw_json)
+        except ModelServiceError as exc:
+            llm_trace.log_failure(started, "ollama", model, str(exc), what=WHAT_CHUNKS)
             raise
 
         raise RuntimeError("Empty response from Ollama for chunk summaries.")
@@ -231,9 +217,8 @@ def generate_chunk_summaries(
     batch_size: int = 8,
 ) -> list[str]:
     """
-    Generate concise, situated contextual summaries for each chunk using the full document as context.
-    Following the Contextual Retrieval paradigm, each summary is concise (50-80 words/tokens)
-    and resolves pronouns, explains section roles, and notes prerequisites without duplicating chunk text.
+    Generate contextual summaries from a document preview, bounded to 10% of each
+    chunk body's estimated tokens. This uses a language heuristic, not a model tokenizer.
     """
     if not chunks:
         return []
@@ -242,32 +227,28 @@ def generate_chunk_summaries(
 
     if not user_settings:
         return ["" for _ in chunks]
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+    budgets = [chunk_summary_budget(chunk) for chunk in chunks]
 
     provider = (user_settings.get("chat_provider") or "ollama").strip().lower()
     base_url = (user_settings.get("chat_base_url") or "http://localhost:11434").strip().rstrip("/")
     model = (user_settings.get("chat_model") or "llama3.2").strip()
     api_key = (user_settings.get("chat_api_key") or os.environ.get("OPENAI_API_KEY", "")).strip()
 
-    # In unit tests, unless _mock_chunk_summaries or a custom test server is set, return empty strings
-    # to avoid attempting external network calls or altering legacy test assertions.
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        if user_settings.get("_mock_chunk_summaries"):
-            return [f"Contextual summary for chunk {i}: {c[:40].strip()}..." for i, c in enumerate(chunks)]
-        if user_settings.get("_force_test_failure"):
-            raise RuntimeError("Forced test failure")
-        if base_url in ("http://localhost:11434", "http://unconfigured", ""):
-            return ["" for _ in chunks]
-
     # Cap full document preview to 28,000 characters to prevent prompt overflow
     doc_context = content[:28000]
 
     system_prompt = (
         "You are an expert AI text analyzer specialized in document retrieval (RAG).\n"
-        "Given the full document as context, generate a short contextual summary (under 60 words / 80 tokens) "
+        "Given the document preview as context, generate a short contextual summary "
         "for each numbered chunk.\n"
+        "Each chunk has a max_summary_tokens budget equal to 10% of its estimated body tokens. "
+        "Stay within that budget; shorter summaries are fine. Use the chunk's language. "
+        "If the budget is too small for useful context, return an empty string.\n"
         "Requirements:\n"
         "1. Situate each chunk within the overall document (identify the section, topic, and its role).\n"
-        "2. Clarify pronouns, entities, and ambiguous references using the full document.\n"
+        "2. Clarify pronouns, entities, and ambiguous references using the supplied document preview.\n"
         "3. Highlight dependencies, prerequisites, or cross-references to other parts of the document.\n"
         "4. DO NOT repeat or rewrite the chunk content verbatim.\n"
         "5. Output MUST be a valid JSON object mapping each chunk index to its summary, for example:\n"
@@ -279,6 +260,8 @@ def generate_chunk_summaries(
     for start_idx in range(0, len(chunks), batch_size):
         end_idx = min(start_idx + batch_size, len(chunks))
         batch_chunks = chunks[start_idx:end_idx]
+        if not any(budgets[start_idx:end_idx]):
+            continue
 
         user_prompt_lines = [
             f"<document filename=\"{filename}\">",
@@ -287,8 +270,10 @@ def generate_chunk_summaries(
             "Generate concise contextual summaries for the following chunks from this document:\n",
         ]
         for i, text in enumerate(batch_chunks, start=start_idx):
+            if budgets[i] == 0:
+                continue
             preview = text[:1200]
-            user_prompt_lines.append(f'<chunk index="{i}">\n{preview}\n</chunk>')
+            user_prompt_lines.append(f'<chunk index="{i}" max_summary_tokens="{budgets[i]}">\n{preview}\n</chunk>')
 
         prompt = "\n".join(user_prompt_lines)
 
@@ -305,7 +290,9 @@ def generate_chunk_summaries(
             for i in range(start_idx, end_idx):
                 summ = batch_result.get(str(i)) or batch_result.get(i) or ""
                 if isinstance(summ, str) and summ.strip():
-                    results[i] = summ.strip()
+                    results[i] = limit_chunk_summary(summ, budgets[i])
+        except ModelRequestCancelled:
+            raise
         except Exception as e:
             logger.warning("Failed to generate contextual summaries for chunk batch %d-%d: %s", start_idx, end_idx - 1, e)
 

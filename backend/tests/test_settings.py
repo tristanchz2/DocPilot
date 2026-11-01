@@ -1,3 +1,4 @@
+import io
 from unittest.mock import MagicMock
 import json
 import urllib.request
@@ -57,7 +58,7 @@ def test_update_settings_invalid_dimension(signed_in):
 
 
 def test_test_embedding_ollama_mocked_success(signed_in, monkeypatch):
-    def mock_urlopen(req, timeout=5):
+    def mock_urlopen(req, timeout=5, context=None):
         url = req.full_url if hasattr(req, "full_url") else req
         mock_resp = MagicMock()
         if "/api/tags" in url:
@@ -68,7 +69,7 @@ def test_test_embedding_ollama_mocked_success(signed_in, monkeypatch):
             mock_resp.read.return_value = json.dumps({
                 "embedding": [0.1] * 768
             }).encode("utf-8")
-        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__enter__.return_value = io.BytesIO(mock_resp.read.return_value)
         return mock_resp
 
     monkeypatch.setattr(urllib.request, "urlopen", mock_urlopen)
@@ -104,16 +105,16 @@ def test_test_embedding_connection_refused(signed_in):
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is False
-    assert "Cannot connect" in data["message"]
+    assert data["error_code"] == "provider_connection_error"
 
 
 def test_test_chat_ollama_mocked(signed_in, monkeypatch):
-    def mock_urlopen(req, timeout=30):
+    def mock_urlopen(req, timeout=30, context=None):
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps({
             "response": "Hello from mocked Ollama!"
         }).encode("utf-8")
-        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__enter__.return_value = io.BytesIO(mock_resp.read.return_value)
         return mock_resp
 
     monkeypatch.setattr(urllib.request, "urlopen", mock_urlopen)

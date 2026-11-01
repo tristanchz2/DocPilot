@@ -95,3 +95,146 @@ output, exact passage IDs, coverage consistency, unavailable results, unchanged-
 caching, omitted evidence, budgets, cancellation, single-follow-up routing and HTTP streaming.
 Provider responses are mocked. Real-model retrieval quality and latency still require
 evaluation on representative questions and documents.
+
+## Contextual document embedding consistency
+
+### Current retrieval contract
+
+The primary retrieval path is query embedding → bounded dense/sparse queries → RRF →
+optional reranker → final top-k. `repositories/retrieval.py` owns SQL branch execution
+and diagnostics; `database.hybrid_search_chunks` and the old `search_backend` imports
+remain compatibility entry points.
+There is no all-project chunk scan or substring fallback after a database error.
+`RetrievalResponse.status` distinguishes `ok`, `empty`, `degraded`, and `failed`;
+warnings, active branches, branch statuses and candidate counts describe execution.
+A database failure is never converted into successful empty evidence. Agent tools
+return a retrieval error without admitting evidence; legacy RAG stops before generation.
+
+Reranking is wired into retrieval but defaults off. Its original query and evidence
+text are preserved; RRF scores and rerank scores are separate. When enabled, retrieval
+requests `min(100, max(20, 4 * top_k))` fused candidates before selecting final top-k.
+Unavailable weights or invalid reranker output retain RRF order and report degradation.
+Install the pinned runtime dependencies, then explicitly download model weights:
+
+```sh
+docker compose run --rm --no-deps backend python -m app.services.llm.reranker_backend
+```
+
+Set `RERANKER_ENABLED=true` and recreate the backend to enable it. Compose stores the
+weights in the `reranker_models` volume. No weight downloads occur during chat.
+
+`query_fusion_service.py` and `core/sparse_search.py` are experimental helpers, not
+enabled pipeline stages. Pending integration expectations are preserved under
+`backend/specifications`; they are not reported as passing current-version coverage.
+
+### Test entry points
+
+`make test-unit` runs the offline backend unit suite. `make test` runs pytest with both
+`backend/tests` and `backend/unit_tests`, then frontend tests. The Docker test command
+requires recreating the backend after adding the unit-test bind mount. Provider calls
+are mocked in the default suites. Real-model reranking and the two standalone pgvector
+fixtures are opt-in and reported as skipped unless their environment variables are set.
+
+The default API integration fixture creates/drops `elec5623_test`; use a disposable
+PostgreSQL server for the complete suite. The standalone vector fixtures require databases
+named `contextual_index_test` and `embedding_test` via `TEST_CONTEXTUAL_DATABASE_URL`
+and `TEST_EMBEDDING_DATABASE_URL`, respectively. They must start empty.
+
+### Input and rebuild behavior
+
+Document persistence is split into `repositories/documents.py` (lifecycle and status),
+`document_chunks.py` (source chunks), `embedding_index.py` (index provenance and atomic
+replacement), and `retrieval.py` (search). Shared project locking and vector serialization
+live in `repositories/common.py`. Repositories receive an explicit connection factory;
+they do not import `database.py`, routers, or model services. Existing `database.py`
+functions preserve their signatures and bind the current connection factory when called.
+Document deletion receives Requirements/study cleanup hooks from that facade and runs
+them on the same connection, so cleanup failures still roll back the whole deletion.
+Schema initialization and other domains remain in `database.py` for later migrations.
+
+Document uploads and retries schedule
+`services/documents/ingestion_service.process_document_in_background`. The service
+owns preprocessing → chunking → contextual summaries → embeddings → expert analysis
+and stage-specific status transitions. Its background entry point marks unexpected
+failures and runs project-level post-analysis. Startup recovery also lives in this
+service. `routers/documents.py` retains request validation, access checks, original-file
+upload/download, document creation/retry and task scheduling; it does not run the
+processing stages itself. This extraction does not change chunking, summary budgets,
+embedding inputs, storage format or HTTP responses.
+
+Upload and reindex both use `app/core/embedding_input.py` to construct the same input:
+`【Context】{chunk summary}`, then `context_header`, then the original chunk body,
+separated by two newlines. Each component is trimmed; missing summary/header components
+are omitted. The stored body, summary, header, chunk IDs and source offsets remain unchanged.
+Reindex reuses stored summaries; it does not regenerate summaries or rerun document analysis.
+
+New contextual summaries have a per-chunk budget of `floor(estimated_body_tokens / 10)`.
+Both body and summary counts use the existing language-aware chunker estimate, not the
+provider's exact tokenizer. The prompt includes each budget, and generated output is
+trimmed locally to enforce it. Short summaries are not padded; zero-budget chunks get
+no summary and do not require a model call. The budget covers summary text only, excluding
+the context label and structural header. Document/chunk previews remain capped at
+28,000/1,200 characters. Existing saved summaries are not rewritten by this policy or
+by reindexing; re-ingestion generates summaries under the new limit.
+
+New vectors record the provider/model/endpoint fingerprint, dimension, input strategy
+`chunk-context-header-body-v1`, and SHA-256 of the assembled input. Startup adds these
+columns idempotently. Existing vectors retain unknown provenance until rebuilt.
+
+- `GET /api/projects/{project_id}/documents/{document_id}/embedding-index` reports
+  index coverage and whether stored input fingerprints and model settings match.
+- `POST /api/projects/{project_id}/documents/{document_id}/embedding-index/rebuild`
+  synchronously rebuilds a ready, completed document using current embedding settings.
+  All vectors must be valid and have the same dimension. The transaction checks the
+  document version and saved chunk body/summary/header before replacing any vectors.
+  Failed generation or a write failure preserves the previous index; concurrent changes
+  return 409 and unavailable embeddings return 503.
+
+These routes use the existing user/project access checks. The document chunk viewer shows
+index coverage and a Rebuild index button. Rebuilding is explicit, not automatic, and uses
+the configured embedding provider. Empty documents cannot be rebuilt. Metadata checks
+report consistency. Retrieval passes the current model/input strategy and actual query
+dimension to storage. Dense search excludes unknown or mismatched profiles and guards
+the distance calculation against mixed dimensions. Sparse search remains available for
+legacy chunks. Both branches exclude deleted or unfinished documents, and disabled
+branches cannot contribute candidates. These checks cannot verify that a remote model
+has not changed behind the same endpoint/model name. Older chunks without summaries are rebuilt with their saved
+header/body only; acquiring contextual summaries requires a separate ingestion pass.
+
+
+### Shared model transport
+
+`services/llm/model_transport.py` owns bounded JSON GET/POST requests for bounded chat,
+ordinary `chat_complete`, chunk summaries, document/query embeddings, legacy RAG
+generation and settings connection diagnostics. Ollama model-list checks use GET
+without a request body and share request-scoped cancellation. Both sync
+and async paths cap replies at 2 MiB and classify HTTP, timeout, connection and invalid
+JSON/envelope failures using `ModelServiceError.code` (plus HTTP `status_code`).
+Provider error bodies are not copied into these exception messages. Domain services
+still own prompts, request options and output parsing; `chat_protocol.py` holds the
+strict request/completion rules shared by sync and async bounded chat.
+
+`cancellable_chat_service.RequestTransport` registers and joins raw JSON requests as
+well as bounded chat calls. Embedding, retrieval, indexing and summary wrappers
+propagate `ModelRequestCancelled` rather than treating cancellation as missing data.
+Raw requests share cancellation, but do not participate in bounded chat's model
+admission/settlement accounting. Ordinary background ingestion uses synchronous HTTP.
+Summary JSON-mode fallback is limited to HTTP 400/422 and uses the original 30-second
+deadline; authentication, rate-limit and server failures are not retried that way.
+
+Settings diagnostics preserve model lists, latency, dimension checks and vector samples.
+Empty/malformed chat replies and invalid vectors cannot be reported as verified.
+Failures expose `error_code` and `http_status` without copying provider error bodies.
+Ollama embedding diagnostics retry the newer `/api/embed` endpoint only when the old
+endpoint returns HTTP 404/405; rate limits, authentication and server failures stop.
+Legacy RAG keeps its existing prompt, history window and provider request options,
+while empty or malformed answers fail explicitly. Model configuration checks, contextual
+summary generation and RAG orchestration no longer branch on `PYTEST_CURRENT_TEST`
+or private test flags. Tests inject provider responses at the transport boundary;
+summary prompt construction/parsing/budgets and RAG prompt construction still execute.
+The API client fixture supplies document-model I/O, while endpoint tests use their
+local HTTP server. Logging may still detect pytest to reduce test output; it does not
+change business results.
+Docling preprocessing remains a separate HTTP service outside the model transport.
+This extraction does not change chunking, embedding input construction, persisted
+vectors or automatically rebuild any index.

@@ -6,6 +6,47 @@ const labels = {
   disputed: "Unresolved disagreement", failed: "Verification failed", unavailable: "Review unavailable",
 };
 
+function reviewUnavailable(report: VerificationReport) {
+  if (report.status === "unavailable" || report.classification === null) return true;
+  if (report.classification !== undefined) return false;
+  return ["invalid_model_response", "invalid_report", "model_budget", "tool_budget", "revision_unavailable",
+    "provider_timeout", "provider_connection_error", "provider_http_error", "provider_error",
+    "response_truncated", "response_refused", "empty_response", "invalid_response_structure"].includes(report.termination_reason)
+    || (report.status === "unverifiable" && report.evidence_sufficiency === "undetermined");
+}
+
+export function VerificationNotice({ report }: { report?: VerificationReport | null }) {
+  if (!report) return null;
+  let title: string;
+  let message: string;
+  let tone = "caution";
+  if (reviewUnavailable(report)) {
+    title = "Verification unavailable";
+    message = "This answer has not been verified. A review failure does not mean the documents lack evidence.";
+    tone = "neutral";
+  } else if (report.classification === "contradicted" || (report.classification === undefined && report.status === "failed")) {
+    title = "Answer conflicts with evidence";
+    message = "The review found claims that contradict the supplied sources. The answer is retained below; check the verification details and source passages before using it.";
+    tone = "danger";
+  } else if (report.classification === "partially_supported" || (report.classification === undefined &&
+    (report.status === "needs_revision" || report.claims.some(claim => claim.classification === "partially_supported")))) {
+    title = "Only partly supported";
+    message = "Some claims still need correction or supporting evidence. Review the remaining issues before using this answer.";
+  } else if (report.classification === "insufficient" || (report.classification === undefined && report.status === "unverifiable")) {
+    title = "Insufficient evidence";
+    message = "The retrieved passages do not establish the answer. This does not prove that the entire project has no answer; try a more specific question or provide the missing material.";
+  } else if (report.classification === undefined && report.status === "disputed") {
+    title = "Unresolved source disagreement";
+    message = "The sources disagree. Check both accounts and any explicit replacement rule before choosing one.";
+  } else {
+    return null;
+  }
+  return <aside className={`verification-notice verification-notice-${tone}`} aria-label="Answer verification status">
+    <strong>{title}</strong>
+    <p>{message}</p>
+  </aside>;
+}
+
 export function VerificationAccordion({ report, sources }: { report?: VerificationReport | null; sources: ChatSource[] }) {
   if (!report) return null;
   if (report.classification !== undefined) {
@@ -14,7 +55,7 @@ export function VerificationAccordion({ report, sources }: { report?: Verificati
       insufficient: "Insufficient evidence", contradicted: "Contradicted",
     };
     return <details className={`chat-verification verification-${report.status}`}>
-      <summary><strong>Verification</strong><span>{report.classification
+      <summary><strong>Verification</strong><span>{!reviewUnavailable(report) && report.classification
         ? classificationLabels[report.classification] : "Review unavailable"}</span></summary>
       <div className="verification-body">
         <p>{report.summary}</p>
@@ -36,7 +77,7 @@ export function VerificationAccordion({ report, sources }: { report?: Verificati
       </div>
     </details>;
   }
-  const technicalFailure = ["invalid_model_response", "invalid_report", "model_budget", "tool_budget", "revision_unavailable"].includes(report.termination_reason);
+  const technicalFailure = reviewUnavailable(report);
   const statusLabel = technicalFailure ? "Review unavailable" : report.status === "pass"
     ? (report.claims.some(c => c.classification === "partially_supported") ? "Supported / Partial" : "Supported")
     : labels[report.status];

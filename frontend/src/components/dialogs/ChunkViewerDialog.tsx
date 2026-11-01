@@ -6,6 +6,7 @@ import type {
   DocumentChunkResponse,
 } from "../../types";
 import { apiRequest } from "../../api/client";
+import { EmbeddingIndexPanel } from "./EmbeddingIndexPanel";
 import { useEscapeKey } from "../../hooks/useEscapeKey";
 import { GearSvg, CloseSvg, CheckSvg, LoaderSvg, AlertSvg } from "../common/Icons";
 
@@ -64,10 +65,12 @@ export function ChunkViewerDialog({
     docStatus === "failed" ? file.error_message || "Document processing failed." : ""
   );
   const [chunkResult, setChunkResult] = React.useState<ChunkResponse | null>(null);
+  const [savedDocumentId, setSavedDocumentId] = React.useState<number | null>(null);
 
   useEscapeKey(onClose);
 
   React.useEffect(() => {
+    setSavedDocumentId(null);
     let cancelled = false;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -190,6 +193,7 @@ export function ChunkViewerDialog({
             end_index: c.content.length,
           })),
         });
+        setSavedDocumentId(docId);
         setLoading(false);
       } catch (err) {
         if (cancelled) return;
@@ -258,6 +262,9 @@ export function ChunkViewerDialog({
         </header>
 
         <div className="chunk-viewer-body">
+          {projectId && savedDocumentId && docStatus === "ready" && !loading && !error ? (
+            <EmbeddingIndexPanel key={`${projectId}:${savedDocumentId}`} projectId={projectId} documentId={savedDocumentId} />
+          ) : null}
           {isProcessing || docStatus === "failed" ? (
             <div className="chunk-processing-state" role="status">
               <h3>{docStatus === "failed" ? "Processing Failed" : "Processing Document..."}</h3>

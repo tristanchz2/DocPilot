@@ -15,7 +15,7 @@ endif
 DOCKER ?= docker
 COMPOSE := $(DOCKER) compose
 
-.PHONY: help init setup setup-backend run up build rebuild stop down clean restart ps logs \
+.PHONY: test-unit help init setup setup-backend run up build rebuild stop down clean restart ps logs \
 	logs-backend logs-frontend health shell-backend shell-frontend db redis config test test-backend test-frontend \
 	dev-deps dev-backend dev-frontend dev-stop
 
@@ -109,7 +109,10 @@ logs-backend: ## Follow backend logs
 logs-frontend: ## Follow frontend logs
 	$(COMPOSE) logs --follow --tail=200 frontend
 
-test: test-backend test-frontend ## Run every test suite
+test: test-backend test-frontend ## Run current backend and frontend test suites
+
+test-unit: ## Run offline backend unit tests without model or database services
+	cd backend; python -m unittest discover -s unit_tests -q
 
 test-backend: ## Run the backend test suite against a throwaway database
 	$(COMPOSE) exec -T backend sh -c "pip install --quiet --disable-pip-version-check -r requirements-dev.txt && python -m pytest"

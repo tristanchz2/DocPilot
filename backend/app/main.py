@@ -27,7 +27,7 @@ from .routers import (
     settings_router,
     study_router,
 )
-from .routers.documents import fail_interrupted_documents
+from .services.documents.ingestion_service import fail_interrupted_documents
 from .schemas import (
     ChunkItem,
     ChunkRequest,

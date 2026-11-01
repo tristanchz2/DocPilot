@@ -45,6 +45,9 @@ def document_tools(ctx: AgentContext) -> list[Tool]:
         result = retrieve_project_chunks(ctx.project_id, ctx.user_id, args.query,
                                         top_k=args.top_k or ctx.top_k, mode=ctx.mode,
                                         document_ids=args.document_ids or None, **expansion)
+        if not getattr(result, 'success', True):
+            return {'error': 'Retrieval could not execute. Do not interpret this as missing document evidence.',
+                    'retrieval_status': 'failed', 'warnings': result.warnings}
         sources = []
         for row in result.chunks:
             ctx.document(row.document_id)
@@ -53,6 +56,8 @@ def document_tools(ctx: AgentContext) -> list[Tool]:
             sources.append(source)
         ctx.remember(sources)
         return {"scope": "retrieved passages, not complete-file coverage",
+                "retrieval_status": getattr(result, 'status', 'ok'),
+                "warnings": getattr(result, 'warnings', []),
                 "requested_top_k": args.top_k or ctx.top_k, "returned_count": len(sources),
                 "sources": [source.model_dump() for source in sources]}
 
