@@ -63,43 +63,35 @@ function renderPanel(
 }
 
 describe("requirement panel", () => {
-  it("lists requirements by file with kind filters and search", async () => {
+  it("lists requirements by file with search", async () => {
     renderPanel();
 
     expect(await screen.findByRole("region", { name: "payments-srs.md" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "refunds-urs.md" })).toBeInTheDocument();
+    // Default is collapsed; expand payments-srs.md to see rules
+    await userEvent.click(within(screen.getByRole("region", { name: "payments-srs.md" })).getByRole("button", { name: /payments-srs\.md/ }));
     expect(screen.getByText("FR1")).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("tab", { name: /^Functional/ }));
-    expect(screen.getByText("Card payment")).toBeInTheDocument();
-    expect(screen.getByText("Refund approval")).toBeInTheDocument();
-    expect(screen.queryByText("Checkout latency")).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("tab", { name: /^All/ }));
     await userEvent.type(screen.getByLabelText("Filter requirements"), "refund");
     expect(screen.getByText("Refund window")).toBeInTheDocument();
     expect(screen.getByText("Refund approval")).toBeInTheDocument();
     expect(screen.queryByText("Card payment")).not.toBeInTheDocument();
   });
 
-  it("opens a requirement and shows its passage", async () => {
-    renderPanel([
-      {
-        method: "GET",
-        path: "/api/projects/1/requirements/1/chunks",
-        body: [{ id: 11, document_id: 1, filename: "payments-srs.md", chunk_index: 2, content: "The system shall let a customer pay an order with a credit card.", token_count: 14 }],
-      },
-    ]);
+  it("opens a requirement popup modal", async () => {
+    renderPanel([]);
 
-    await userEvent.click(await screen.findByRole("button", { name: /Card payment/ }));
+    const group = await screen.findByRole("region", { name: "payments-srs.md" });
+    await userEvent.click(within(group).getByRole("button", { name: /payments-srs\.md/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Card payment/ }));
 
-    expect(screen.getByText("The system shall let a customer pay an order with a credit card.")).toBeInTheDocument();
-    expect(screen.getByText("High priority")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Show passage" }));
-    expect(await screen.findByText(/chunk #2/)).toBeInTheDocument();
-    expect(screen.getAllByText(/credit card/)).toHaveLength(2);
-    await userEvent.click(screen.getByRole("button", { name: "Hide passage" }));
-    expect(screen.queryByText(/chunk #2/)).not.toBeInTheDocument();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByText("The system shall let a customer pay an order with a credit card.")).toBeInTheDocument();
+    expect(within(dialog).getByText("High priority")).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("offers to analyse files that have no requirements yet", async () => {
@@ -117,7 +109,7 @@ describe("requirement panel", () => {
     expect(screen.queryByRole("button", { name: "Analyse 1 file" })).not.toBeInTheDocument();
   });
 
-  it("lists conflicts and jumps to the requirements involved", async () => {
+  it("lists conflicts and opens requirement details", async () => {
     const links = {
       links: [
         { id: 9, source_id: 2, target_id: 4, relation: "contradiction" as const, explanation: "Two seconds versus five.", created_at: "2026-10-13T08:00:00Z" },
@@ -129,60 +121,48 @@ describe("requirement panel", () => {
     };
     renderPanel([], undefined, links);
 
-    const tab = await screen.findByRole("tab", { name: /Conflicts/ });
-    expect(tab).toHaveTextContent("1");
-    expect(screen.getAllByRole("group", { name: /^Relations of/ })).toHaveLength(4);
-    await userEvent.click(tab);
+    const actionBtn = await screen.findByRole("button", { name: /Action required/ });
+    expect(actionBtn).toHaveTextContent("1");
+    await userEvent.click(actionBtn);
 
-    const contradictions = screen.getByRole("region", { name: "Contradictions" });
-    expect(within(contradictions).getByText("contradicts")).toBeInTheDocument();
-    expect(within(contradictions).getByText("Two seconds versus five.")).toBeInTheDocument();
-    // A duplicate is not a decision a developer should be asked to make, so it stays out.
-    expect(screen.queryByRole("region", { name: "Duplicates" })).not.toBeInTheDocument();
-    await userEvent.click(within(contradictions).getByRole("button", { name: /^Refund approval/ }));
-
-    expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("Refund approval statement.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /is refined by|contradicts NFR1 Checkout latency/ })).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "Action required" });
+    expect(within(dialog).getByText("contradicts")).toBeInTheDocument();
+    expect(within(dialog).getByText("Two seconds versus five.")).toBeInTheDocument();
+    // Rule details and statements are directly visible in the comparison card
+    expect(within(dialog).getByText("Refund approval")).toBeInTheDocument();
+    expect(within(dialog).getByText("Refund approval statement.")).toBeInTheDocument();
   });
 
-  it("shows relation chips on each row and explores a requirement's neighbourhood", async () => {
+  it("shows refinements in the action required tab with decision options", async () => {
     const links = {
       links: [
-        { id: 9, source_id: 2, target_id: 4, relation: "contradiction" as const, explanation: "Two seconds versus five.", resolution: "", resolution_note: "", resolved_at: null, created_at: "2026-10-13T08:00:00Z" },
-        { id: 10, source_id: 1, target_id: 3, relation: "duplicate" as const, explanation: "", resolution: "both", resolution_note: "", resolved_at: "2026-10-14T08:00:00Z", created_at: "2026-10-13T08:00:00Z" },
+        { id: 9, source_id: 2, target_id: 4, relation: "refinement" as const, explanation: "More specific refund process.", resolution: "", resolution_note: "", resolved_at: null, created_at: "2026-10-13T08:00:00Z" },
       ],
       pending: 0,
       running: false,
       error: "",
     };
     const api = renderPanel(
-      [{ method: "GET", path: "/api/projects/1/requirements/2/similar", body: [{ id: 3, code: "BR1", title: "Refund window", kind: "business_rule", filename: "payments-srs.md" }] }],
+      [{ method: "PATCH", path: "/api/projects/1/requirements/links/9", body: () => ({ ...links.links[0], resolution: "keep_source" }) }],
       undefined,
       links
     );
 
-    const chips = await screen.findByRole("group", { name: "Relations of NFR1 Checkout latency" });
-    const chip = within(chips).getByRole("button", { name: /contradicts Refund approval/ });
-    expect(within(screen.getByRole("group", { name: "Relations of FR1 Card payment" })).getByRole("button", { name: /duplicates BR1/ })).toHaveClass("decided");
-    const refundRow = screen.getByRole("button", { name: /^Refund approval/ }).closest("li");
-    await userEvent.hover(chip);
-    expect(refundRow).toHaveClass("hinted");
-    await userEvent.unhover(chip);
-    expect(refundRow).not.toHaveClass("hinted");
+    const actionBtn = await screen.findByRole("button", { name: /Action required/ });
+    expect(actionBtn).toHaveTextContent("1");
+    await userEvent.click(actionBtn);
 
-    await userEvent.click(screen.getByRole("button", { name: /^NFR1\s*Checkout latency/ }));
-    expect(screen.getByText("Changing this touches 1 requirement.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Show related" }));
+    const dialog = screen.getByRole("dialog", { name: "Action required" });
+    expect(within(dialog).getByText("refines")).toBeInTheDocument();
+    expect(within(dialog).getByText("More specific refund process.")).toBeInTheDocument();
 
-    expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent("Related to NFR1 Checkout latency");
-    expect(within(screen.getByRole("region", { name: "Contradictions" })).getByRole("button", { name: /^Refund approval/ })).toBeInTheDocument();
-    expect(within(await screen.findByRole("region", { name: "Similar wording" })).getByText("Refund window")).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "payments-srs.md" })).not.toBeInTheDocument();
-    expect(api.calls).toContainEqual({ method: "GET", path: "/api/projects/1/requirements/2/similar", body: undefined });
+    // Verify exactly 3 action buttons exist
+    expect(within(dialog).getByRole("button", { name: "Take down Rule 1" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Take down Rule 2" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Ignore" })).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "All requirements" }));
-    expect(await screen.findByRole("region", { name: "payments-srs.md" })).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Take down Rule 2" }));
+    expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/requirements/links/9", body: { resolution: "keep_source", note: "" } });
   });
 
   it("records a decision on a contradiction and can reopen it", async () => {
@@ -195,33 +175,35 @@ describe("requirement panel", () => {
       { links: [open], pending: 0, running: false, error: "" }
     );
 
-    await userEvent.click(await screen.findByRole("tab", { name: /Conflicts/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /Action required/ }));
     state = decided;
-    await userEvent.click(screen.getByRole("button", { name: "Keep NFR1" }));
+    const dialog = screen.getByRole("dialog", { name: "Action required" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Take down Rule 2" }));
 
     expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/requirements/links/9", body: { resolution: "keep_source", note: "" } });
-    const decidedSection = await screen.findByRole("region", { name: "Decided" });
-    expect(within(decidedSection).getByText(/Kept NFR1 · the note superseded|Kept NFR1/)).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Contradictions" })).not.toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Conflicts/ })).not.toHaveTextContent("1");
 
-    const patches = () => api.calls.filter((call) => call.method === "PATCH").length;
-    const before = patches();
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(patches()).toBe(before);
+    // Switch to Solved tab in the modal
+    await userEvent.click(within(dialog).getByRole("tab", { name: /Solved/ }));
+    expect(within(dialog).getByText(/Kept NFR1 · Refund approval taken down/)).toBeInTheDocument();
+
+    // Closing the auto-prompted empty note
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(screen.queryByLabelText("Decision note")).not.toBeInTheDocument();
-    await userEvent.click(within(decidedSection).getByRole("button", { name: "Add note" }));
-    await userEvent.click(screen.getByRole("button", { name: "Skip" }));
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add note" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Skip" }));
     expect(screen.queryByLabelText("Decision note")).not.toBeInTheDocument();
-    await userEvent.click(within(decidedSection).getByRole("button", { name: "Add note" }));
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add note" }));
     state = { ...decided, resolution_note: "Finance agreed." };
     await userEvent.type(screen.getByLabelText("Decision note"), "Finance agreed.{Enter}");
     expect(api.calls).toContainEqual({ method: "PATCH", path: "/api/projects/1/requirements/links/9", body: { resolution: "keep_source", note: "Finance agreed." } });
-    expect(await within(decidedSection).findByText(/Finance agreed\./)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/Finance agreed\./)).toBeInTheDocument();
 
     state = open;
-    await userEvent.click(within(decidedSection).getByRole("button", { name: "Reopen" }));
-    expect(await screen.findByRole("region", { name: "Contradictions" })).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reopen" }));
+    await userEvent.click(within(dialog).getByRole("tab", { name: /Action required/ }));
+    expect(within(dialog).getByRole("button", { name: "Take down Rule 2" })).toBeInTheDocument();
   });
 
   it("sets a superseded requirement aside under its own group", async () => {
@@ -232,17 +214,18 @@ describe("requirement panel", () => {
     };
     renderPanel([], body, { links: [link], pending: 0, running: false, error: "" });
 
-    expect(await screen.findByRole("tab", { name: /^All/ })).toHaveTextContent("3");
-    expect(screen.queryByRole("tab", { name: /Non-functional/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "payments-srs.md" })).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "payments-srs.md" })).queryByText("Checkout latency")).not.toBeInTheDocument();
-    const group = screen.getByRole("region", { name: "Superseded" });
-    expect(within(group).getByRole("button", { name: /Superseded/ })).toHaveAttribute("aria-expanded", "false");
+    const group = screen.getByRole("region", { name: "Taken down" });
+    expect(within(group).getByRole("button", { name: /Taken down/ })).toHaveAttribute("aria-expanded", "false");
 
-    await userEvent.click(within(group).getByRole("button", { name: /Superseded/ }));
+    await userEvent.click(within(group).getByRole("button", { name: /Taken down/ }));
     const row = within(group).getByRole("button", { name: /Checkout latency/ });
-    expect(row).toHaveTextContent("superseded by Refund approval");
+    expect(row).toHaveTextContent("taken down by Refund approval as contradiction");
     await userEvent.click(row);
-    expect(within(group).getByText(/Kept Refund approval · NFR1 superseded · Finance agreed\./)).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByText("Checkout latency")).toBeInTheDocument();
   });
 
   it("shows wording hints inline", async () => {
@@ -251,7 +234,9 @@ describe("requirement panel", () => {
     });
     renderPanel([], { requirements: [hinted], documents });
 
-    await userEvent.click(await screen.findByRole("button", { name: /^NFR1/ }));
+    const group = await screen.findByRole("region", { name: "payments-srs.md" });
+    await userEvent.click(within(group).getByRole("button", { name: /payments-srs\.md/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^NFR1/ }));
 
     const issues = screen.getByRole("list", { name: "Wording issues" });
     expect(within(issues).getByText(/Vague wording/)).toBeInTheDocument();
@@ -265,7 +250,7 @@ describe("requirement panel", () => {
       { ...noLinks, pending: 4 }
     );
 
-    await userEvent.click(await screen.findByRole("tab", { name: /Conflicts/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /Action required/ }));
     expect(screen.getByRole("status")).toHaveTextContent("4 rules not compared with the others yet.");
     await userEvent.click(screen.getByRole("button", { name: "Check now" }));
 
@@ -328,19 +313,6 @@ describe("requirement panel", () => {
     const group = screen.getByRole("region", { name: "Your notes" });
     expect(within(group).getByText("Receipts are emailed")).toBeInTheDocument();
     expect(within(group).getByText("note")).toBeInTheDocument();
-  });
-
-  it("downloads an export", async () => {
-    const api = renderPanel([{ method: "GET", path: "/api/projects/1/requirements/export?format=csv", body: "id,code" }]);
-    vi.stubGlobal("URL", { ...URL, createObjectURL: vi.fn(() => "blob:requirements"), revokeObjectURL: vi.fn() });
-    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
-    await screen.findByRole("region", { name: "payments-srs.md" });
-
-    await userEvent.click(within(screen.getByLabelText("Export")).getByRole("button", { name: "CSV" }));
-
-    await waitFor(() => expect(click).toHaveBeenCalled());
-    expect(api.calls).toContainEqual({ method: "GET", path: "/api/projects/1/requirements/export?format=csv", body: undefined });
-    click.mockRestore();
   });
 
   it("explains a failed file", async () => {

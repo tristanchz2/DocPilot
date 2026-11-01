@@ -79,23 +79,24 @@ def edit_fr(
     user: dict = Depends(current_user),
 ) -> FrResponse:
     _verify_project_access(project_id, user["id"])
-    changes = {key: value.strip() for key, value in payload.model_dump(exclude_none=True).items()}
+    changes = {key: value.strip() if isinstance(value, str) else value for key, value in payload.model_dump(exclude_none=True).items()}
     if "text" in changes and not changes["text"]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The requirement text can't be empty.")
     row = update_functional_requirement(fr_id, project_id, user["id"], changes)
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Functional requirement not found")
-    # Update numeric/parameter conflicts immediately. The model pass is a single FR, so it
-    # can run after the response without making the edit feel slow.
-    sync_fr_rule_conflicts(project_id, only_fr_ids=[fr_id])
-    background_tasks.add_task(
-        sync_fr_rule_conflicts,
-        project_id,
-        user["id"],
-        get_user_settings(user["id"]),
-        only_fr_ids=[fr_id],
-        use_llm=True,
-    )
+    if "text" in changes or "title" in changes:
+        # Update numeric/parameter conflicts immediately. The model pass is a single FR, so it
+        # can run after the response without making the edit feel slow.
+        sync_fr_rule_conflicts(project_id, only_fr_ids=[fr_id])
+        background_tasks.add_task(
+            sync_fr_rule_conflicts,
+            project_id,
+            user["id"],
+            get_user_settings(user["id"]),
+            only_fr_ids=[fr_id],
+            use_llm=True,
+        )
     return _fr(row)
 
 

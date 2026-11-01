@@ -153,3 +153,29 @@ def test_the_fr_surface_is_only_for_requirement_projects(signed_in):
     project_id = create_project(signed_in, expert="basic")
     assert signed_in.get(f"/api/projects/{project_id}/frs").status_code == 400
     assert signed_in.post(f"/api/projects/{project_id}/frs/confirm").status_code == 400
+
+
+def test_toggle_fr_completed(signed_in):
+    project_id = create_project(signed_in)
+    upload(signed_in, project_id)
+    fr = frs(signed_in, project_id)["frs"][0]
+    assert fr["completed"] is False
+    assert fr["completed_at"] is None
+
+    # Mark completed
+    res = signed_in.patch(f"/api/projects/{project_id}/frs/{fr['id']}", json={"completed": True})
+    assert res.status_code == 200
+    updated = res.json()
+    assert updated["completed"] is True
+    assert updated["completed_at"] is not None
+
+    # Check listed
+    listed = frs(signed_in, project_id)["frs"][0]
+    assert listed["completed"] is True
+    assert listed["completed_at"] is not None
+
+    # Mark incomplete
+    res2 = signed_in.patch(f"/api/projects/{project_id}/frs/{fr['id']}", json={"completed": False})
+    assert res2.status_code == 200
+    assert res2.json()["completed"] is False
+    assert res2.json()["completed_at"] is None

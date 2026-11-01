@@ -83,15 +83,99 @@ describe("functional requirement surface", () => {
     renderFrs();
     const panel = await screen.findByRole("region", { name: "Functional requirements" });
 
-    expect(within(panel).getByRole("button", { name: "All (2)" })).toBeInTheDocument();
-    expect(within(panel).getByRole("button", { name: "Draft (1)" })).toBeInTheDocument();
-    expect(within(panel).getByRole("button", { name: "Confirmed (1)" })).toBeInTheDocument();
+    // Filter dropdown trigger shows All (2)
+    const filterBtn = within(panel).getByRole("button", { name: /All \(2\)/ });
+    expect(filterBtn).toBeInTheDocument();
+
+    // Opening the dropdown shows all filter options with counts
+    await userEvent.click(filterBtn);
+    expect(within(panel).getByRole("menuitem", { name: /Draft \(1\)/ })).toBeInTheDocument();
+    expect(within(panel).getByRole("menuitem", { name: /Confirmed \(1\)/ })).toBeInTheDocument();
+    expect(within(panel).getByRole("menuitem", { name: /Completed \(0\)/ })).toBeInTheDocument();
+    expect(within(panel).getByRole("menuitem", { name: /Incomplete \(2\)/ })).toBeInTheDocument();
+
     expect(within(panel).getByText("Receipt")).toBeInTheDocument();
+    expect(within(panel).getByText("not confirmed")).toBeInTheDocument();
     expect(within(panel).getByText("Card payment")).toBeInTheDocument();
-    // The row itself already shows how much rule weight it carries.
-    expect(within(panel).getByText("2 rules")).toBeInTheDocument();
-    expect(within(panel).getByText("NFR 1")).toBeInTheDocument();
-    expect(within(panel).getByText("+1 shared")).toBeInTheDocument();
+    expect(within(panel).getByText("confirmed")).toBeInTheDocument();
+
+    // The outer row only counts rules specific to this requirement (project-wide is not counted)
+    expect(within(panel).getByText("1 rule")).toBeInTheDocument();
+    expect(within(panel).queryByText("+1 shared")).not.toBeInTheDocument();
+  });
+
+  it("toggles completion checkbox on outer row and updates via API", async () => {
+    const api = renderFrs([{ method: "PATCH", path: "/api/projects/2/frs/10", status: 200, body: { ...draft, completed: true } }]);
+    const panel = await screen.findByRole("region", { name: "Functional requirements" });
+
+    const checkBtn = within(panel).getByRole("checkbox", { name: "Mark Receipt as completed" });
+    await userEvent.click(checkBtn);
+
+    await waitFor(() => {
+      const call = api.calls.find((entry) => entry.method === "PATCH" && entry.path === "/api/projects/2/frs/10");
+      expect(call?.body).toMatchObject({ completed: true });
+    });
+  });
+
+  it("opens a popup modal window on row click with completion and detail controls", async () => {
+    const api = renderFrs([
+      { method: "PATCH", path: "/api/projects/2/frs/11", status: 200, body: { ...confirmed, completed: true } },
+      {
+        method: "GET",
+        path: "/api/projects/2/requirements/11/rules",
+        body: { fr: { ...rule, code: "FR2" }, global: [], rules: [], pending: 0, running: false, error: "" },
+      },
+    ]);
+    const panel = await screen.findByRole("region", { name: "Functional requirements" });
+
+    // Clicking the row opens the modal popup
+    await userEvent.click(within(panel).getByText("Card payment"));
+    const modal = await screen.findByRole("dialog");
+    expect(modal).toBeInTheDocument();
+    expect(within(modal).getByRole("heading", { name: "Card payment" })).toBeInTheDocument();
+
+    // Complete button inside the modal toggles completion
+    const completeBtn = within(modal).getByRole("button", { name: "Complete" });
+    await userEvent.click(completeBtn);
+
+    await waitFor(() => {
+      const call = api.calls.find((entry) => entry.method === "PATCH" && entry.path === "/api/projects/2/frs/11");
+      expect(call?.body).toMatchObject({ completed: true });
+    });
+
+    // Close button closes the modal
+    await userEvent.click(within(modal).getByRole("button", { name: "Close dialog" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  it("filters requirements by completed and incomplete via dropdown menu", async () => {
+    renderFrs([], {
+      frs: [
+        draft,
+        { ...confirmed, completed: true, completed_at: "2026-10-31T10:00:00Z" },
+      ],
+      counts: { total: 2, draft: 1, confirmed: 1 },
+      pending: 0,
+      running: false,
+      error: "",
+    });
+    const panel = await screen.findByRole("region", { name: "Functional requirements" });
+
+    // Filter by completed
+    await userEvent.click(within(panel).getByRole("button", { name: /All \(2\)/ }));
+    await userEvent.click(within(panel).getByRole("menuitem", { name: /Completed \(1\)/ }));
+
+    expect(within(panel).getByText("Card payment")).toBeInTheDocument();
+    expect(within(panel).queryByText("Receipt")).not.toBeInTheDocument();
+
+    // Filter by incomplete
+    await userEvent.click(within(panel).getByRole("button", { name: /Completed \(1\)/ }));
+    await userEvent.click(within(panel).getByRole("menuitem", { name: /Incomplete \(1\)/ }));
+
+    expect(within(panel).getByText("Receipt")).toBeInTheDocument();
+    expect(within(panel).queryByText("Card payment")).not.toBeInTheDocument();
   });
 
   it("edits a requirement through the API", async () => {
@@ -108,6 +192,35 @@ describe("functional requirement surface", () => {
     await waitFor(() => {
       const call = api.calls.find((entry) => entry.method === "PATCH" && entry.path === "/api/projects/2/frs/10");
       expect(call?.body).toMatchObject({ text: "The system shall email a receipt within a minute." });
+    });
+  });
+
+  it("deletes a requirement with a confirmation dialog", async () => {
+    const api = renderFrs([{ method: "DELETE", path: "/api/projects/2/frs/10", status: 200, body: {} }]);
+    const panel = await screen.findByRole("region", { name: "Functional requirements" });
+
+    await userEvent.click(within(panel).getByText("Receipt"));
+    const deleteButton = within(panel).getByRole("button", { name: "Delete" });
+    expect(deleteButton).toHaveClass("fr-btn-delete");
+
+    // Click delete -> shows confirmation dialog
+    await userEvent.click(deleteButton);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/Delete FR1: Receipt\?/)).toBeInTheDocument();
+
+    // Cancel does not delete
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(api.calls.find((entry) => entry.method === "DELETE")).toBeUndefined();
+
+    // Click delete again and confirm
+    await userEvent.click(within(panel).getByRole("button", { name: "Delete" }));
+    const confirmDialog = await screen.findByRole("alertdialog");
+    await userEvent.click(within(confirmDialog).getByRole("button", { name: "Delete requirement" }));
+
+    await waitFor(() => {
+      const call = api.calls.find((entry) => entry.method === "DELETE" && entry.path === "/api/projects/2/frs/10");
+      expect(call).toBeDefined();
     });
   });
 
@@ -146,6 +259,7 @@ describe("functional requirement surface", () => {
     // Each requirement still knows which document it came from.
     expect(within(panel).getByText("urs.md")).toBeInTheDocument();
     const relations = await screen.findByRole("group", { name: "Rules for Card payment" });
+    expect(within(relations).getByText("Non-functional requirements")).toBeInTheDocument();
     expect(within(relations).getByText(/Checkout latency/)).toBeInTheDocument();
   });
 
@@ -164,8 +278,8 @@ describe("functional requirement surface", () => {
     expect(within(panel).getByText("urs.md · file removed")).toBeInTheDocument();
   });
 
-  it("lets an automatically matched rule be ignored for one requirement", async () => {
-    const api = renderFrs([
+  it("displays matched rules as clean cards with reason blocks and no delete/ignore buttons", async () => {
+    renderFrs([
       {
         method: "GET",
         path: "/api/projects/2/requirements/11/rules",
@@ -178,49 +292,21 @@ describe("functional requirement surface", () => {
           error: "",
         },
       },
-      { method: "PATCH", path: "/api/projects/2/requirements/rules/5", status: 200, body: { id: 5, status: "dismissed" } },
     ]);
     const panel = await screen.findByRole("region", { name: "Functional requirements" });
 
     await userEvent.click(within(panel).getByText("Card payment"));
     const relations = await screen.findByRole("group", { name: "Rules for Card payment" });
-    await userEvent.click(within(relations).getByRole("button", { name: "Ignore this rule for this requirement" }));
 
-    await waitFor(() => {
-      const call = api.calls.find((entry) => entry.path === "/api/projects/2/requirements/rules/5");
-      expect(call?.method).toBe("PATCH");
-      expect(call?.body).toMatchObject({ status: "dismissed" });
-    });
-  });
+    expect(within(relations).getByText("must")).toBeInTheDocument();
+    expect(within(relations).getByText("NFR1")).toBeInTheDocument();
+    expect(within(relations).getByText("Checkout latency")).toBeInTheDocument();
+    expect(within(relations).getByText("Reason:")).toBeInTheDocument();
+    expect(within(relations).getByText("Checkout must stay fast.")).toBeInTheDocument();
 
-  it("shows an ignored rule and offers to apply it again", async () => {
-    const api = renderFrs([
-      {
-        method: "GET",
-        path: "/api/projects/2/requirements/11/rules",
-        body: {
-          fr: { ...rule, code: "FR2" },
-          global: [],
-          rules: [{ edge_id: 5, scope: "fr", strength: "must", rationale: "Checkout must stay fast.", origin: "user", status: "dismissed", rule }],
-          pending: 0,
-          running: false,
-          error: "",
-        },
-      },
-      { method: "PATCH", path: "/api/projects/2/requirements/rules/5", status: 200, body: { id: 5, status: "active" } },
-    ]);
-    const panel = await screen.findByRole("region", { name: "Functional requirements" });
-
-    await userEvent.click(within(panel).getByText("Card payment"));
-    const relations = await screen.findByRole("group", { name: "Rules for Card payment" });
-    expect(within(relations).getByText(/Checkout latency/)).toBeInTheDocument();
-
-    await userEvent.click(within(relations).getByRole("button", { name: "Apply this rule to this requirement again" }));
-
-    await waitFor(() => {
-      const call = api.calls.find((entry) => entry.path === "/api/projects/2/requirements/rules/5");
-      expect(call?.body).toMatchObject({ status: "active" });
-    });
+    // Verify delete/ignore buttons are completely removed
+    expect(within(relations).queryByRole("button", { name: /Ignore/ })).not.toBeInTheDocument();
+    expect(within(relations).queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();
   });
 
   it("shows project-wide rules inside every requirement's list", async () => {
@@ -257,8 +343,12 @@ describe("functional requirement surface", () => {
 
     await userEvent.click(within(panel).getByText("Card payment"));
     const rules = await screen.findByRole("group", { name: "Rules for Card payment" });
-    // The same shared rule is also part of this requirement's implementation list.
+    // The same shared rule is also part of this requirement's implementation list inside a default-closed details dropdown.
     expect(within(rules).getByText("Project-wide")).toBeInTheDocument();
+    const globalDetails = within(rules).getByText("Project-wide").closest("details");
+    expect(globalDetails).not.toBeNull();
+    expect(globalDetails?.open).toBe(false);
+
     expect(within(rules).getByText(/Checkout latency/)).toBeInTheDocument();
     expect(within(rules).getByText(/Data protection/)).toBeInTheDocument();
   });
@@ -340,8 +430,8 @@ describe("functional requirement surface", () => {
     });
   });
 
-  it("ignores a project-wide rule for one requirement without touching the others", async () => {
-    const api = renderFrs([
+  it("renders project-wide rules as clean cards without delete buttons", async () => {
+    renderFrs([
       {
         method: "GET",
         path: "/api/projects/2/requirements/rules/global",
@@ -359,18 +449,12 @@ describe("functional requirement surface", () => {
         path: "/api/projects/2/requirements/11/rules",
         body: {
           fr: { ...own, code: "FR2" },
-          global: [{ edge_id: 9, scope: "global", strength: "must", rationale: "", origin: "auto", status: "active", rule: shared }],
-          rules: [{ edge_id: 5, scope: "fr", strength: "must", rationale: "", origin: "auto", status: "active", rule: own }],
+          global: [{ edge_id: 9, scope: "global", strength: "must", rationale: "Security baseline across all endpoints.", origin: "auto", status: "active", rule: shared }],
+          rules: [{ edge_id: 5, scope: "fr", strength: "must", rationale: "Checkout must stay fast.", origin: "auto", status: "active", rule: own }],
           pending: 0,
           running: false,
           error: "",
         },
-      },
-      {
-        method: "PATCH",
-        path: "/api/projects/2/requirements/11/rules/overrides/22",
-        status: 200,
-        body: { edge_id: 9, scope: "global", strength: "must", rationale: "", origin: "auto", status: "dismissed", overridden: true, rule: shared },
       },
     ]);
     const panel = await screen.findByRole("region", { name: "Functional requirements" });
@@ -379,41 +463,9 @@ describe("functional requirement surface", () => {
     const rules = await screen.findByRole("group", { name: "Rules for Card payment" });
     const globalGroup = within(rules).getByText("Project-wide").closest("section");
     expect(globalGroup).not.toBeNull();
-    await userEvent.click(within(globalGroup as HTMLElement).getByRole("button", { name: "Ignore this rule for this requirement" }));
 
-    await waitFor(() => {
-      const call = api.calls.find((entry) => entry.path === "/api/projects/2/requirements/11/rules/overrides/22");
-      expect(call?.method).toBe("PATCH");
-      expect(call?.body).toMatchObject({ status: "dismissed" });
-    });
-  });
-
-  it("deletes a rule from the whole project after confirmation", async () => {
-    const api = renderFrs([
-      {
-        method: "GET",
-        path: "/api/projects/2/requirements/11/rules",
-        body: {
-          fr: { ...rule, code: "FR2" },
-          global: [],
-          rules: [{ edge_id: 5, scope: "fr", strength: "must", rationale: "", origin: "auto", status: "active", rule }],
-          pending: 0,
-          running: false,
-          error: "",
-        },
-      },
-      { method: "DELETE", path: "/api/projects/2/requirements/rule-library/21", status: 204, body: null },
-    ]);
-    const panel = await screen.findByRole("region", { name: "Functional requirements" });
-
-    await userEvent.click(within(panel).getByText("Card payment"));
-    const rules = await screen.findByRole("group", { name: "Rules for Card payment" });
-    await userEvent.click(within(rules).getByRole("button", { name: "Delete NFR1 from the project" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Delete rule" }));
-
-    await waitFor(() => {
-      const call = api.calls.find((entry) => entry.method === "DELETE" && entry.path === "/api/projects/2/requirements/rule-library/21");
-      expect(call).toBeTruthy();
-    });
+    // Project-wide rule card displays properly without delete buttons
+    expect(within(globalGroup as HTMLElement).getByText("Data protection")).toBeInTheDocument();
+    expect(within(globalGroup as HTMLElement).queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();
   });
 });

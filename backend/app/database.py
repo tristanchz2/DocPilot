@@ -547,6 +547,7 @@ def initialize_database() -> None:
         # FR -> rule edges (business rules, non-functional requirements, constraints).
         # Independent from requirement_links because the relation semantics differ.
         connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS rule_checked_at TIMESTAMPTZ")
+        connection.execute("ALTER TABLE requirements ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS requirement_rules (
@@ -1678,7 +1679,7 @@ def delete_requirement_note(requirement_id: int, project_id: int, user_id: int) 
 FR_SELECT = """SELECT r.id, r.project_id, r.source, r.status, r.code, r.title, r.text, r.kind, r.priority,
                       r.feature, r.document_id, COALESCE(d.filename, '') AS filename,
                       (d.deleted_at IS NOT NULL) AS document_removed,
-                      r.confirmed_at, r.created_at,
+                      r.confirmed_at, r.created_at, r.completed_at, (r.completed_at IS NOT NULL) AS completed,
                       (SELECT COUNT(*) FROM requirement_rules rr
                         WHERE rr.project_id = r.project_id AND rr.status = 'active'
                           AND rr.fr_id = r.id) AS rule_count,
@@ -1730,7 +1731,7 @@ def update_functional_requirement(requirement_id: int, project_id: int, user_id:
     with connect() as connection:
         _lock_project(connection, project_id)
         current = connection.execute(
-            """SELECT r.id, r.code, r.title, r.text, r.priority
+            """SELECT r.id, r.code, r.title, r.text, r.priority, r.completed_at
                FROM requirements r
                JOIN projects p ON p.id = r.project_id
                WHERE r.id = %s AND r.project_id = %s AND p.user_id = %s
@@ -1741,14 +1742,17 @@ def update_functional_requirement(requirement_id: int, project_id: int, user_id:
             return None
         updated = {key: changes.get(key, current[key]) for key in ("code", "title", "text", "priority")}
         changed = any(updated[key] != current[key] for key in ("title", "text"))
+        set_completed = "completed" in changes
+        new_completed = bool(changes.get("completed"))
         connection.execute(
             """UPDATE requirements
                SET code = %s, title = %s, text = %s, priority = %s,
+                   completed_at = CASE WHEN %s THEN (CASE WHEN %s THEN CURRENT_TIMESTAMP ELSE NULL END) ELSE completed_at END,
                    analysed_at = CASE WHEN %s THEN NULL ELSE analysed_at END,
                    rule_checked_at = CASE WHEN %s THEN NULL ELSE rule_checked_at END,
                    updated_at = CURRENT_TIMESTAMP
                WHERE id = %s""",
-            (updated["code"], updated["title"], updated["text"], updated["priority"], changed, changed, requirement_id),
+            (updated["code"], updated["title"], updated["text"], updated["priority"], set_completed, new_completed, changed, changed, requirement_id),
         )
     return get_project_fr(requirement_id, project_id, user_id)
 
