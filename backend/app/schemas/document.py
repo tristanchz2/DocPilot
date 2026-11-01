@@ -23,6 +23,9 @@ class DocumentResponse(BaseModel):
 
 
 class DocumentChunkResponse(BaseModel):
+    embedding_profile: Optional[dict] = None
+    embedding_status: str = 'unknown'
+    embedding_input_hash: Optional[str] = None
     id: int
     document_id: int
     project_id: int

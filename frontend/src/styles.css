@@ -2578,3 +2578,14 @@ button.req-recheck-btn:disabled{opacity:.6;cursor:wait}
   border-top: 1px solid #e2e8f0;
   background: #f8fafc;
 }
+
+.embedding-index-panel{padding:16px;margin-bottom:16px;border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc}
+.embedding-index-panel p{margin:8px 0;font-size:.875rem;line-height:1.5}
+.embedding-index-panel [role=alert]{color:#b91c1c}
+.embedding-index-panel button:disabled{opacity:.6;cursor:wait}
+
+.verification-notice { margin: 0 0 14px; padding: 12px 14px; border: 1px solid #b9c6d5; border-left-width: 4px; border-radius: 8px; color: #27374b; background: #f3f6fa; font-size: .88rem; line-height: 1.5; overflow-wrap: anywhere; }
+.verification-notice p { margin: 5px 0 0; }
+.verification-notice-caution { border-color: #b88328; color: #69440a; background: #fff8e9; }
+.verification-notice-danger { border-color: #b84249; color: #8c252c; background: #fff1f2; }
+.verification-unavailable > summary, .verification-needs_revision > summary { color: #685324; }

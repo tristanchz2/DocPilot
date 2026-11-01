@@ -53,7 +53,7 @@ def test_natural_questions_still_match_sparse_and_nothing_is_padded(signed_in):
 
 
 @pytest.fixture(autouse=True)
-def legacy_chat_path(monkeypatch):
+def legacy_chat_path(monkeypatch, rag_model_transport):
     monkeypatch.setenv("AGENTS_ENABLED", "false")
 
 

@@ -31,6 +31,7 @@ def unreachable_storage(local_dir) -> StorageService:
 def offline_storage(monkeypatch, tmp_path):
     service = unreachable_storage(tmp_path)
     monkeypatch.setattr("app.routers.documents.storage_service", service)
+    monkeypatch.setattr("app.services.documents.ingestion_service.storage_service", service)
     monkeypatch.setattr("app.routers.health.storage_service", service)
     return service
 
@@ -99,7 +100,7 @@ def test_processing_explains_a_storage_outage(signed_in, chat_model, monkeypatch
     chat_model.error = "model offline"
     document_id = upload(signed_in, project_id).json()["document"]["id"]
     chat_model.error = None
-    monkeypatch.setattr("app.routers.documents.storage_service", unreachable_storage(tmp_path))
+    monkeypatch.setattr("app.services.documents.ingestion_service.storage_service", unreachable_storage(tmp_path))
 
     assert signed_in.post(f"/api/projects/{project_id}/documents/{document_id}/retry").status_code == 202
 

@@ -76,6 +76,9 @@ services:
       QUERY_EXPANSION_OUTPUT_TOKENS: "${QUERY_EXPANSION_OUTPUT_TOKENS:-512}"
       QUERY_EXPANSION_TIMEOUT_SECONDS: "${QUERY_EXPANSION_TIMEOUT_SECONDS:-10}"
       RETRIEVAL_GRADER_ENABLED: "${RETRIEVAL_GRADER_ENABLED:-true}"
+      RERANKER_ENABLED: "${RERANKER_ENABLED:-false}"
+      RERANKER_MODEL: "${RERANKER_MODEL:-ms-marco-TinyBERT-L-2-v2}"
+      RERANKER_CACHE_DIR: "${RERANKER_CACHE_DIR:-/app/model_cache/reranker}"
       RETRIEVAL_GRADER_OUTPUT_TOKENS: "${RETRIEVAL_GRADER_OUTPUT_TOKENS:-1536}"
       RETRIEVAL_GRADER_TIMEOUT_SECONDS: "${RETRIEVAL_GRADER_TIMEOUT_SECONDS:-15}"
       DOCUMENT_CHAT_ROUTING_ENABLED: "${DOCUMENT_CHAT_ROUTING_ENABLED:-false}"
@@ -97,9 +100,11 @@ services:
     volumes:
       - ./backend/app:/app/app
       - ./backend/tests:/app/tests
+      - ./backend/unit_tests:/app/unit_tests:ro
       - ./backend/pytest.ini:/app/pytest.ini:ro
       - ./backend/requirements-dev.txt:/app/requirements-dev.txt:ro
       - uploaded_documents:/app/uploads
+      - reranker_models:${RERANKER_CACHE_DIR:-/app/model_cache/reranker}
     ports:
       - "8000:8000"
     depends_on:
@@ -152,6 +157,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  reranker_models:
   postgres_data:
   redis_data:
   storage_data:

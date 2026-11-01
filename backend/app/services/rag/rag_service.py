@@ -1,8 +1,5 @@
-import json
 import logging
 import os
-import urllib.error
-import urllib.request
 from itertools import zip_longest
 from typing import List, Optional
 
@@ -14,6 +11,8 @@ from .retrieval_service import retrieve_project_chunks
 from ..documents.summary_service import check_llm_configured
 from ...core.document_chat import ModelLimits
 from ..llm import llm_trace
+from ..llm.model_transport import post_json
+from ..llm.model_errors import ModelServiceError
 from ..llm.bounded_llm_service import bounded_chat
 
 logger = logging.getLogger(__name__)
@@ -68,6 +67,8 @@ def execute_rag_chat(
         mode=mode,
         document_ids=document_ids,
     )
+    if not getattr(retrieval_res, 'success', True):
+        raise RuntimeError('Retrieval failed. Please retry; this is not evidence that the document has no answer.')
     if preferred_document_ids and document_ids is None:
         preferred = retrieve_project_chunks(
             project_id=project_id,
@@ -77,6 +78,8 @@ def execute_rag_chat(
             mode=mode,
             document_ids=preferred_document_ids,
         )
+        if not getattr(preferred, 'success', True):
+            raise RuntimeError('Retrieval failed for the requested document scope. Please retry.')
         retrieval_res.chunks = interleave_chunks(preferred.chunks, retrieval_res.chunks, top_k)
         retrieval_res.total_retrieved = len(retrieval_res.chunks)
     sources = [
@@ -99,17 +102,6 @@ def execute_rag_chat(
     base_url = (user_settings.get("chat_base_url") or "http://localhost:11434").strip().rstrip("/")
     model = (user_settings.get("chat_model") or "llama3.2").strip()
     api_key = (user_settings.get("chat_api_key") or os.environ.get("OPENAI_API_KEY", "")).strip()
-
-    # Fast mock for unit test environment
-    if os.environ.get("PYTEST_CURRENT_TEST") and not user_settings.get("_force_test_failure"):
-        cited = f" [Cited: {sources[0].filename}]" if sources else ""
-        return ChatResponse(
-            answer_path="rag",
-            answer=f"Synthesized RAG response for '{query}'. Grounded in project knowledge.{cited}",
-            sources=sources,
-            model=model,
-            provider=provider,
-        )
 
     # 3. Build grounded prompt context
     if sources:
@@ -148,96 +140,34 @@ def execute_rag_chat(
         answer = bounded_chat(llm_messages, user_settings, limits)
         return ChatResponse(answer_path="rag", answer=answer, sources=sources, model=model, provider=provider)
 
-    # 4. Invoke LLM
+    # Legacy sizing/options remain here; HTTP mechanics are shared.
+    headers = {"Content-Type": "application/json", "User-Agent": "KnowledgeHub/1.0"}
     if provider in ("openai", "custom", "online"):
         if not api_key:
             raise RuntimeError("API Key is missing for online LLM. Please enter your API Key in Settings.")
-
         endpoint = openai_compatible_url(base_url, "chat/completions")
-        body = {
-            "model": model or "gpt-4o-mini",
-            "messages": llm_messages,
-            "max_tokens": 1200,
-            "temperature": 0.3,
-        }
-        started = llm_trace.log_request("online", model, sum(len(str(m.get("content", ""))) for m in llm_messages), 40, what=WHAT)
-        try:
-            data_bytes = json.dumps(body).encode("utf-8")
-            req = urllib.request.Request(
-                endpoint,
-                data=data_bytes,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {api_key}",
-                    "User-Agent": "KnowledgeHub/1.0",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=40, context=get_ssl_context()) as response:
-                res = json.loads(response.read().decode("utf-8"))
-                choices = res.get("choices", [])
-                if choices and "message" in choices[0] and "content" in choices[0]["message"]:
-                    answer = choices[0]["message"]["content"].strip()
-                    llm_trace.log_reply(started, "online", model, len(answer), what=WHAT)
-                    return ChatResponse(
-                        answer_path="rag",
-                        answer=answer,
-                        sources=sources,
-                        model=model,
-                        provider=provider,
-                    )
-            raise RuntimeError("LLM returned an empty response.")
-        except urllib.error.HTTPError as e:
-            llm_trace.log_failure(started, "online", model, f"HTTP {e.code}", what=WHAT)
-            try:
-                err_text = e.read().decode("utf-8")
-            except Exception:
-                err_text = str(e)
-            raise RuntimeError(f"OpenAI API error ({e.code}): {err_text}")
-        except Exception as e:
-            llm_trace.log_failure(started, "online", model, e, what=WHAT)
-            raise RuntimeError(f"Failed to communicate with LLM: {str(e)}")
-
+        body = {"model": model or "gpt-4o-mini", "messages": llm_messages, "max_tokens": 1200, "temperature": 0.3}
+        headers["Authorization"] = f"Bearer {api_key}"
+        timeout, context = 40, get_ssl_context()
     elif provider == "ollama":
         endpoint = f"{base_url}/api/chat"
-        body = {
-            "model": model,
-            "messages": llm_messages,
-            "stream": False,
-        }
-        started = llm_trace.log_request("ollama", model, sum(len(str(m.get("content", ""))) for m in llm_messages), 45, what=WHAT)
+        body = {"model": model, "messages": llm_messages, "stream": False}
+        timeout, context = 45, None
+    else:
+        raise RuntimeError(f"Unsupported LLM provider '{provider}'.")
+    started = llm_trace.log_request(provider, model, sum(len(str(m.get("content", ""))) for m in llm_messages), timeout, what=WHAT)
+    try:
+        res = post_json(endpoint, body, headers, timeout, context=context)
         try:
-            data_bytes = json.dumps(body).encode("utf-8")
-            req = urllib.request.Request(
-                endpoint,
-                data=data_bytes,
-                headers={"Content-Type": "application/json", "User-Agent": "KnowledgeHub/1.0"},
-            )
-            with urllib.request.urlopen(req, timeout=45) as response:
-                res = json.loads(response.read().decode("utf-8"))
-                if "message" in res and "content" in res["message"]:
-                    answer = res["message"]["content"].strip()
-                    llm_trace.log_reply(started, "ollama", model, len(answer), what=WHAT)
-                    return ChatResponse(
-                        answer_path="rag",
-                        answer=answer,
-                        sources=sources,
-                        model=model,
-                        provider=provider,
-                    )
-            raise RuntimeError("Ollama returned an empty response.")
-        except urllib.error.HTTPError as e:
-            llm_trace.log_failure(started, "ollama", model, f"HTTP {e.code}", what=WHAT)
-            try:
-                err_data = json.loads(e.read().decode("utf-8"))
-                err_msg = err_data.get("error", str(e))
-            except Exception:
-                err_msg = str(e)
-            raise RuntimeError(f"Ollama error ({e.code}): {err_msg}")
-        except urllib.error.URLError as e:
-            llm_trace.log_failure(started, "ollama", model, f"unreachable ({e.reason})", what=WHAT)
-            raise RuntimeError(f"Cannot connect to Ollama at {base_url}: {e}")
-        except Exception as e:
-            llm_trace.log_failure(started, "ollama", model, e, what=WHAT)
-            raise RuntimeError(f"Ollama call failed: {str(e)}")
-
-    raise RuntimeError(f"Unsupported LLM provider '{provider}'.")
+            message = res.get("message") if provider == "ollama" else (res.get("choices") or [{}])[0].get("message")
+            answer = (message or {}).get("content")
+        except (TypeError, AttributeError, IndexError):
+            answer = None
+        if not isinstance(answer, str) or not answer.strip():
+            raise ModelServiceError("LLM returned an empty or invalid response.", code="invalid_response_structure")
+    except ModelServiceError as exc:
+        llm_trace.log_failure(started, provider, model, str(exc), what=WHAT)
+        raise
+    answer = answer.strip()
+    llm_trace.log_reply(started, provider, model, len(answer), what=WHAT)
+    return ChatResponse(answer_path="rag", answer=answer, sources=sources, model=model, provider=provider)

@@ -82,7 +82,11 @@ it("shows live RAG activity before an answer and retains completed steps", async
   expect(screen.getByText("Thinking")).toBeInTheDocument();
   expect(screen.getByRole("region", { name: "Answer" })).toBeVisible();
   expect(screen.getByText("Verification")).toBeVisible();
-  expect(screen.getByText("Insufficient evidence")).toBeVisible();
+  const notice = screen.getByRole("complementary", { name: "Answer verification status" });
+  expect(within(notice).getByText("Insufficient evidence")).toBeVisible();
+  expect(screen.getByRole("region", { name: "Answer" })).toContainElement(notice);
+  expect(notice.compareDocumentPosition(screen.getByText(reply.answer)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByText("Verification").closest("details")?.open).toBe(false);
   expect(screen.queryByText("In progress")).not.toBeInTheDocument();
   expect(screen.getByText("Thinking").closest("details")?.open).toBe(false);
   expect(screen.queryByText(/Retrieved lesson.md/)).not.toBeInTheDocument();
