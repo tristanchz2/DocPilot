@@ -1,4 +1,5 @@
 import os
+from urllib.parse import urlsplit, urlunsplit
 from fastapi import APIRouter
 import psycopg
 import redis
@@ -23,13 +24,15 @@ def health() -> dict[str, object]:
         try:
             checks["redis"] = bool(redis.from_url(redis_url).ping())
         except (redis.ConnectionError, redis.TimeoutError):
-            if "@redis:" in redis_url or "//redis:" in redis_url:
-                port = os.environ.get("REDIS_PORT", "6379")
-                local_url = redis_url.replace("@redis:", f"@localhost:{port}").replace("//redis:", f"//localhost:{port}")
+            parts = urlsplit(redis_url)
+            if parts.hostname == "redis":
+                port = os.environ.get("REDIS_PORT", str(parts.port or 6379))
+                userinfo = parts.netloc.rsplit("@", 1)[0] + "@" if "@" in parts.netloc else ""
+                local_url = urlunsplit(parts._replace(netloc=f"{userinfo}localhost:{port}"))
                 checks["redis"] = bool(redis.from_url(local_url).ping())
             else:
                 raise
-    except (KeyError, redis.RedisError):
+    except (KeyError, ValueError, redis.RedisError):
         pass
     checks["storage"] = storage_service.is_available()
     return {"status": "ok" if all(checks.values()) else "degraded", "services": checks}
