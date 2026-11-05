@@ -1,10 +1,18 @@
 # Query-time document hierarchy
 
 This optional batch extends only over-budget, single-file overview/analysis.
+With `AGENTS_ENABLED=true` by default, `basic`, `academic`, and `requirement`
+projects reach this service when their LangGraph agent invokes `analyze_document`
+(producing `answer_path="agent"` on the outer `ChatResponse`), whereas direct
+`execute_project_chat` dispatch handles `enterprise` projects or `AGENTS_ENABLED=false`
+(setting `ChatResponse.answer_path="fulltext_hierarchical"`, rendered in
+`SourcesAccordion.tsx` as `"Answered based on the full document."`).
 Local questions retain scoped Top-K. Fulltext fitting the existing profile still
-gets one direct answer. Over-budget enumeration is rejected, never compressed.
-There are no UI controls, request/response fields, upload summaries, caches,
-automatic backfills or new database tables.
+gets one direct answer (`answer_path="fulltext_direct"`). Over-budget enumeration
+is rejected, never compressed. There are no dedicated hierarchy UI controls,
+new Chat request fields, hierarchy result caches, automatic backfills or new
+database tables (standard upload ingestion in `ingestion_service.py` generates
+per-chunk contextual summaries and expert analysis independently of this feature).
 
 ## Exact configuration
 
@@ -36,7 +44,9 @@ DOCUMENT_CHAT_ROUTER_OUTPUT_TOKENS=256
 DOCUMENT_CHAT_ROUTER_TIMEOUT_SECONDS=15
 ```
 
-These are examples for later deployment, not `.env` changes performed here.
+Note: `DOCUMENT_CHAT_ROUTER_TIMEOUT_SECONDS` defaults to `10` seconds in code and
+`compose.yaml` (`15` above is an example override). These are examples for later
+deployment, not `.env` changes performed here.
 Final output and call timeout come from the existing profile; intermediate output
 has its own ceiling. The total deadline accepts 10–180 seconds, final reserve
 1–120 and strictly smaller than total. Reduction accepts 0.01–0.90. Group limits
@@ -67,7 +77,10 @@ Blocks can cross groups; this version does not repeat table headers or heading
 context. That is a quality limitation to benchmark, not a reason to omit rows.
 
 Each leaf receives the original question and returns plain query-focused notes.
-Prompts preserve numbers, units, conditions, exceptions, negation and conflicts.
+The `extract`, `merge`, and `final` prompts all mandate **English-only** output
+(translating non-English source text into English while preserving exact filenames,
+citation identifiers, and code unchanged), and preserve numbers, units, conditions,
+exceptions, negation and conflicts.
 All leaves remain represented, including ones whose notes report no relevant
 content. Missing notes never establish absence in the original. Server nodes
 maintain ordered ranges and children. No model-generated IDs, offsets or precise
@@ -87,9 +100,11 @@ Singleton groups pass through without a model call. If the resulting notes still
 do not fit, total note bytes must shrink by the configured fraction. Otherwise the
 job stops; no truncation, node deletion or unbounded compression retry occurs.
 
-Readback has no extra verification model call. Only literal phrases enclosed in
-straight double quotes or Chinese curly double quotes in the user's question
-select exact-match original windows (up to three, with 256 neighboring characters).
+Readback has no extra verification model call. Only single-line literal phrases
+of **3 to 120 characters** enclosed in straight double quotes (`"..."`) or curly
+double quotes (`“...”`) in the user's question select exact first-occurrence
+windows in the Markdown (up to three phrases, each with 256 neighboring characters;
+matching the first occurrence per unique phrase).
 Whole selected windows are appended only if the final context and shared budget
 permit them. No match means no readback. They are supplemental; this does not
 constitute claim-by-claim verification or recover every possible omission.
@@ -98,7 +113,9 @@ Permission/version/hash/completeness/chunk-source consistency are checked before
 processing, before each stage's model call, before readback and after answering.
 Any leaf/merge failure, abnormal completion, truncation, empty/oversized note,
 insufficient budget or insufficient compression stops the whole answer. Partial
-success is not presented as complete. No silent Top-K fallback answers an overview.
+success is not presented as complete. No Top-K fallback answers a single-file
+hierarchical failure (whereas multi-file or unscoped overviews route to
+`execute_rag_chat` with an explicit partial-coverage banner).
 Returned sources remain real stored chunks, actual chunk indices and score null;
 source location validity does not establish semantic support.
 
@@ -115,12 +132,16 @@ request scope PostgreSQL connections use connect_timeout=2 and a per-connection
 statement_timeout=5000ms; in-flight registered connections receive cancel_safe
 (timeout=1) on cancellation. These are connection-local settings, not persistent
 DB configuration. Pathological OS/DNS/DB cleanup can extend shutdown slightly;
-no model task is deliberately abandoned. Startup/auth/legacy routing-disabled
-operations retain their existing database behavior.
+no model task is deliberately abandoned. Startup, auth, and legacy routing-disabled non-Agent operations retain their
+existing database behavior, whereas `execute_cancellable` connection-local DB
+timeouts (`connect_timeout=2`, `statement_timeout=5000ms`, and `cancel_safe`)
+also cover Agent chat and `/api/projects/{project_id}/chat/expand`.
 
-The frontend has a hidden Chat-only 210-second timeout covering fetch and JSON
-reading. Page unmount/project change aborts the request and suppresses late Chat
-state updates. Other API calls and UI remain unchanged. Server deadlines cannot
+The frontend has a Chat-only 210-second timeout covering `fetch` as well as both
+JSON reading and NDJSON streaming (`application/x-ndjson`). Separately, on-demand
+related-knowledge expansion (`/chat/expand`) uses a 65-second server timeout and
+a 75-second frontend timeout. Page unmount/project change aborts active requests
+and suppresses late state updates. Server chat deadlines cannot
 be configured above 180 seconds. Confirm deployment proxy timeouts are at least
 210 seconds or lower server limits before enabling long requests.
 
@@ -149,7 +170,7 @@ upload tasks before recreating the backend. This batch has no schema migration.
 If the previous fulltext migration has not yet been applied, use the standalone
 migration procedure in document-chat.md; startup also applies it idempotently when
 saving/fulltext answering is enabled. Do not depend solely on first-start init.sql.
-No existing file is backfilled. Normal upload trigger/persistence remains unchanged.
+No existing file is backfilled. Standard upload ingestion (`ingestion_service.py`) remains unchanged.
 
 Rollback: disable DOCUMENT_HIERARCHY_ENABLED and recreate backend. Over-budget
 questions again ask to narrow scope; local/direct paths and saved fulltexts remain.
@@ -197,9 +218,9 @@ worst-case note bytes 8192 (router allowance separately 1000 input units/256 out
 
 | Original characters | Input cap | Leaf groups | Merge group widths | Calls including router | Hierarchy input units upper bound | Hierarchy output tokens reserved | Admitted |
 |---:|---:|---:|---|---:|---:|---:|---|
-| 40000 | 120000 | 2 | none | 4 | 58386 | 3584 | yes |
-| 95000 | 120000 | 4 | 3 + 1 | 7 | 139962 | 5888 | no |
-| 95000 | 180000 | 4 | 3 + 1 | 7 | 139962 | 5888 | yes |
+| 40000 | 120000 | 2 | none | 4 | 58629 | 3584 | yes |
+| 95000 | 120000 | 4 | 3 + 1 | 7 | 140448 | 5888 | no |
+| 95000 | 180000 | 4 | 3 + 1 | 7 | 140448 | 5888 | yes |
 
 The 3 + 1 merge makes one merge call; the singleton passes through. Actual short
 notes can eliminate that merge and reduce calls. The third example uses only a

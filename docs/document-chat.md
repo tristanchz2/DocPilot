@@ -1,9 +1,15 @@
 # Minimal document chat: deployment and validation
 
 This batch saves normalized Markdown and adds silent LLM routing and budgeted,
-single-file answers. It adds no UI controls and no Chat request fields. The optional query-time
-hierarchy is documented in [document-hierarchy.md](document-hierarchy.md). Neither
-batch adds caching, automatic legacy backfill or new precomputed summaries. The existing short upload summary remains unchanged.
+single-file answers. It adds no UI controls and no Chat request fields. Because
+`AGENTS_ENABLED=true` by default, `basic`, `academic`, and `requirement` projects
+dispatch to LangGraph agents (`execute_agent_chat`, which reaches `execute_project_chat`
+when invoking the `analyze_document` tool), whereas direct `execute_project_chat`
+dispatch handles `enterprise` projects or explicit rollback (`AGENTS_ENABLED=false`).
+The optional query-time hierarchy is documented in [document-hierarchy.md](document-hierarchy.md).
+Neither batch adds response caching or automatic legacy fulltext backfill; upload ingestion
+additionally runs per-chunk contextual summary generation (`generate_chunk_summaries` saved
+to `document_chunks.summary`) and expert analysis (`analyse_document` / `after_analysis`).
 
 ## Configuration
 
@@ -21,6 +27,9 @@ DOCUMENT_CHAT_MODEL_LIMITS='{"online/gpt-4.1-mini":{"context_tokens":32768,"max_
 DOCUMENT_CHAT_ROUTER_OUTPUT_TOKENS=256
 DOCUMENT_CHAT_ROUTER_TIMEOUT_SECONDS=15
 ```
+
+Note: the built-in application and `compose.yaml` default for
+`DOCUMENT_CHAT_ROUTER_TIMEOUT_SECONDS` is `10` seconds (`15` above is an example `.env` override).
 
 The `.env` value is one line wrapped in single quotes; Compose removes those
 quotes and passes the JSON string to the application. A shell assignment can
@@ -47,7 +56,7 @@ and 32,768 maximum output tokens for this model:
 https://developers.openai.com/api/docs/models/gpt-4.1-mini
 The configured 32,768 application context, 2,048 output and 60-second timeout
 are conservative application limits, not a claim about available account quota
-or measured latency. Routing separately uses 256 output tokens and 15 seconds.
+or measured latency. Routing separately uses 256 output tokens and a 10-second default timeout (15 seconds in the example `.env` override above).
 After output/safety reservation, 30,208 admission units remain for the complete
 message set including its framing. No live endpoint/model request was sent. Models, endpoint and API key
 come from existing per-user Settings; there is no second model/key configuration.
@@ -69,11 +78,17 @@ settings. Ollama receives `num_ctx` and `num_predict`; OpenAI-compatible provide
 receive `max_tokens`. Both require an explicit normal stop (`done=true` and
 `done_reason=stop`, or `finish_reason=stop`). Missing/length/filter stop metadata
 is an error, not a successful complete answer. Provider adapters needing different
-parameters or stop metadata are not silently accepted. New-path generation is
-serialized per backend process. A semaphore wait counts toward the call deadline;
-response reads update the socket deadline. There are no automatic retries. A
-normal fulltext request makes one routing call plus one answering call, with no
-embedding call. A clarification or over-budget result makes no answer call.
+parameters or stop metadata are not silently accepted. Inside `execute_cancellable()`
+(`cancellable_chat_service.py`), chat and model requests run over an async `httpx`
+transport (`model_transport.py` + `chat_protocol.py`, with `bounded_llm_service.py`
+acting as the dispatcher and synchronous fallback when no async `RequestTransport`
+is active). Generation is serialized per backend event loop/process. A semaphore wait
+counts toward the call deadline; response reads update the socket deadline. There are
+no automatic retries. A normal single-file fulltext request makes one routing call
+plus one answering call, with no embedding call. Over-budget fulltext requests
+(when hierarchy is disabled or ineligible) return an explanation without an answer
+call; `clarify` or `unclear` routes fall back to `execute_rag_chat` rather than
+stopping without generation.
 
 If routing is disabled, the existing RAG works without these profiles. If routing
 is enabled but its current model profile is missing/invalid, RAG remains available
@@ -99,7 +114,10 @@ The application also applies the idempotent SQL on startup when either saving or
 fulltext answering is enabled. With switches disabled it does not add this table
 to an existing database. The new table does not modify existing documents/chunks.
 No legacy rows are backfilled. Retry deletes an existing fulltext row along with
-old chunks; it also works before the new table exists. Document deletion cascades.
+old chunks; it also works before the new table exists. Application document deletion
+soft-deletes `project_documents` (`status='deleted'`, `deleted_at` set) and deletes
+`document_chunks`, which causes `validate_fulltext` to block any retained fulltext row
+(while hard SQL row deletion on `project_documents` cascades via `ON DELETE CASCADE`).
 
 The base `compose.yaml` now forwards all six variables while retaining existing
 Docker, storage, networking and Docling configuration. No additional override is
@@ -174,13 +192,17 @@ be disabled separately; no destructive rollback is needed.
 
 Existing upload button/request → authenticated project ownership check → original
 file stored through existing S3/local backend → processing document row → in-process
-background task → configured preprocessor → exact normalized Markdown and metadata
-saved (if enabled) → existing chunker → exact chunk-to-Markdown ranges saved →
-existing short summary → existing embedding/chunk insert → ready/completed.
+background task (`services/documents/ingestion_service.py`) → configured preprocessor →
+exact normalized Markdown and metadata saved (if enabled) → existing chunker → exact
+chunk-to-Markdown ranges saved → per-chunk contextual summary generation
+(`generate_chunk_summaries` saved to `document_chunks.summary`) → embedding/chunk
+insert → expert analysis (`analyse_document` / `after_analysis`) → `ready/completed`.
 
 Offsets are half-open Python character offsets into the saved Markdown, not byte
-indices or PDF/page coordinates. A range is only saved after exact substring
-matching; invalid/unlocatable chunks fail processing instead of guessing positions.
+indices or PDF/page coordinates. `locate_chunks` and `validate_fulltext` verify
+exact `markdown[start:end]` matching while supporting monotonic overlapping chunks
+and verified prepended Markdown table headers; invalid or unlocatable chunks fail
+processing instead of guessing positions.
 `complete` means the converter reported completion and its text pipeline completed;
 it does **not** assert lossless OCR, formatting, or semantic preservation. Docling
 partial success persists `partial` plus notes. Unknown converters default to
@@ -188,17 +210,29 @@ partial success persists `partial` plus notes. Unknown converters default to
 
 Fulltext saving errors fail upload processing explicitly. A failed task can use
 the existing retry operation; retry reprocesses its original as before, invalidates
-the old fulltext and generates a fresh version. No extra large-summary call is
-added. Disabling saving leaves the existing upload path operational.
+the old fulltext and generates a fresh version. Disabling fulltext saving leaves the
+standard upload pipeline operational.
 
 ## Chat trigger and failure behavior
 
+With `AGENTS_ENABLED=true` (default), `basic`, `academic`, and `requirement` projects
+dispatch to LangGraph agents (`execute_agent_chat`), reaching `execute_project_chat`
+when the agent invokes `analyze_document`. Direct `execute_project_chat` dispatch
+handles `enterprise` projects or `AGENTS_ENABLED=false`:
+
 Existing Chat request → auth/project checks → bounded silent intent LLM → parse
 small intent/scope/ID result → authorized catalog membership and database ownership,
-project and ready/completed checks → local scoped Top-K OR single-file fulltext.
-All native dense/sparse candidate queries and fallback reads apply selected IDs
-**before** ranking/LIMIT. IDs selected by a model never bypass server ownership.
-Ambiguous scope or multiple-file global requests get a regular clarification reply.
+project and `ready/completed` checks → routed local RAG (`execute_rag_chat`) OR
+single-file fulltext (`fulltext_direct` / `fulltext_hierarchical`).
+When filenames are literally mentioned in `query`, strict pre-ranking `document_ids`
+SQL filtering applies **before** ranking/LIMIT; when document IDs are inferred only
+from conversation history (`scope='files'` without literal filename mention), retrieval
+uses `preferred_document_ids` dual-retrieval interleaving. Retrieval fallback scans
+were removed—IDs selected by a model never bypass server ownership.
+`clarify` or `unclear` routes execute `execute_rag_chat`. Multi-file or unscoped
+non-local routes (`overview`, `analysis`, `enumeration` where `scope != 'files'` or
+`len(ids) != 1`) execute `execute_rag_chat` and prepend the partial-coverage banner
+(`"This answer is built from the best-matching passages rather than a whole file. Name one file for a complete read."`).
 
 Fulltext path loads only the stored version. It validates complete conversion,
 SHA-256, chunk count and exact source ranges; all normalized Markdown is sent in
@@ -213,12 +247,19 @@ remain a model-quality risk; a normal stop is not proof of exhaustive coverage.
 
 Returned sources are actual stored chunks validated against the supplied Markdown.
 They retain real chunk indices, with `score: null` because fulltext inclusion has
-no retrieval rank. Local RAG retains actual RRF scores. Chat fields and request
-remain unchanged; the score response/type becomes nullable. The current UI keeps
-expandable chunk evidence for fulltext responses and labels null scores as
-`not retrieval-scored`; numeric retrieval scores use four decimal places. These are supplied original
-passages, not a claim-by-claim fact-support verification. No synthetic zero scores,
-positions or model-generated provenance are used.
+no retrieval rank. Local RAG retains actual RRF scores. `ChatRequest` remains
+compatible (`top_k` defaults to `5`), while `ChatResponse` includes nullable
+`answer_path` (`"rag"`, `"fulltext_direct"`, `"fulltext_hierarchical"`, or `"agent"`),
+plus `requirements`, `expert`, `verification`, and `retrieval_grading`. When
+`answer_path` is `"fulltext_direct"` or `"fulltext_hierarchical"`,
+`SourcesAccordion.tsx` displays `"Answered based on the full document."` alongside
+expandable chunk evidence, labeling null scores as `not retrieval-scored` and
+formatting numeric retrieval scores to four decimal places. Fulltext direct,
+hierarchical, RAG, and Agent prompts all mandate **English-only** output (translating
+non-English source text while preserving exact filenames, citation identifiers, and
+code). Supplied chunks in `sources` represent original passages, not claim-by-claim
+fact-support verification (which is handled separately on the Agent path by `verification`).
+No synthetic zero scores, positions or model-generated provenance are used.
 
 ## Offline verification
 
@@ -239,41 +280,38 @@ backend image and run that command with `--network none`; do not run the origina
 container** with no network or persistent volumes. It verifies fresh schema,
 legacy migration twice, no backfill, version storage, deletion cascade and actual
 scoped dense Top-K SQL where the out-of-scope document is more similar.
-`generate_scope_sql.py` generates `scope_check.sql` from the application function
-using fixture-only parameters; regenerate it when retrieval SQL changes.
+`generate_scope_sql.py` and `scope_check.sql` were generated from the original
+`database.py` query builder prior to the `repositories/retrieval.py` split; keep
+that split in mind if regenerating SQL fixtures.
 
-Validated this batch: 56 offline unittest cases, isolated PostgreSQL migration and
+Historical batch validation: 56 offline unittest cases, isolated PostgreSQL migration and
 ranking checks, frontend type/build and frontend tests (see delivery for counts).
-No real/paid model, real upload conversion, production schema migration, runtime
-restart or end-to-end quality benchmark was run. The existing backend pytest
-integration suite was not run: pytest is absent from the available image, and
-its fixtures create databases and write storage. Actual model routing accuracy,
+Current CI/dev wiring provides `make test-backend` to run `pytest` across both
+`tests/` and `unit_tests/` in the backend container against a disposable
+`elec5623_test` database (never point `tests/conftest.py` at development or
+production databases). Actual model routing accuracy,
 context/tokenizer compatibility, stop metadata, OCR completeness and ordinary-PC
 latency still require separately authorized validation.
 
-## Modified files
+## Key modules and files
 
 - `backend/app/core/document_chat.py`: feature switches, per-model limits and admission budget.
-- `backend/app/services/llm/bounded_llm_service.py`: bounded HTTP transport, generation slot and stop checks.
-- `backend/app/services/documents/document_chat_service.py`: silent routing, authorization, clarification and fulltext answers.
-- `backend/app/services/documents/fulltext_service.py`: exact Markdown/hash/version storage and source validation.
+- `backend/app/services/llm/cancellable_chat_service.py`, `model_transport.py`, `chat_protocol.py`, `bounded_llm_service.py`: async `httpx` cancellable request transport, sync fallback/dispatcher, generation slot and stop checks.
+- `backend/app/services/documents/document_chat_service.py`: silent routing, authorization, partial-coverage banners and fulltext answers.
+- `backend/app/services/documents/fulltext_service.py`: exact Markdown/hash/version storage, monotonic overlap/table-header chunk range location and source validation.
+- `backend/app/services/documents/ingestion_service.py`: background upload/retry pipeline (preprocessing, fulltext save, chunking, contextual chunk summaries, embeddings and expert analysis).
 - `backend/app/fulltext_schema.sql`: additive standalone migration.
-- `backend/app/database.py`: opt-in startup migration, retry invalidation and pre-ranking file SQL filters.
+- `backend/app/database.py`, `backend/app/repositories/documents.py`, `backend/app/repositories/retrieval.py`: opt-in startup migration, document lifecycle/soft-delete, retry invalidation and pre-ranking `document_ids` SQL filters.
 - `backend/database/init.sql`: fresh database schema.
-- `backend/app/routers/documents.py`: persistence in upload processing and document/project check for chunks.
-- `backend/app/routers/chat.py`: compatible Chat dispatch to new service.
-- `backend/app/services/preprocessing/base.py`: converter completeness metadata.
-- `backend/app/services/preprocessing/docling.py`: partial-success metadata.
-- `backend/app/services/preprocessing/original_markdown.py`: completed text conversion metadata.
-- `backend/app/services/preprocessing/llm_markdown.py`: completed normalization metadata.
-- `backend/app/services/rag/retrieval_service.py`: selected IDs passed to SQL.
-- `backend/app/services/rag/rag_service.py`: selected IDs and optional bounded answer transport.
-- `backend/app/schemas/chat.py`: nullable fulltext source score.
-- `frontend/src/types/index.ts`: matching nullable source score; no UI/layout change.
-- `backend/unit_tests/test_document_chat.py`: 56 offline mock/HTTP cases.
-- `backend/unit_tests/generate_scope_sql.py`: actual scoped-query fixture generator.
-- `backend/unit_tests/scope_check.sql`: generated isolated ranking fixture.
-- `backend/unit_tests/run_postgres_check.sh`: isolated migration/ranking validation.
+- `backend/app/routers/documents.py`: upload/retry endpoints delegating processing to `ingestion_service.py` and document/project checks for chunks.
+- `backend/app/routers/chat.py`: Agent (`basic`/`academic`/`requirement`) vs `execute_project_chat` (`enterprise` or `AGENTS_ENABLED=false`) dispatch.
+- `backend/app/services/preprocessing/base.py`, `docling.py`, `original_markdown.py`, `llm_markdown.py`: converter completeness metadata.
+- `backend/app/services/rag/retrieval_service.py`: `document_ids` SQL filtering and `preferred_document_ids` dual-retrieval interleaving.
+- `backend/app/services/rag/rag_service.py`: English-only RAG prompt, selected/preferred IDs and optional bounded answer transport.
+- `backend/app/schemas/chat.py`: nullable source score plus `answer_path`, `requirements`, `expert`, `verification` and `retrieval_grading`.
+- `frontend/src/types/index.ts` and `frontend/src/pages/ProjectPage/SourcesAccordion.tsx`: matching types and `"Answered based on the full document."` fulltext indicator.
+- `backend/unit_tests/test_document_chat.py`: offline mock/HTTP cases (runs with `AGENTS_ENABLED=false` to exercise direct `execute_project_chat`).
+- `backend/unit_tests/generate_scope_sql.py`, `scope_check.sql`, `run_postgres_check.sh`: isolated migration/ranking validation fixtures (note: `generate_scope_sql.py` / `scope_check.sql` predate the `repositories/retrieval.py` split).
 - `compose.yaml`: backend forwarding for six `DOCUMENT_*` variables.
 - `.env` (Git-ignored): actual online model profile and enabled switches, preserving other values.
 - `docs/document-chat.md`: configuration, PowerShell deployment, compatibility and validation report.

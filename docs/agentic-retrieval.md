@@ -17,9 +17,11 @@ answer generation; answer verification checks the resulting answer afterward.
 4. Grade the admitted original passages against the original question. Expansion terms
    and concept hints are not supplied as evidence to the grader.
 5. If coverage is partial/insufficient and the grader suggests a focused query, the server
-   may issue one follow-up search. It preserves the original question, the latest valid
-   search's document-ID scope, authorization checks, tool limits and remaining budget.
-   The follow-up requests five chunks and does not repeat expansion.
+   may issue one follow-up search (`retrieval_grader_followup`). It preserves the original
+   question, the latest valid search's document-ID scope, authorization checks, tool limits
+   and remaining budget, consuming one reasoning round (`AGENT_MAX_ROUNDS`, default `6`) in
+   addition to one tool call (`AGENT_MAX_TOOL_CALLS`). The follow-up requests five chunks
+   and does not repeat expansion.
 6. Reassess changed evidence, with a maximum of two grading model calls per request.
    The Agent can still use its existing bounded tools. Generate the answer and run the
    existing answer verifier, with at most one answer revision by default.
@@ -69,7 +71,9 @@ The two-call grading cap and one grader-directed follow-up cap are enforced by t
 Expansion and grading both use the cancellable transport, cumulative model-call/input/output
 limits, usage settlement and answer/verification reservations. The overall defaults remain
 12 model calls and 180 seconds. These optional stages can be skipped when budgets are low.
-Existing embedding and database requests retain their own transport behavior.
+Embedding HTTP calls inside `execute_cancellable` share the cancellable `model_transport`
+without consuming chat model-call budgets, while request-scoped database queries apply
+connection-local timeouts and `cancel_safe` cancellation.
 
 The new stages apply to the Agent entry point. Legacy RAG and the independent retrieval
 API do not automatically invoke them. Set either feature flag to `false` independently.
@@ -77,7 +81,9 @@ API do not automatically invoke them. Set either feature flag to `false` indepen
 ## API and interface
 
 `ChatResponse.retrieval_grading` contains the latest structured retrieval assessment,
-separate from `verification`, which evaluates the answer. It is nullable when grading is disabled.
+separate from `verification`, which evaluates the answer. It is `null` both when grading
+is disabled and whenever chat uses a non-Agent path (such as `enterprise` projects or
+`AGENTS_ENABLED=false`).
 Thinking shows “Preparing search terms” and “Assessing retrieved evidence” as distinct
 English activities, including unavailable assessments and expansion fallback.
 
@@ -129,8 +135,11 @@ enabled pipeline stages. Pending integration expectations are preserved under
 
 ### Test entry points
 
-`make test-unit` runs the offline backend unit suite. `make test` runs pytest with both
-`backend/tests` and `backend/unit_tests`, then frontend tests. The Docker test command
+`make test-unit` runs `python -m unittest discover -s unit_tests -q` in `backend/`,
+which discovers `test*.py` files (pass `-p '*test*.py'` under `unittest` to also include
+`agents_tests.py`). `make test` (and `make test-backend`) runs `pytest` across both
+`backend/tests` and `backend/unit_tests` (collecting both `test_*.py` and `*_tests.py`),
+followed by frontend tests in `make test`. The Docker test command
 requires recreating the backend after adding the unit-test bind mount. Provider calls
 are mocked in the default suites. Real-model reranking and the two standalone pgvector
 fixtures are opt-in and reported as skipped unless their environment variables are set.
