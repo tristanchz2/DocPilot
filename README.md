@@ -1,21 +1,35 @@
 # ExpertAgent — ELEC5623 Group 5
 
-ExpertAgent is a multi-expert knowledge assistant built with a React (Vite) frontend, a FastAPI backend, PostgreSQL with pgvector for embeddings/vector search, Redis for cache and message handling, and S3-compatible storage (RustFS) for file persistence. It supports document ingestion and preprocessing into Markdown using Docling before chunking and vector indexing.
+ExpertAgent is a multi-expert knowledge assistant built with a React (Vite) frontend, a FastAPI backend, PostgreSQL with pgvector for embeddings/vector search, Redis for cache and message handling, and S3-compatible storage (RustFS) for file persistence. It supports document ingestion and preprocessing into Markdown—converting PDF and Office files (`.docx`, `.pptx`, `.xlsx`, plus legacy `.doc`, `.ppt`, `.xls` via LibreOffice + Docling) and offering `llm-markdown`, `markdown-original`, or `docling` preprocessing for `.md`, `.markdown`, and `.txt` files—before chunking and vector indexing.
 
 ---
 
 ## Getting Started
 
-Basic and Academic chat now use LangGraph agents with native tool calling. Choose a
-tool-capable chat model in Settings. Academic can inspect learning progress and
-generate source-checked **unsaved practice drafts**; the Study panel still creates
-saved exercises. Set `AGENTS_ENABLED=false` to use the previous document-chat path.
-Both agents retrieve project evidence before their first model call. Chat displays
-live RAG/tool activity, retains expandable execution steps, and renders Markdown
-answers alongside chunk evidence and retrieval scores. Answer prompts follow the
-current question's language. Activity is request-local, not a persistent checkpoint.
-See [Basic and Academic Agent technical guide (中文)](docs/langgraph-agents.zh-CN.md)
-for architecture, tools, configuration, budgets, testing and limitations.
+**Basic, Academic, and Requirement** chat use LangGraph agents with native tool
+calling; only `enterprise` projects (or when `AGENTS_ENABLED=false`) dispatch directly
+through the routed `document_chat_service` path. Choose a tool-capable chat model in
+Settings. All agents run optional concept-guided query expansion, retrieve project
+evidence before their first model call, grade retrieval coverage (with at most one
+focused follow-up search), and run post-generation answer verification with bounded
+revision. Academic inspects learning progress, diagnoses saved Flashcard/Quiz/Assessment
+mistakes and recent review attempts (`list_mistakes`, `get_review_attempts`) via the
+`review-mistakes` skill, and generates source-checked **unsaved practice drafts** (the
+Study panel still creates saved exercises). Requirement inspects confirmed requirements
+and applicable rules (`list_requirements`, `read_requirement`, `rules_for_requirement`)
+with clickable requirement citations. Chat displays live Thinking activity, retains
+expandable execution steps, renders Markdown answers alongside chunk evidence and
+retrieval scores, and offers on-demand general-knowledge supplements via **Explore
+related knowledge**. Answer prompts always respond in **English** (translating
+non-English source content while preserving exact filenames, citation identifiers, and
+code). Activity is request-local, not a persistent checkpoint.
+
+Technical documentation:
+- [LangGraph Agents Guide](docs/langgraph-agents.md) — architecture, tools, configuration, budgets, testing, and limitations
+- [Agentic Retrieval Guide](docs/agentic-retrieval.md) — concept-guided query expansion, retrieval grading, contextual embeddings, and shared model transport
+- [Verification Agent & Thinking Guide](docs/verification-agent.md) — answer verification, bounded revision, Thinking steps, and related-knowledge expansion
+- [Backend Complete Guide](docs/backend-complete-guide.md) — end-to-end backend architecture, services, repositories, and data flows
+- [Requirement Rule Matching Guide](docs/requirement-rule-matching.md) — requirement extraction, rule matching, and overrides
 
 ### 1. Initial Configuration
 
@@ -43,7 +57,7 @@ Install dependencies on your machine:
 ```bash
 # Frontend dependencies
 make setup
-# or: cd frontend && npm install
+# or: cp -n .env.example .env && cd frontend && npm ci
 
 # Backend dependencies
 make setup-backend
@@ -108,7 +122,7 @@ Once running, access the services at:
 
 ## Document Preprocessing: Docling Setup
 
-The project uses [Docling](https://github.com/docling-project/docling-serve) as an external service to parse and convert complex document formats (PDF, Word `.docx`, PowerPoint `.pptx`, Excel `.xlsx`) into structured Markdown for chunking and embedding.
+The project uses [Docling](https://github.com/docling-project/docling-serve) as an external service to parse and convert complex document formats (PDF, Word `.docx`, PowerPoint `.pptx`, Excel `.xlsx`, plus legacy `.doc`, `.ppt`, `.xls` pre-converted via LibreOffice before Docling) into structured Markdown for chunking and embedding. Plain text and Markdown uploads (`.md`, `.markdown`, `.txt`) support `llm-markdown` (default), `markdown-original`, or `docling` preprocessing.
 
 ### 1. Install & Run Docling
 
@@ -141,7 +155,7 @@ Point the backend to your Docling service by setting `DOCLING_SERVE_URL` in `.en
 
 *(Optional: Set `DOCLING_SERVE_API_KEY` if your Docling service requires authentication).*
 
-You can verify the connection status under **Settings → Pre-processing** in the web interface or via the health endpoint.
+You can verify the Docling connection status under **Settings → Pre-processing** in the web interface, via `GET /api/settings/preprocessors`, or by querying Docling's own health endpoint (`http://localhost:5001/health`). Note that the backend `/api/health` endpoint checks `database`, `redis`, and `storage`.
 
 ---
 
@@ -164,7 +178,7 @@ Cross-domain analysis orchestration (`analysis_service.py`), request progress
 (`knowledge_expansion_service.py`) remain at the service root.
 
 Import implementations from their owning package, for example
-`from app.services.rag.chunking_service import chunk_markdown_with_chonkie`.
+`from app.services.rag.chunking_service import chunk_markdown`.
 The existing function exports in `services/__init__.py` remain available.
 
 ## Useful Development Commands
@@ -176,8 +190,10 @@ make dev-deps        Start only DB, Redis, and S3 storage in Docker
 make dev-backend     Run FastAPI locally with uvicorn
 make dev-frontend    Run Vite frontend locally
 make dev-stop        Stop the background dev-deps containers
+make health          Check backend /api/health (database, redis, storage)
 make test            Run both backend and frontend test suites
-make test-backend    Run pytest in backend container
+make test-unit       Run offline backend unit tests without model or DB services
+make test-backend    Run pytest across tests/ and unit_tests/ in backend container (uses disposable elec5623_test DB)
 make test-frontend   Run vitest for frontend
 make db              Open PostgreSQL psql shell
 make redis           Open Redis CLI
